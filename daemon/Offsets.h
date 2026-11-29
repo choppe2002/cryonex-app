@@ -24,8 +24,9 @@ namespace Offsets {
     inline constexpr uintptr_t ActorArray         = 0x00A0; // ULevel::Actors (Data ptr)
     inline constexpr uintptr_t ActorCount         = 0x00A8; // ULevel::Actors (Count int32)
 
-    // Camera chain: GameInstance -> LocalPlayers[0] -> PlayerController -> PlayerCameraManager -> CameraCache.POV
-    inline constexpr uintptr_t LocalPlayers        = 0x0048; // UGameInstance::LocalPlayers
+    // Camera chain (non-encrypted): UWorld -> NetDriver -> ServerConnection -> PlayerController -> PlayerCameraManager -> CameraCache.POV
+    inline constexpr uintptr_t NetDriver           = 0x0038; // UWorld::NetDriver
+    inline constexpr uintptr_t ServerConnection    = 0x0078; // UNetDriver::ServerConnection
     inline constexpr uintptr_t PlayerController    = 0x0030; // UPlayer::PlayerController
     inline constexpr uintptr_t PlayerCameraManager = 0x0548; // APlayerController::PlayerCameraManager
     inline constexpr uintptr_t CameraCachePOV      = 0x0530; // CameraCache (0x0520) + POV (0x10)

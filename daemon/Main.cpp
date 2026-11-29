@@ -108,22 +108,19 @@ int main(int argc, char** argv) {
                 continue;
             }
 
-            // Resolve CameraCache.POV (try UWorld::OwningGameInstance, fallback to UGameViewportClient::GameInstance 0x80)
-            uintptr_t gameInst = 0, localPlayersData = 0, localPlayer = 0, playerCtrl = 0, camMgr = 0;
+            // Resolve CameraCache.POV via non-encrypted NetDriver -> ServerConnection -> PlayerController -> PlayerCameraManager
+            uintptr_t netDriver = 0, serverConn = 0, playerCtrl = 0, camMgr = 0;
             MinimalViewInfo pov{};
-            if (!Memory::Read(pid, uWorld + Offsets::OwningGameInstance, gameInst) || !Memory::IsValidPtr(gameInst)) {
-                Memory::Read(pid, viewport + 0x0080, gameInst);
-            }
-            if (!Memory::Read(pid, gameInst + Offsets::LocalPlayers, localPlayersData) ||
-                !Memory::Read(pid, localPlayersData, localPlayer) ||
-                !Memory::Read(pid, localPlayer + Offsets::PlayerController, playerCtrl) ||
+            if (!Memory::Read(pid, uWorld + Offsets::NetDriver, netDriver) ||
+                !Memory::Read(pid, netDriver + Offsets::ServerConnection, serverConn) ||
+                !Memory::Read(pid, serverConn + Offsets::PlayerController, playerCtrl) ||
                 !Memory::Read(pid, playerCtrl + Offsets::PlayerCameraManager, camMgr) ||
                 !Memory::Read(pid, camMgr + Offsets::CameraCachePOV, pov)) {
                 if (!loggedChain) {
                     char b[256];
-                    snprintf(b, sizeof(b), "CHAIN2 FAIL: uWorld=%lx gameInst=%lx lpData=%lx lp=%lx pc=%lx cam=%lx",
-                             (unsigned long)uWorld, (unsigned long)gameInst, (unsigned long)localPlayersData,
-                             (unsigned long)localPlayer, (unsigned long)playerCtrl, (unsigned long)camMgr);
+                    snprintf(b, sizeof(b), "CHAIN2 FAIL: uWorld=%lx netDrv=%lx conn=%lx pc=%lx cam=%lx",
+                             (unsigned long)uWorld, (unsigned long)netDriver, (unsigned long)serverConn,
+                             (unsigned long)playerCtrl, (unsigned long)camMgr);
                     LogMsg(b);
                     loggedChain = true;
                 }
