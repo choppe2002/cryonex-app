@@ -89,7 +89,8 @@ public class FloatLogo extends Service {
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     layoutType,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
                     PixelFormat.TRANSLUCENT
             );
             params.gravity = Gravity.TOP | Gravity.START;
@@ -98,10 +99,6 @@ public class FloatLogo extends Service {
 
             buildUi();
             windowManager.addView(rootLayout, params);
-
-            // Start ESP Overlay after floating logo is attached
-            startService(new Intent(this, Overlay.class));
-            espRunning = true;
         } catch (Throwable t) {
             android.widget.Toast.makeText(this, "FloatLogo error: " + t.getMessage(), android.widget.Toast.LENGTH_LONG).show();
             stopSelf();
@@ -177,6 +174,33 @@ public class FloatLogo extends Service {
         header.setTextSize(14f);
         header.setPadding(0, 0, 0, dp(8));
         menuCard.addView(header);
+
+        // Start / Stop ESP Engine button (tap AFTER PUBG Mobile is running!)
+        Button btnEspToggle = new Button(this);
+        btnEspToggle.setText("START ESP");
+        btnEspToggle.setTextColor(Color.parseColor("#FF0D0D0F"));
+        btnEspToggle.setBackgroundColor(Color.WHITE);
+        btnEspToggle.setTextSize(12f);
+        LinearLayout.LayoutParams espBtnLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(36));
+        espBtnLp.bottomMargin = dp(8);
+        btnEspToggle.setLayoutParams(espBtnLp);
+        btnEspToggle.setOnClickListener(v -> {
+            if (!espRunning) {
+                startService(new Intent(this, Overlay.class));
+                espRunning = true;
+                btnEspToggle.setText("STOP ESP");
+                btnEspToggle.setBackgroundColor(Color.parseColor("#FF2E2E36"));
+                btnEspToggle.setTextColor(Color.WHITE);
+            } else {
+                stopService(new Intent(this, Overlay.class));
+                espRunning = false;
+                btnEspToggle.setText("START ESP");
+                btnEspToggle.setBackgroundColor(Color.WHITE);
+                btnEspToggle.setTextColor(Color.parseColor("#FF0D0D0F"));
+            }
+        });
+        menuCard.addView(btnEspToggle);
 
         // Scrollable ESP switches (verified IDs from libomega.so)
         ScrollView scroll = new ScrollView(this);
