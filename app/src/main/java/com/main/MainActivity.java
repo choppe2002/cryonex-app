@@ -91,6 +91,10 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
             daemonPath = out.getAbsolutePath();
+            getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
+                    .edit()
+                    .putString("daemonPath", daemonPath)
+                    .apply();
 
             Intent floatIntent = new Intent(this, FloatLogo.class);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

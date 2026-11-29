@@ -68,9 +68,7 @@ public class Overlay extends Service {
                         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             }
             params.gravity = Gravity.TOP | Gravity.START;
-            windowManager.addView(overlayView, params);
-
-            // Start native socket server (gameType 1 = PUBG Mobile Global) and root daemon
+            // 1. Start native socket server (gameType 1 = PUBG Mobile Global)
             new Thread(() -> {
                 try {
                     getReady(1);
@@ -78,17 +76,25 @@ public class Overlay extends Service {
                     t.printStackTrace();
                 }
             }).start();
+
+            // 2. Launch bundled root daemon (read path from SharedPreferences so it survives Activity kill)
+            String savedPath = getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
+                    .getString("daemonPath", MainActivity.daemonPath);
+            if (savedPath == null || savedPath.isEmpty()) {
+                savedPath = new java.io.File(getFilesDir(), "sock64").getAbsolutePath();
+            }
+            final String finalDaemonPath = savedPath;
             new Thread(() -> {
                 try {
-                    Thread.sleep(200L);
-                    String path = MainActivity.daemonPath;
-                    if (path != null && !path.isEmpty()) {
-                        Runtime.getRuntime().exec(new String[]{"su", "-c", "chmod 755 " + path + " && " + path});
-                    }
+                    Thread.sleep(250L);
+                    Runtime.getRuntime().exec(new String[]{"su", "-c", "chmod 755 " + finalDaemonPath + " && " + finalDaemonPath});
                 } catch (Exception e) {
                     e.printStackTrace();
                 }
             }).start();
+
+            // 3. Attach ESPView canvas after socket server & daemon startup
+            windowManager.addView(overlayView, params);
         } catch (Throwable t) {
             android.widget.Toast.makeText(this, "Overlay error: " + t.getMessage(), android.widget.Toast.LENGTH_LONG).show();
             stopSelf();
