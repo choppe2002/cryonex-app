@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="cx_bg">#FF0D0D0F</color>
+    <color name="cx_icon_bg">#FF1A1A1A</color>
     <color name="cx_surface">#FF16161A</color>
     <color name="cx_surface_alt">#FF1E1E24</color>
     <color name="cx_border">#FF2C2C34</color>

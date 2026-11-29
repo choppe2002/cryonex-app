@@ -12,6 +12,7 @@ import android.widget.RadioButton;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 
@@ -43,15 +44,8 @@ public class MainActivity extends AppCompatActivity {
         Button btnStart = findViewById(R.id.btnStart);
         Button btnStop = findViewById(R.id.btnStop);
 
-        // 1. Check Root
-        hasRoot = checkRoot();
-        if (hasRoot) {
-            txtRoot.setText("GRANTED");
-            txtRoot.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
-        } else {
-            txtRoot.setText("NOT ROOTED");
-            txtRoot.setTextColor(ContextCompat.getColor(this, R.color.cx_err));
-        }
+        // 1. Check Root (and show Grant Access popup if not granted)
+        refreshRootStatus(txtRoot, true);
 
         // 2. Auto-detect PUBG Mobile Global (com.tencent.ig) version & ABI
         try {
@@ -107,6 +101,39 @@ public class MainActivity extends AppCompatActivity {
             stopService(new Intent(this, Overlay.class));
             Toast.makeText(this, "Cryonex overlay stopped", Toast.LENGTH_SHORT).show();
         });
+    }
+
+    private void refreshRootStatus(TextView txtRoot, boolean showPopupIfDenied) {
+        txtRoot.setText("Checking...");
+        txtRoot.setTextColor(ContextCompat.getColor(this, R.color.cx_silver));
+        new Thread(() -> {
+            boolean granted = checkRoot();
+            runOnUiThread(() -> {
+                hasRoot = granted;
+                if (hasRoot) {
+                    txtRoot.setText("GRANTED");
+                    txtRoot.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
+                } else {
+                    txtRoot.setText("DENIED");
+                    txtRoot.setTextColor(ContextCompat.getColor(this, R.color.cx_err));
+                    if (showPopupIfDenied) {
+                        showRootDialog(txtRoot);
+                    }
+                }
+            });
+        }).start();
+    }
+
+    private void showRootDialog(TextView txtRoot) {
+        new AlertDialog.Builder(this)
+                .setTitle("Root Access Required")
+                .setMessage("Cryonex requires Root (su) permission to run.\n\n" +
+                        "• Magisk / APatch: Tap 'Grant Access' to trigger the superuser prompt.\n" +
+                        "• KernelSU / KernelSU Next: Enable Cryonex in KernelSU Manager, then tap 'Grant Access'.")
+                .setCancelable(false)
+                .setPositiveButton("Grant Access", (d, w) -> refreshRootStatus(txtRoot, true))
+                .setNegativeButton("Later", (d, w) -> d.dismiss())
+                .show();
     }
 
     private boolean checkRoot() {
