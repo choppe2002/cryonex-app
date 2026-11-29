@@ -14,7 +14,11 @@ jobs:
 
       - name: Compile Cryonex C++ sock64 daemon (Android NDK)
         run: |
-          NDK_BIN=$(ls -d ${ANDROID_NDK_LATEST_HOME:-$ANDROID_HOME/ndk/*}/toolchains/llvm/prebuilt/linux-x86_64/bin | head -n 1)
+          NDK_ROOT="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT}}}"
+          if [ -z "$NDK_ROOT" ] || [ ! -d "$NDK_ROOT" ]; then
+            NDK_ROOT=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1)
+          fi
+          NDK_BIN="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
           echo "Using NDK toolchain: $NDK_BIN"
           mkdir -p app/src/main/assets
           "$NDK_BIN/aarch64-linux-android29-clang++" -O2 -std=c++20 -static-libstdc++ -fPIE -pie \
