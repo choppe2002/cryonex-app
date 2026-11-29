@@ -5,7 +5,6 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
@@ -18,31 +17,19 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 
 import com.cryonex.app.R;
+import com.esp.ESPView;
 
 public class FloatLogo extends Service {
     private WindowManager windowManager;
     private WindowManager.LayoutParams params;
     private LinearLayout rootLayout;
-    private ImageView cxIcon;
     private LinearLayout menuCard;
     private boolean menuOpen = false;
     private boolean espRunning = false;
-
-    public native void SettingValue(int id, boolean enabled);
-    public native void SettingMemory(int id, boolean enabled);
-    public native void Range(int value);
-    public native void Target(int value);
-    public native void AimWhen(int value);
-    public native void AimBy(int value);
-
-    static {
-        System.loadLibrary("omega");
-    }
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -110,11 +97,10 @@ public class FloatLogo extends Service {
         rootLayout.setOrientation(LinearLayout.VERTICAL);
 
         // 1. Draggable CX Floating Logo Button
-        cxIcon = new ImageView(this);
+        ImageView cxIcon = new ImageView(this);
         cxIcon.setImageResource(R.drawable.cx_logo);
         int iconPx = dp(52);
-        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(iconPx, iconPx);
-        cxIcon.setLayoutParams(iconLp);
+        cxIcon.setLayoutParams(new LinearLayout.LayoutParams(iconPx, iconPx));
         GradientDrawable iconBg = new GradientDrawable();
         iconBg.setColor(Color.parseColor("#FF0D0D0F"));
         iconBg.setStroke(dp(1), Color.parseColor("#FFC0C5CE"));
@@ -167,15 +153,13 @@ public class FloatLogo extends Service {
         cardLp.topMargin = dp(8);
         menuCard.setLayoutParams(cardLp);
 
-        // Header
         TextView header = new TextView(this);
-        header.setText("CRYONEX • ESP");
+        header.setText("CRYONEX • ENGINE");
         header.setTextColor(Color.WHITE);
         header.setTextSize(14f);
         header.setPadding(0, 0, 0, dp(8));
         menuCard.addView(header);
 
-        // Start / Stop ESP Engine button (tap AFTER PUBG Mobile is running!)
         Button btnEspToggle = new Button(this);
         btnEspToggle.setText("START ESP");
         btnEspToggle.setTextColor(Color.parseColor("#FF0D0D0F"));
@@ -202,30 +186,11 @@ public class FloatLogo extends Service {
         });
         menuCard.addView(btnEspToggle);
 
-        // Scrollable ESP switches (verified IDs from libomega.so)
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(260));
-        scroll.setLayoutParams(scrollLp);
+        addToggle(menuCard, "ESP Box", ESPView.showBox, checked -> ESPView.showBox = checked);
+        addToggle(menuCard, "ESP Line (Top)", ESPView.showLine, checked -> ESPView.showLine = checked);
+        addToggle(menuCard, "ESP Health Bar", ESPView.showHealth, checked -> ESPView.showHealth = checked);
+        addToggle(menuCard, "Status & FPS", ESPView.showStatus, checked -> ESPView.showStatus = checked);
 
-        LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-
-        addEspSwitch(list, "ESP Box", 1);
-        addEspSwitch(list, "ESP Box Fill", 14);
-        addEspSwitch(list, "ESP Line (Top)", 2);
-        addEspSwitch(list, "ESP Skeleton", 8);
-        addEspSwitch(list, "ESP Head Dot", 6);
-        addEspSwitch(list, "ESP Health Bar", 4);
-        addEspSwitch(list, "ESP Player Name", 5);
-        addEspSwitch(list, "360° Enemy Alert", 7);
-        addEspSwitch(list, "Grenade Warning", 9);
-        addEspSwitch(list, "Enemy Weapon", 10);
-
-        scroll.addView(list);
-        menuCard.addView(scroll);
-
-        // Footer buttons: Hide Menu & Stop
         LinearLayout footer = new LinearLayout(this);
         footer.setOrientation(LinearLayout.HORIZONTAL);
         footer.setPadding(0, dp(10), 0, 0);
@@ -259,22 +224,18 @@ public class FloatLogo extends Service {
         rootLayout.addView(menuCard);
     }
 
-    private void addEspSwitch(LinearLayout parent, String label, int settingId) {
-        SharedPreferences prefs = getSharedPreferences("espValue", MODE_PRIVATE);
+    private interface ToggleCallback {
+        void onChanged(boolean checked);
+    }
+
+    private void addToggle(LinearLayout parent, String label, boolean initial, ToggleCallback cb) {
         Switch sw = new Switch(this);
         sw.setText(label);
         sw.setTextColor(Color.parseColor("#FFC0C5CE"));
         sw.setTextSize(13f);
         sw.setPadding(0, dp(6), 0, dp(6));
-        boolean saved = prefs.getBoolean(label, false);
-        sw.setChecked(saved);
-
-        sw.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            prefs.edit().putBoolean(label, isChecked).apply();
-            try {
-                SettingValue(settingId, isChecked);
-            } catch (Throwable ignored) {}
-        });
+        sw.setChecked(initial);
+        sw.setOnCheckedChangeListener((b, isChecked) -> cb.onChanged(isChecked));
         parent.addView(sw);
     }
 

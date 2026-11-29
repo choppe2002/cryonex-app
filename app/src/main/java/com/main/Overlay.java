@@ -1,30 +1,21 @@
 package com.main;
 
 import android.app.Service;
-import android.content.Context;
 import android.content.Intent;
-import android.graphics.Canvas;
 import android.graphics.PixelFormat;
 import android.os.Build;
 import android.os.IBinder;
+import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.WindowManager;
 
 import com.esp.ESPView;
 
+import java.io.File;
+
 public class Overlay extends Service {
-    private static Overlay instance;
-    private static Context ctx;
     private ESPView overlayView;
     private WindowManager windowManager;
-
-    private native void Close();
-    public static native void DrawOn(ESPView espView, Canvas canvas);
-    public static native boolean getReady(int gameType);
-
-    static {
-        System.loadLibrary("omega");
-    }
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -40,9 +31,6 @@ public class Overlay extends Service {
     public void onCreate() {
         super.onCreate();
         try {
-            instance = this;
-            ctx = this;
-
             windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
             overlayView = new ESPView(this);
 
@@ -68,33 +56,31 @@ public class Overlay extends Service {
                         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             }
             params.gravity = Gravity.TOP | Gravity.START;
-            // 1. Start native socket server (gameType 1 = PUBG Mobile Global)
-            new Thread(() -> {
-                try {
-                    getReady(1);
-                } catch (Throwable t) {
-                    t.printStackTrace();
-                }
-            }).start();
+            windowManager.addView(overlayView, params);
 
-            // 2. Launch bundled root daemon (read path from SharedPreferences so it survives Activity kill)
+            // Launch Cryonex C++ sock64 daemon with current screen width & height
+            DisplayMetrics dm = new DisplayMetrics();
+            windowManager.getDefaultDisplay().getRealMetrics(dm);
+            final int w = Math.max(dm.widthPixels, dm.heightPixels);
+            final int h = Math.min(dm.widthPixels, dm.heightPixels);
+
             String savedPath = getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
                     .getString("daemonPath", MainActivity.daemonPath);
             if (savedPath == null || savedPath.isEmpty()) {
-                savedPath = new java.io.File(getFilesDir(), "sock64").getAbsolutePath();
+                savedPath = new File(getFilesDir(), "sock64").getAbsolutePath();
             }
-            final String finalDaemonPath = savedPath;
+            final String daemonPath = savedPath;
+
             new Thread(() -> {
                 try {
-                    Thread.sleep(250L);
-                    Runtime.getRuntime().exec(new String[]{"su", "-c", "chmod 755 " + finalDaemonPath + " && " + finalDaemonPath});
+                    Runtime.getRuntime().exec(new String[]{
+                            "su", "-c",
+                            "pkill -f sock64; chmod 755 " + daemonPath + " && " + daemonPath + " " + w + " " + h + " &"
+                    });
                 } catch (Exception e) {
                     e.printStackTrace();
                 }
             }).start();
-
-            // 3. Attach ESPView canvas after socket server & daemon startup
-            windowManager.addView(overlayView, params);
         } catch (Throwable t) {
             android.widget.Toast.makeText(this, "Overlay error: " + t.getMessage(), android.widget.Toast.LENGTH_LONG).show();
             stopSelf();
@@ -104,18 +90,17 @@ public class Overlay extends Service {
     @Override
     public void onDestroy() {
         super.onDestroy();
-        try {
-            Close();
-        } catch (Throwable ignored) {}
-        if (overlayView != null && windowManager != null) {
-            windowManager.removeView(overlayView);
+        if (overlayView != null) {
+            overlayView.shutdown();
+            if (windowManager != null) {
+                windowManager.removeView(overlayView);
+            }
             overlayView = null;
         }
-        instance = null;
-    }
-
-    public static boolean getConfig(String key) {
-        if (ctx == null) return false;
-        return ctx.getSharedPreferences("espValue", MODE_PRIVATE).getBoolean(key, false);
+        new Thread(() -> {
+            try {
+                Runtime.getRuntime().exec(new String[]{"su", "-c", "pkill -f sock64"});
+            } catch (Exception ignored) {}
+        }).start();
     }
 }
