@@ -10,9 +10,10 @@ struct Vec2 {
 };
 
 struct MinimalViewInfo {
-    Vec3 location;
-    Vec3 rotation; // Pitch, Yaw, Roll (degrees)
-    float fov;
+    Vec3 location;           // 0x00
+    Vec3 locationLocalSpace; // 0x0C
+    Vec3 rotation;           // 0x18 (Pitch, Yaw, Roll in degrees)
+    float fov;               // 0x24
 };
 
 inline bool IsFiniteVec3(const Vec3& v) {
