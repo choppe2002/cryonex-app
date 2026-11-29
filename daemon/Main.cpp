@@ -165,31 +165,27 @@ int main(int argc, char** argv) {
                     }
                 }
 
-                uintptr_t actors = 0;
-                int32_t count = 0;
+                cachedPlayers.clear();
+                MinimalViewInfo dummy{};
                 for (int li = 0; li < levelCount; ++li) {
-                    uintptr_t a = 0;
-                    int32_t c = 0;
-                    if (Memory::Read(pid, levelList[li] + Offsets::ActorArray, a) &&
-                        Memory::Read(pid, levelList[li] + Offsets::ActorCount, c) &&
-                        Memory::IsValidPtr(a) && c > 0 && c < 32768) {
-                        actors = a;
-                        count = c;
-                        break;
+                    uintptr_t actors = 0;
+                    int32_t count = 0;
+                    if (!Memory::Read(pid, levelList[li] + Offsets::ActorArray, actors) ||
+                        !Memory::Read(pid, levelList[li] + Offsets::ActorCount, count) ||
+                        !Memory::IsValidPtr(actors) || count <= 0 || count >= 32768) {
+                        continue;
                     }
-                }
-
-                if (count > 0) {
                     actorPtrs.resize(static_cast<size_t>(count));
-                    if (ReadBytes(pid, actors, actorPtrs.data(), static_cast<size_t>(count) * sizeof(uintptr_t))) {
-                        cachedPlayers.clear();
-                        MinimalViewInfo dummy{};
-                        for (int32_t i = 0; i < count; ++i) {
-                            uintptr_t actor = actorPtrs[i];
-                            if (!Memory::IsValidPtr(actor)) continue;
-                            if (!cachedCam && tryCam(actor, dummy)) {
-                                cachedCam = actor;
-                            }
+                    if (!ReadBytes(pid, actors, actorPtrs.data(), static_cast<size_t>(count) * sizeof(uintptr_t))) {
+                        continue;
+                    }
+                    for (int32_t i = 0; i < count; ++i) {
+                        uintptr_t actor = actorPtrs[i];
+                        if (!Memory::IsValidPtr(actor)) continue;
+                        if (!cachedCam && tryCam(actor, dummy)) {
+                            cachedCam = actor;
+                        }
+                        if (cachedPlayers.size() < 128) {
                             float hp = 0.0f, hpMax = 0.0f;
                             if (Memory::Read(pid, actor + Offsets::Health, hp) &&
                                 Memory::Read(pid, actor + Offsets::HealthMax, hpMax) &&
