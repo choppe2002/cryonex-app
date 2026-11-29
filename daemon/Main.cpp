@@ -114,7 +114,7 @@ int main(int argc, char** argv) {
             if (!Memory::Read(pid, uWorld + Offsets::PersistentLevel, level) ||
                 !Memory::Read(pid, level + Offsets::ActorArray, actors) ||
                 !Memory::Read(pid, level + Offsets::ActorCount, count) ||
-                count <= 0 || count >= 4096) {
+                count <= 0 || count >= 32768) {
                 if (!loggedChain) {
                     char b[256];
                     snprintf(b, sizeof(b), "LEVEL FAIL: uWorld=%lx level=%lx actors=%lx count=%d",
@@ -193,7 +193,7 @@ int main(int argc, char** argv) {
                 if (!Memory::Read(pid, root + Offsets::RelativeLocation, pos)) continue;
 
                 float dist = DistMeters(pov.location, pos);
-                if (dist < 2.0f || dist > 500.0f) continue;
+                if (dist < 5.0f || dist > 500.0f) continue;
 
                 Vec2 headScr{}, footScr{};
                 Vec3 headPos = { pos.x, pos.y, pos.z + 85.0f };

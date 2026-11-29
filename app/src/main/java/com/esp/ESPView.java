@@ -154,6 +154,9 @@ public class ESPView extends View {
             if (showBox) {
                 boxPaint.setColor(p.isBot ? Color.parseColor("#FFC0C5CE") : Color.WHITE);
                 canvas.drawRect(left, top, right, bottom, boxPaint);
+                if (p.dist > 0f) {
+                    canvas.drawText(Math.round(p.dist) + "m", p.x - 20f, bottom + 26f, textPaint);
+                }
             }
             if (showHealth) {
                 float hpRatio = Math.max(0f, Math.min(1f, p.health / 100f));
