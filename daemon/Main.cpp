@@ -91,24 +91,42 @@ int main(int argc, char** argv) {
 
             // Resolve UWorld via GEngine -> GameViewport -> World
             uintptr_t gEngine = 0, viewport = 0, uWorld = 0;
+            static bool loggedChain = false;
             if (!Memory::Read(pid, ue4 + Offsets::GEngine, gEngine) ||
                 !Memory::Read(pid, gEngine + Offsets::GameViewport, viewport) ||
                 !Memory::Read(pid, viewport + Offsets::ViewportWorld, uWorld)) {
+                if (!loggedChain) {
+                    char b[256];
+                    snprintf(b, sizeof(b), "CHAIN1 FAIL: ue4=%lx gEngine=%lx viewport=%lx uWorld=%lx",
+                             (unsigned long)ue4, (unsigned long)gEngine, (unsigned long)viewport, (unsigned long)uWorld);
+                    LogMsg(b);
+                    loggedChain = true;
+                }
                 pkt.status = Proto::STATUS_VMATRIX_INVALID;
                 if (!SendAll(client, &pkt, sizeof(pkt))) break;
                 usleep(100000);
                 continue;
             }
 
-            // Resolve CameraCache.POV via OwningGameInstance -> LocalPlayers[0] -> PlayerController -> PlayerCameraManager
+            // Resolve CameraCache.POV (try UWorld::OwningGameInstance, fallback to UGameViewportClient::GameInstance 0x80)
             uintptr_t gameInst = 0, localPlayersData = 0, localPlayer = 0, playerCtrl = 0, camMgr = 0;
             MinimalViewInfo pov{};
-            if (!Memory::Read(pid, uWorld + Offsets::OwningGameInstance, gameInst) ||
-                !Memory::Read(pid, gameInst + Offsets::LocalPlayers, localPlayersData) ||
+            if (!Memory::Read(pid, uWorld + Offsets::OwningGameInstance, gameInst) || !Memory::IsValidPtr(gameInst)) {
+                Memory::Read(pid, viewport + 0x0080, gameInst);
+            }
+            if (!Memory::Read(pid, gameInst + Offsets::LocalPlayers, localPlayersData) ||
                 !Memory::Read(pid, localPlayersData, localPlayer) ||
                 !Memory::Read(pid, localPlayer + Offsets::PlayerController, playerCtrl) ||
                 !Memory::Read(pid, playerCtrl + Offsets::PlayerCameraManager, camMgr) ||
                 !Memory::Read(pid, camMgr + Offsets::CameraCachePOV, pov)) {
+                if (!loggedChain) {
+                    char b[256];
+                    snprintf(b, sizeof(b), "CHAIN2 FAIL: uWorld=%lx gameInst=%lx lpData=%lx lp=%lx pc=%lx cam=%lx",
+                             (unsigned long)uWorld, (unsigned long)gameInst, (unsigned long)localPlayersData,
+                             (unsigned long)localPlayer, (unsigned long)playerCtrl, (unsigned long)camMgr);
+                    LogMsg(b);
+                    loggedChain = true;
+                }
                 pkt.status = Proto::STATUS_VMATRIX_INVALID;
                 if (!SendAll(client, &pkt, sizeof(pkt))) break;
                 usleep(100000);
