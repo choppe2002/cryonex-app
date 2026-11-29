@@ -75,7 +75,7 @@ public class Overlay extends Service {
                 try {
                     Runtime.getRuntime().exec(new String[]{
                             "su", "-c",
-                            "pkill -f sock64; chmod 755 " + daemonPath + " && " + daemonPath + " " + w + " " + h + " &"
+                            "killall sock64 2>/dev/null; chmod 755 " + daemonPath + " && " + daemonPath + " " + w + " " + h + " >/dev/null 2>&1 &"
                     });
                 } catch (Exception e) {
                     e.printStackTrace();
@@ -99,7 +99,7 @@ public class Overlay extends Service {
         }
         new Thread(() -> {
             try {
-                Runtime.getRuntime().exec(new String[]{"su", "-c", "pkill -f sock64"});
+                Runtime.getRuntime().exec(new String[]{"su", "-c", "killall sock64 2>/dev/null"});
             } catch (Exception ignored) {}
         }).start();
     }
