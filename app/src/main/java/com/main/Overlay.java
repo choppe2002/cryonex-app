@@ -32,51 +32,67 @@ public class Overlay extends Service {
     }
 
     @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        return START_NOT_STICKY;
+    }
+
+    @Override
     public void onCreate() {
         super.onCreate();
-        instance = this;
-        ctx = this;
+        try {
+            instance = this;
+            ctx = this;
 
-        windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
-        overlayView = new ESPView(this);
+            windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+            overlayView = new ESPView(this);
 
-        int layoutType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                : WindowManager.LayoutParams.TYPE_SYSTEM_OVERLAY;
+            int layoutType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                    : WindowManager.LayoutParams.TYPE_SYSTEM_OVERLAY;
 
-        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                | WindowManager.LayoutParams.FLAG_FULLSCREEN;
+            int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                    | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                    | WindowManager.LayoutParams.FLAG_FULLSCREEN;
 
-        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
-                layoutType,
-                flags,
-                PixelFormat.TRANSLUCENT
-        );
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            params.layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        }
-        params.gravity = Gravity.TOP | Gravity.START;
-        windowManager.addView(overlayView, params);
-
-        // Start native socket server (gameType 1 = PUBG Mobile Global) and root daemon
-        new Thread(() -> getReady(1)).start();
-        new Thread(() -> {
-            try {
-                Thread.sleep(150L);
-                String path = MainActivity.daemonPath;
-                if (path != null && !path.isEmpty()) {
-                    Runtime.getRuntime().exec(new String[]{"su", "-c", "chmod 755 " + path + " && " + path});
-                }
-            } catch (Exception e) {
-                e.printStackTrace();
+            WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    layoutType,
+                    flags,
+                    PixelFormat.TRANSLUCENT
+            );
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                params.layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             }
-        }).start();
+            params.gravity = Gravity.TOP | Gravity.START;
+            windowManager.addView(overlayView, params);
+
+            // Start native socket server (gameType 1 = PUBG Mobile Global) and root daemon
+            new Thread(() -> {
+                try {
+                    getReady(1);
+                } catch (Throwable t) {
+                    t.printStackTrace();
+                }
+            }).start();
+            new Thread(() -> {
+                try {
+                    Thread.sleep(200L);
+                    String path = MainActivity.daemonPath;
+                    if (path != null && !path.isEmpty()) {
+                        Runtime.getRuntime().exec(new String[]{"su", "-c", "chmod 755 " + path + " && " + path});
+                    }
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
+            }).start();
+        } catch (Throwable t) {
+            android.widget.Toast.makeText(this, "Overlay error: " + t.getMessage(), android.widget.Toast.LENGTH_LONG).show();
+            stopSelf();
+        }
     }
 
     @Override

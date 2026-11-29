@@ -47,31 +47,42 @@ public class FloatLogo extends Service {
     }
 
     @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        return START_NOT_STICKY;
+    }
+
+    @Override
     public void onCreate() {
         super.onCreate();
-        windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        try {
+            setTheme(R.style.Theme_Cryonex);
+            windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
 
-        int layoutType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                : WindowManager.LayoutParams.TYPE_PHONE;
+            int layoutType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                    : WindowManager.LayoutParams.TYPE_PHONE;
 
-        params = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                layoutType,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                PixelFormat.TRANSLUCENT
-        );
-        params.gravity = Gravity.TOP | Gravity.START;
-        params.x = 40;
-        params.y = 200;
+            params = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    layoutType,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                    PixelFormat.TRANSLUCENT
+            );
+            params.gravity = Gravity.TOP | Gravity.START;
+            params.x = 40;
+            params.y = 200;
 
-        buildUi();
-        windowManager.addView(rootLayout, params);
+            buildUi();
+            windowManager.addView(rootLayout, params);
 
-        // Start ESP Overlay automatically when floating logo launches
-        startService(new Intent(this, Overlay.class));
-        espRunning = true;
+            // Start ESP Overlay after floating logo is attached
+            startService(new Intent(this, Overlay.class));
+            espRunning = true;
+        } catch (Throwable t) {
+            android.widget.Toast.makeText(this, "FloatLogo error: " + t.getMessage(), android.widget.Toast.LENGTH_LONG).show();
+            stopSelf();
+        }
     }
 
     private void buildUi() {
@@ -210,9 +221,6 @@ public class FloatLogo extends Service {
         sw.setPadding(0, dp(6), 0, dp(6));
         boolean saved = prefs.getBoolean(label, false);
         sw.setChecked(saved);
-        try {
-            SettingValue(settingId, saved);
-        } catch (Throwable ignored) {}
 
         sw.setOnCheckedChangeListener((buttonView, isChecked) -> {
             prefs.edit().putBoolean(label, isChecked).apply();
