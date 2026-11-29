@@ -146,7 +146,7 @@ int main(int argc, char** argv) {
             // Refresh actor & player cache every 20 frames (~330ms) or when camera is lost
             bool needRefresh = (frameCounter % 20 == 0) || (cachedCam == 0);
             if (needRefresh) {
-                uintptr_t levelList[32];
+                uintptr_t levelList[128];
                 int levelCount = 0;
                 uintptr_t pLevel = 0;
                 if (Memory::Read(pid, uWorld + Offsets::PersistentLevel, pLevel) && Memory::IsValidPtr(pLevel)) {
@@ -156,8 +156,8 @@ int main(int argc, char** argv) {
                 int32_t levelsNum = 0;
                 if (Memory::Read(pid, uWorld + Offsets::Levels, levelsData) &&
                     Memory::Read(pid, uWorld + Offsets::LevelsCount, levelsNum) &&
-                    levelsNum > 0 && levelsNum < 128) {
-                    for (int32_t li = 0; li < levelsNum && levelCount < 32; ++li) {
+                    levelsNum > 0 && levelsNum < 256) {
+                    for (int32_t li = 0; li < levelsNum && levelCount < 128; ++li) {
                         uintptr_t lv = 0;
                         if (Memory::Read(pid, levelsData + static_cast<uintptr_t>(li) * 8, lv) && Memory::IsValidPtr(lv)) {
                             if (lv != pLevel) levelList[levelCount++] = lv;
@@ -167,6 +167,7 @@ int main(int argc, char** argv) {
 
                 cachedPlayers.clear();
                 MinimalViewInfo dummy{};
+                int totalActorsScanned = 0;
                 for (int li = 0; li < levelCount; ++li) {
                     uintptr_t actors = 0;
                     int32_t count = 0;
@@ -175,6 +176,7 @@ int main(int argc, char** argv) {
                         !Memory::IsValidPtr(actors) || count <= 0 || count >= 32768) {
                         continue;
                     }
+                    totalActorsScanned += count;
                     actorPtrs.resize(static_cast<size_t>(count));
                     if (!ReadBytes(pid, actors, actorPtrs.data(), static_cast<size_t>(count) * sizeof(uintptr_t))) {
                         continue;
@@ -195,6 +197,12 @@ int main(int argc, char** argv) {
                             }
                         }
                     }
+                }
+                if (!cachedCam) {
+                    char b[256];
+                    snprintf(b, sizeof(b), "CAM_LOST: uWorld=%lx levels=%d totalActors=%d players=%zu",
+                             (unsigned long)uWorld, levelCount, totalActorsScanned, cachedPlayers.size());
+                    LogMsg(b);
                 }
             }
 
