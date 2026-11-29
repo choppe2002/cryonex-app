@@ -1,5 +1,8 @@
 package com.main;
 
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -48,13 +51,33 @@ public class FloatLogo extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        return START_NOT_STICKY;
+        return START_STICKY;
+    }
+
+    private void startForegroundNotification() {
+        String channelId = "cryonex_overlay";
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel ch = new NotificationChannel(
+                    channelId, "Cryonex Overlay", NotificationManager.IMPORTANCE_LOW);
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm != null) nm.createNotificationChannel(ch);
+        }
+        Notification.Builder nb = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(this, channelId)
+                : new Notification.Builder(this);
+        Notification n = nb.setContentTitle("Cryonex Active")
+                .setContentText("Floating ESP overlay running")
+                .setSmallIcon(R.drawable.cx_logo)
+                .setOngoing(true)
+                .build();
+        startForeground(101, n);
     }
 
     @Override
     public void onCreate() {
         super.onCreate();
         try {
+            startForegroundNotification();
             setTheme(R.style.Theme_Cryonex);
             windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
 

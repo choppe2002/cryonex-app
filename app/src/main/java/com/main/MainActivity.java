@@ -92,7 +92,12 @@ public class MainActivity extends AppCompatActivity {
             }
             daemonPath = out.getAbsolutePath();
 
-            startService(new Intent(this, FloatLogo.class));
+            Intent floatIntent = new Intent(this, FloatLogo.class);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(floatIntent);
+            } else {
+                startService(floatIntent);
+            }
             Toast.makeText(this, "Cryonex floating menu started", Toast.LENGTH_SHORT).show();
         });
 

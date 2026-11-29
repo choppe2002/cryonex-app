@@ -392,7 +392,7 @@ public class ESPView extends View implements Runnable {
         } else {
             this.mFPSCounter++;
         }
-        canvas.drawText("OMEGA FPS : " + this.mFPS, f - 885.0f, f2 + 940.0f, this.mTextPaint);
+        canvas.drawText("CRYONEX FPS : " + this.mFPS, f - 885.0f, f2 + 940.0f, this.mTextPaint);
     }
 
     public void DrawName(Canvas canvas, int i, int i2, int i3, int i4, String str, int i5, float f, float f2, float f3) {
