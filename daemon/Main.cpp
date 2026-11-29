@@ -5,12 +5,14 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <vector>
 
 static void LogMsg(const char* msg) {
     FILE* f = fopen("/storage/emulated/0/Cryonex_log.txt", "a");
@@ -33,6 +35,13 @@ static bool SendAll(int fd, const void* buf, size_t len) {
     return true;
 }
 
+static bool ReadBytes(pid_t pid, uintptr_t addr, void* out, size_t size) {
+    if (!Memory::IsValidPtr(addr) || size == 0) return false;
+    struct iovec local  = { out, size };
+    struct iovec remote = { reinterpret_cast<void*>(addr), size };
+    return process_vm_readv(pid, &local, 1, &remote, 1, 0) == static_cast<ssize_t>(size);
+}
+
 int main(int argc, char** argv) {
     float screenW = 2400.0f;
     float screenH = 1080.0f;
@@ -41,7 +50,7 @@ int main(int argc, char** argv) {
         screenH = static_cast<float>(atof(argv[2]));
     }
 
-    LogMsg("Cryonex sock64 daemon v4.7.0 starting...");
+    LogMsg("Cryonex sock64 daemon v4.7.0 (60 FPS cached) starting...");
 
     int srv = socket(AF_INET, SOCK_STREAM, 0);
     if (srv < 0) {
@@ -63,76 +72,64 @@ int main(int argc, char** argv) {
     }
     LogMsg("Listening on 127.0.0.1:27015");
 
+    std::vector<uintptr_t> actorPtrs;
+    std::vector<uintptr_t> cachedPlayers;
+    actorPtrs.reserve(4096);
+    cachedPlayers.reserve(128);
+
     while (true) {
         int client = accept(srv, nullptr, nullptr);
         if (client < 0) continue;
+        int nodelay = 1;
+        setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
         LogMsg("Overlay client connected");
 
         Proto::FramePacket pkt{};
+        uintptr_t cachedCam = 0;
+        uintptr_t lastWorld = 0;
+        int frameCounter = 0;
+
         while (true) {
             memset(&pkt, 0, sizeof(pkt));
             pkt.magic = Proto::MAGIC;
 
-            pid_t pid = Memory::FindPidByPackage(Offsets::TARGET_PACKAGE);
+            static pid_t pid = -1;
+            static uintptr_t ue4 = 0;
+            if (pid <= 0 || ue4 == 0 || (frameCounter % 120 == 0)) {
+                pid = Memory::FindPidByPackage(Offsets::TARGET_PACKAGE);
+                ue4 = (pid > 0) ? Memory::GetModuleBase(pid, "libUE4.so") : 0;
+            }
             if (pid <= 0) {
                 pkt.status = Proto::STATUS_GAME_NOT_FOUND;
                 if (!SendAll(client, &pkt, sizeof(pkt))) break;
-                usleep(500000);
+                usleep(300000);
                 continue;
             }
-
-            uintptr_t ue4 = Memory::GetModuleBase(pid, "libUE4.so");
             if (!ue4) {
                 pkt.status = Proto::STATUS_UE4_NOT_FOUND;
                 if (!SendAll(client, &pkt, sizeof(pkt))) break;
-                usleep(500000);
+                usleep(300000);
                 continue;
             }
 
-            // Resolve UWorld via GEngine -> GameViewport -> World
             uintptr_t gEngine = 0, viewport = 0, uWorld = 0;
-            static bool loggedChain = false;
             if (!Memory::Read(pid, ue4 + Offsets::GEngine, gEngine) ||
                 !Memory::Read(pid, gEngine + Offsets::GameViewport, viewport) ||
                 !Memory::Read(pid, viewport + Offsets::ViewportWorld, uWorld)) {
-                if (!loggedChain) {
-                    char b[256];
-                    snprintf(b, sizeof(b), "CHAIN1 FAIL: ue4=%lx gEngine=%lx viewport=%lx uWorld=%lx",
-                             (unsigned long)ue4, (unsigned long)gEngine, (unsigned long)viewport, (unsigned long)uWorld);
-                    LogMsg(b);
-                    loggedChain = true;
-                }
                 pkt.status = Proto::STATUS_VMATRIX_INVALID;
                 if (!SendAll(client, &pkt, sizeof(pkt))) break;
-                usleep(100000);
+                usleep(50000);
                 continue;
             }
 
-            // Iterate ULevel -> Actors (also find APlayerCameraManager directly from Actors — no LocalPlayers/NetDriver needed!)
-            uintptr_t level = 0, actors = 0;
-            int32_t count = 0;
-            if (!Memory::Read(pid, uWorld + Offsets::PersistentLevel, level) ||
-                !Memory::Read(pid, level + Offsets::ActorArray, actors) ||
-                !Memory::Read(pid, level + Offsets::ActorCount, count) ||
-                count <= 0 || count >= 32768) {
-                if (!loggedChain) {
-                    char b[256];
-                    snprintf(b, sizeof(b), "LEVEL FAIL: uWorld=%lx level=%lx actors=%lx count=%d",
-                             (unsigned long)uWorld, (unsigned long)level, (unsigned long)actors, count);
-                    LogMsg(b);
-                    loggedChain = true;
-                }
-                pkt.status = Proto::STATUS_VMATRIX_INVALID;
-                if (!SendAll(client, &pkt, sizeof(pkt))) break;
-                usleep(100000);
-                continue;
+            if (uWorld != lastWorld) {
+                lastWorld = uWorld;
+                cachedCam = 0;
+                cachedPlayers.clear();
+                frameCounter = 0;
             }
 
-            // Pass 1: Find active APlayerCameraManager (valid CameraCache Timestamp @ 0x520 + POV @ 0x530)
-            MinimalViewInfo pov{};
-            bool hasCam = false;
-            static uintptr_t cachedCam = 0;
-            auto tryCam = [&](uintptr_t cand) -> bool {
+            auto tryCam = [&](uintptr_t cand, MinimalViewInfo& outPov) -> bool {
                 float ts = 0.0f;
                 MinimalViewInfo tmp{};
                 if (!Memory::Read(pid, cand + 0x0520, ts)) return false;
@@ -142,50 +139,85 @@ int main(int argc, char** argv) {
                 if (!std::isfinite(tmp.fov) || tmp.fov < 30.0f || tmp.fov > 130.0f) return false;
                 if (tmp.location.x == 0.0f && tmp.location.y == 0.0f && tmp.location.z == 0.0f) return false;
                 if (std::fabs(tmp.rotation.x) > 95.0f || std::fabs(tmp.rotation.y) > 365.0f) return false;
-                pov = tmp;
+                outPov = tmp;
                 return true;
             };
 
-            if (cachedCam && tryCam(cachedCam)) {
-                hasCam = true;
-            } else {
-                cachedCam = 0;
-                for (int32_t i = 0; i < count; ++i) {
-                    uintptr_t actor = 0;
-                    if (!Memory::Read(pid, actors + static_cast<uintptr_t>(i) * 8, actor)) continue;
-                    if (tryCam(actor)) {
-                        cachedCam = actor;
-                        hasCam = true;
+            // Refresh actor & player cache every 20 frames (~330ms) or when camera is lost
+            bool needRefresh = (frameCounter % 20 == 0) || (cachedCam == 0);
+            if (needRefresh) {
+                uintptr_t levelList[32];
+                int levelCount = 0;
+                uintptr_t pLevel = 0;
+                if (Memory::Read(pid, uWorld + Offsets::PersistentLevel, pLevel) && Memory::IsValidPtr(pLevel)) {
+                    levelList[levelCount++] = pLevel;
+                }
+                uintptr_t levelsData = 0;
+                int32_t levelsNum = 0;
+                if (Memory::Read(pid, uWorld + Offsets::Levels, levelsData) &&
+                    Memory::Read(pid, uWorld + Offsets::LevelsCount, levelsNum) &&
+                    levelsNum > 0 && levelsNum < 128) {
+                    for (int32_t li = 0; li < levelsNum && levelCount < 32; ++li) {
+                        uintptr_t lv = 0;
+                        if (Memory::Read(pid, levelsData + static_cast<uintptr_t>(li) * 8, lv) && Memory::IsValidPtr(lv)) {
+                            if (lv != pLevel) levelList[levelCount++] = lv;
+                        }
+                    }
+                }
+
+                uintptr_t actors = 0;
+                int32_t count = 0;
+                for (int li = 0; li < levelCount; ++li) {
+                    uintptr_t a = 0;
+                    int32_t c = 0;
+                    if (Memory::Read(pid, levelList[li] + Offsets::ActorArray, a) &&
+                        Memory::Read(pid, levelList[li] + Offsets::ActorCount, c) &&
+                        Memory::IsValidPtr(a) && c > 0 && c < 32768) {
+                        actors = a;
+                        count = c;
                         break;
+                    }
+                }
+
+                if (count > 0) {
+                    actorPtrs.resize(static_cast<size_t>(count));
+                    if (ReadBytes(pid, actors, actorPtrs.data(), static_cast<size_t>(count) * sizeof(uintptr_t))) {
+                        cachedPlayers.clear();
+                        MinimalViewInfo dummy{};
+                        for (int32_t i = 0; i < count; ++i) {
+                            uintptr_t actor = actorPtrs[i];
+                            if (!Memory::IsValidPtr(actor)) continue;
+                            if (!cachedCam && tryCam(actor, dummy)) {
+                                cachedCam = actor;
+                            }
+                            float hp = 0.0f, hpMax = 0.0f;
+                            if (Memory::Read(pid, actor + Offsets::Health, hp) &&
+                                Memory::Read(pid, actor + Offsets::HealthMax, hpMax) &&
+                                std::isfinite(hp) && std::isfinite(hpMax) &&
+                                hp > 0.0f && hp <= 200.0f && hpMax >= 50.0f && hpMax <= 250.0f) {
+                                cachedPlayers.push_back(actor);
+                            }
+                        }
                     }
                 }
             }
 
-            if (!hasCam) {
-                if (!loggedChain) {
-                    char b[256];
-                    snprintf(b, sizeof(b), "CAM NOT FOUND in %d actors (uWorld=%lx level=%lx)",
-                             count, (unsigned long)uWorld, (unsigned long)level);
-                    LogMsg(b);
-                    loggedChain = true;
-                }
+            MinimalViewInfo pov{};
+            if (!cachedCam || !tryCam(cachedCam, pov)) {
+                cachedCam = 0;
                 pkt.status = Proto::STATUS_VMATRIX_INVALID;
                 if (!SendAll(client, &pkt, sizeof(pkt))) break;
-                usleep(100000);
+                usleep(30000);
+                frameCounter++;
                 continue;
             }
 
-            // Pass 2: Project living characters
+            // Fast 60 FPS pass: only read position + health of cached players!
             uint32_t outIdx = 0;
-            for (int32_t i = 0; i < count && outIdx < Proto::MAX_PLAYERS; ++i) {
-                uintptr_t actor = 0;
-                if (!Memory::Read(pid, actors + static_cast<uintptr_t>(i) * 8, actor)) continue;
-
-                float hp = 0.0f, hpMax = 0.0f;
-                if (!Memory::Read(pid, actor + Offsets::Health, hp)) continue;
-                if (!Memory::Read(pid, actor + Offsets::HealthMax, hpMax)) continue;
-                if (!std::isfinite(hp) || !std::isfinite(hpMax)) continue;
-                if (hp <= 0.0f || hp > 200.0f || hpMax < 50.0f || hpMax > 250.0f) continue;
+            for (uintptr_t actor : cachedPlayers) {
+                if (outIdx >= Proto::MAX_PLAYERS) break;
+                float hp = 0.0f;
+                if (!Memory::Read(pid, actor + Offsets::Health, hp) || !std::isfinite(hp) || hp <= 0.0f || hp > 200.0f) continue;
 
                 uintptr_t root = 0;
                 Vec3 pos{};
@@ -212,10 +244,11 @@ int main(int argc, char** argv) {
                 p.dist = dist;
             }
             pkt.playerCount = outIdx;
-
             pkt.status = Proto::STATUS_OK;
+
             if (!SendAll(client, &pkt, sizeof(pkt))) break;
-            usleep(16000); // ~60 FPS
+            frameCounter++;
+            usleep(12000); // ~60-80 FPS smooth update
         }
         close(client);
     }

@@ -20,6 +20,8 @@ namespace Offsets {
 
     // UWorld -> ULevel -> TArray<AActor*>
     inline constexpr uintptr_t PersistentLevel    = 0x0030; // UWorld::PersistentLevel
+    inline constexpr uintptr_t Levels             = 0x0440; // UWorld::Levels (Data ptr)
+    inline constexpr uintptr_t LevelsCount        = 0x0448; // UWorld::Levels (Count int32)
     inline constexpr uintptr_t OwningGameInstance = 0x0470; // UWorld::OwningGameInstance
     inline constexpr uintptr_t ActorArray         = 0x00A0; // ULevel::Actors (Data ptr)
     inline constexpr uintptr_t ActorCount         = 0x00A8; // ULevel::Actors (Count int32)
