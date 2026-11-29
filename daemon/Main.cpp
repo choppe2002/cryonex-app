@@ -40,7 +40,7 @@ int main(int argc, char** argv) {
         screenH = static_cast<float>(atof(argv[2]));
     }
 
-    LogMsg("Cryonex sock64 daemon starting...");
+    LogMsg("Cryonex sock64 daemon v4.7.0 starting...");
 
     int srv = socket(AF_INET, SOCK_STREAM, 0);
     if (srv < 0) {
@@ -72,13 +72,6 @@ int main(int argc, char** argv) {
             memset(&pkt, 0, sizeof(pkt));
             pkt.magic = Proto::MAGIC;
 
-            if (!Offsets::AreCoreOffsetsConfigured()) {
-                pkt.status = Proto::STATUS_OFFSETS_UNSET;
-                if (!SendAll(client, &pkt, sizeof(pkt))) break;
-                usleep(250000);
-                continue;
-            }
-
             pid_t pid = Memory::FindPidByPackage(Offsets::TARGET_PACKAGE);
             if (pid <= 0) {
                 pkt.status = Proto::STATUS_GAME_NOT_FOUND;
@@ -95,54 +88,74 @@ int main(int argc, char** argv) {
                 continue;
             }
 
-            Mat4 vm{};
-            uintptr_t vmPtr = 0;
-            if (!Memory::Read(pid, ue4 + Offsets::ViewMatrix, vmPtr) || !Memory::Read(pid, vmPtr, vm)) {
+            // Resolve UWorld via GEngine -> GameViewport -> World
+            uintptr_t gEngine = 0, viewport = 0, uWorld = 0;
+            if (!Memory::Read(pid, ue4 + Offsets::GEngine, gEngine) ||
+                !Memory::Read(pid, gEngine + Offsets::GameViewport, viewport) ||
+                !Memory::Read(pid, viewport + Offsets::ViewportWorld, uWorld)) {
                 pkt.status = Proto::STATUS_VMATRIX_INVALID;
                 if (!SendAll(client, &pkt, sizeof(pkt))) break;
-                usleep(50000);
+                usleep(100000);
                 continue;
             }
 
-            uintptr_t uWorld = 0, level = 0, actors = 0;
+            // Resolve CameraCache.POV via OwningGameInstance -> LocalPlayers[0] -> PlayerController -> PlayerCameraManager
+            uintptr_t gameInst = 0, localPlayersData = 0, localPlayer = 0, playerCtrl = 0, camMgr = 0;
+            MinimalViewInfo pov{};
+            if (!Memory::Read(pid, uWorld + Offsets::OwningGameInstance, gameInst) ||
+                !Memory::Read(pid, gameInst + Offsets::LocalPlayers, localPlayersData) ||
+                !Memory::Read(pid, localPlayersData, localPlayer) ||
+                !Memory::Read(pid, localPlayer + Offsets::PlayerController, playerCtrl) ||
+                !Memory::Read(pid, playerCtrl + Offsets::PlayerCameraManager, camMgr) ||
+                !Memory::Read(pid, camMgr + Offsets::CameraCachePOV, pov)) {
+                pkt.status = Proto::STATUS_VMATRIX_INVALID;
+                if (!SendAll(client, &pkt, sizeof(pkt))) break;
+                usleep(100000);
+                continue;
+            }
+
+            // Iterate ULevel -> Actors
+            uintptr_t level = 0, actors = 0;
             int32_t count = 0;
-            if (Memory::Read(pid, ue4 + Offsets::GWorld, uWorld) &&
-                Memory::Read(pid, uWorld + Offsets::PersistentLevel, level) &&
+            if (Memory::Read(pid, uWorld + Offsets::PersistentLevel, level) &&
                 Memory::Read(pid, level + Offsets::ActorArray, actors) &&
                 Memory::Read(pid, level + Offsets::ActorCount, count)) {
 
-                if (count > 0 && count < 2048) {
+                if (count > 0 && count < 4096) {
                     uint32_t outIdx = 0;
                     for (int32_t i = 0; i < count && outIdx < Proto::MAX_PLAYERS; ++i) {
                         uintptr_t actor = 0;
                         if (!Memory::Read(pid, actors + static_cast<uintptr_t>(i) * 8, actor)) continue;
+
+                        float hp = 0.0f, hpMax = 0.0f;
+                        if (!Memory::Read(pid, actor + Offsets::Health, hp)) continue;
+                        if (!Memory::Read(pid, actor + Offsets::HealthMax, hpMax)) continue;
+                        if (!std::isfinite(hp) || !std::isfinite(hpMax)) continue;
+                        if (hp <= 0.0f || hp > 200.0f || hpMax < 50.0f || hpMax > 250.0f) continue;
 
                         uintptr_t root = 0;
                         Vec3 pos{};
                         if (!Memory::Read(pid, actor + Offsets::RootComponent, root)) continue;
                         if (!Memory::Read(pid, root + Offsets::RelativeLocation, pos)) continue;
 
-                        float hp = 100.0f;
-                        if (Offsets::Health != 0) Memory::Read(pid, actor + Offsets::Health, hp);
-                        if (!std::isfinite(hp) || hp <= 0.0f || hp > 200.0f) continue;
+                        float dist = DistMeters(pov.location, pos);
+                        if (dist < 2.0f || dist > 500.0f) continue; // Skip local player & absurd distances
 
                         Vec2 headScr{}, footScr{};
                         Vec3 headPos = { pos.x, pos.y, pos.z + 85.0f };
                         Vec3 footPos = { pos.x, pos.y, pos.z - 85.0f };
-                        if (!WorldToScreen(headPos, vm, screenW, screenH, headScr)) continue;
-                        if (!WorldToScreen(footPos, vm, screenW, screenH, footScr)) continue;
+                        if (!WorldToScreenPOV(headPos, pov, screenW, screenH, headScr)) continue;
+                        if (!WorldToScreenPOV(footPos, pov, screenW, screenH, footScr)) continue;
 
                         float boxH = footScr.y - headScr.y;
-                        if (boxH < 4.0f || boxH > screenH) continue;
+                        if (boxH < 6.0f || boxH > screenH) continue;
 
                         Proto::PlayerData& p = pkt.players[outIdx++];
                         p.x = headScr.x;
                         p.y = headScr.y;
                         p.h = boxH;
                         p.health = hp;
-                        p.dist = 0.0f;
-                        if (Offsets::TeamID != 0) Memory::Read(pid, actor + Offsets::TeamID, p.team);
-                        if (Offsets::bIsAI != 0) Memory::Read(pid, actor + Offsets::bIsAI, p.isBot);
+                        p.dist = dist;
                     }
                     pkt.playerCount = outIdx;
                 }

@@ -3,38 +3,36 @@
 
 /**
  * Cryonex PUBG Mobile Global (com.tencent.ig, 64-bit arm64-v8a) Offsets
- *
- * IMPORTANT:
- * - All values default to 0 (UNSET). Never use guessed offsets.
- * - After dumping libUE4.so on your target PUBG Mobile build, fill in the
- *   verified RVAs (from libUE4.so base) and struct member offsets below,
- *   update TARGET_GAME_VERSION, and push to GitHub to rebuild Cryonex.apk.
+ * Source: Live MobileDumper-7 v2.2.0 dump on com.tencent.ig v4.7.0 (UE 4.18.1)
  */
 namespace Offsets {
     inline constexpr const char* TARGET_PACKAGE      = "com.tencent.ig";
-    inline constexpr const char* TARGET_GAME_VERSION = "UNSET";
+    inline constexpr const char* TARGET_GAME_VERSION = "4.7.0";
 
     // Global RVAs (relative to libUE4.so base address)
-    inline constexpr uintptr_t GWorld       = 0x0; // UNSET: UWorld* global pointer RVA
-    inline constexpr uintptr_t GNames       = 0x0; // UNSET: FNamePool / GNames RVA
-    inline constexpr uintptr_t ViewMatrix   = 0x0; // UNSET: ViewMatrix / VMatrix pointer RVA
+    inline constexpr uintptr_t GEngine      = 0xFC70A70;
+    inline constexpr uintptr_t GObjects     = 0xF9AE670;
+    inline constexpr uintptr_t GNames       = 0xF6CA2D0;
+
+    // GEngine -> GameViewport -> World
+    inline constexpr uintptr_t GameViewport = 0x0810; // UEngine::GameViewport
+    inline constexpr uintptr_t ViewportWorld = 0x0078; // UGameViewportClient::World
 
     // UWorld -> ULevel -> TArray<AActor*>
-    inline constexpr uintptr_t PersistentLevel = 0x0; // UNSET: UWorld::PersistentLevel
-    inline constexpr uintptr_t ActorArray      = 0x0; // UNSET: ULevel::Actors (Data ptr)
-    inline constexpr uintptr_t ActorCount      = 0x0; // UNSET: ULevel::Actors (Count int32)
+    inline constexpr uintptr_t PersistentLevel    = 0x0030; // UWorld::PersistentLevel
+    inline constexpr uintptr_t OwningGameInstance = 0x0470; // UWorld::OwningGameInstance
+    inline constexpr uintptr_t ActorArray         = 0x00A0; // ULevel::Actors (Data ptr)
+    inline constexpr uintptr_t ActorCount         = 0x00A8; // ULevel::Actors (Count int32)
 
-    // AActor / ASTExtraPlayerCharacter
-    inline constexpr uintptr_t RootComponent    = 0x0; // UNSET: AActor::RootComponent
-    inline constexpr uintptr_t RelativeLocation = 0x0; // UNSET: USceneComponent::RelativeLocation (Vec3)
-    inline constexpr uintptr_t Health           = 0x0; // UNSET: float Health
-    inline constexpr uintptr_t HealthMax        = 0x0; // UNSET: float HealthMax
-    inline constexpr uintptr_t TeamID           = 0x0; // UNSET: int32 TeamID
-    inline constexpr uintptr_t bIsAI            = 0x0; // UNSET: bool bIsAI (bot flag)
+    // Camera chain: GameInstance -> LocalPlayers[0] -> PlayerController -> PlayerCameraManager -> CameraCache.POV
+    inline constexpr uintptr_t LocalPlayers        = 0x0048; // UGameInstance::LocalPlayers
+    inline constexpr uintptr_t PlayerController    = 0x0030; // UPlayer::PlayerController
+    inline constexpr uintptr_t PlayerCameraManager = 0x0548; // APlayerController::PlayerCameraManager
+    inline constexpr uintptr_t CameraCachePOV      = 0x0530; // CameraCache (0x0520) + POV (0x10)
 
-    inline constexpr bool AreCoreOffsetsConfigured() {
-        return GWorld != 0x0 && ViewMatrix != 0x0 &&
-               PersistentLevel != 0x0 && ActorArray != 0x0 &&
-               RootComponent != 0x0 && RelativeLocation != 0x0;
-    }
+    // AActor / ASTExtraCharacter
+    inline constexpr uintptr_t RootComponent    = 0x0208; // AActor::RootComponent
+    inline constexpr uintptr_t RelativeLocation = 0x01E4; // USceneComponent::RelativeLocation (FVector)
+    inline constexpr uintptr_t Health           = 0x0E70; // ASTExtraCharacter::Health (float)
+    inline constexpr uintptr_t HealthMax        = 0x0E74; // ASTExtraCharacter::HealthMax (float)
 }
