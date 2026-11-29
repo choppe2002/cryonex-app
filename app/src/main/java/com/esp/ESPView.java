@@ -13,7 +13,7 @@ import android.os.SystemClock;
 import android.view.View;
 import androidx.core.view.InputDeviceCompat;
 import androidx.core.view.ViewCompat;
-import com.ghost.omega.R;
+import com.cryonex.app.R;
 import com.main.Overlay;
 import java.text.SimpleDateFormat;
 import java.util.Date;
