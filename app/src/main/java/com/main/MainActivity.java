@@ -1,0 +1,141 @@
+package com.main;
+
+import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.widget.Button;
+import android.widget.RadioButton;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.content.ContextCompat;
+
+import com.cryonex.app.R;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+
+public class MainActivity extends AppCompatActivity {
+    public static final String PUBG_GLOBAL_PKG = "com.tencent.ig";
+    public static String daemonPath = "";
+
+    private boolean hasRoot = false;
+    private boolean hasPubg = false;
+    private RadioButton rb64;
+    private RadioButton rb32;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+
+        TextView txtRoot = findViewById(R.id.txtRootStatus);
+        TextView txtPubg = findViewById(R.id.txtPubgStatus);
+        TextView txtAbi = findViewById(R.id.txtAbiStatus);
+        rb64 = findViewById(R.id.rb64);
+        rb32 = findViewById(R.id.rb32);
+        Button btnStart = findViewById(R.id.btnStart);
+        Button btnStop = findViewById(R.id.btnStop);
+
+        // 1. Check Root
+        hasRoot = checkRoot();
+        if (hasRoot) {
+            txtRoot.setText("GRANTED");
+            txtRoot.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
+        } else {
+            txtRoot.setText("NOT ROOTED");
+            txtRoot.setTextColor(ContextCompat.getColor(this, R.color.cx_err));
+        }
+
+        // 2. Auto-detect PUBG Mobile Global (com.tencent.ig) version & ABI
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(PUBG_GLOBAL_PKG, 0);
+            hasPubg = true;
+            String ver = info.versionName != null ? info.versionName : "Installed";
+            txtPubg.setText("v" + ver);
+            txtPubg.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
+
+            String nativeDir = info.applicationInfo.nativeLibraryDir;
+            boolean is64 = nativeDir != null && nativeDir.contains("64");
+            txtAbi.setText(is64 ? "64-Bit (arm64)" : "32-Bit (armv7)");
+            rb64.setChecked(is64);
+            rb32.setChecked(!is64);
+        } catch (PackageManager.NameNotFoundException e) {
+            hasPubg = false;
+            txtPubg.setText("Not Installed");
+            txtPubg.setTextColor(ContextCompat.getColor(this, R.color.cx_err));
+            txtAbi.setText("—");
+        }
+
+        btnStart.setOnClickListener(v -> {
+            if (!hasRoot) {
+                Toast.makeText(this, "Root access required!", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (!hasPubg) {
+                Toast.makeText(this, "PUBG Mobile Global (com.tencent.ig) not found!", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+                Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + getPackageName()));
+                startActivity(intent);
+                Toast.makeText(this, "Grant overlay permission and tap Start again", Toast.LENGTH_SHORT).show();
+                return;
+            }
+
+            String assetName = rb64.isChecked() ? "sock64" : "sock";
+            File out = extractAsset(assetName);
+            if (out == null) {
+                Toast.makeText(this, "Failed to extract " + assetName, Toast.LENGTH_SHORT).show();
+                return;
+            }
+            daemonPath = out.getAbsolutePath();
+
+            startService(new Intent(this, FloatLogo.class));
+            Toast.makeText(this, "Cryonex floating menu started", Toast.LENGTH_SHORT).show();
+        });
+
+        btnStop.setOnClickListener(v -> {
+            stopService(new Intent(this, FloatLogo.class));
+            stopService(new Intent(this, Overlay.class));
+            Toast.makeText(this, "Cryonex overlay stopped", Toast.LENGTH_SHORT).show();
+        });
+    }
+
+    private boolean checkRoot() {
+        Process p = null;
+        try {
+            p = Runtime.getRuntime().exec(new String[]{"su", "-c", "id"});
+            int exit = p.waitFor();
+            return exit == 0;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (p != null) p.destroy();
+        }
+    }
+
+    private File extractAsset(String name) {
+        File outFile = new File(getFilesDir(), name);
+        try (InputStream in = getAssets().open(name);
+             FileOutputStream out = new FileOutputStream(outFile)) {
+            byte[] buf = new byte[8192];
+            int len;
+            while ((len = in.read(buf)) != -1) {
+                out.write(buf, 0, len);
+            }
+            outFile.setExecutable(true, false);
+            return outFile;
+        } catch (Exception e) {
+            e.printStackTrace();
+            return null;
+        }
+    }
+}

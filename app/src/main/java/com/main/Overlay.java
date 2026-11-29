@@ -1,0 +1,99 @@
+package com.main;
+
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Canvas;
+import android.graphics.PixelFormat;
+import android.os.Build;
+import android.os.IBinder;
+import android.view.Gravity;
+import android.view.WindowManager;
+
+import com.esp.ESPView;
+
+public class Overlay extends Service {
+    private static Overlay instance;
+    private static Context ctx;
+    private ESPView overlayView;
+    private WindowManager windowManager;
+
+    private native void Close();
+    public static native void DrawOn(ESPView espView, Canvas canvas);
+    public static native boolean getReady(int gameType);
+
+    static {
+        System.loadLibrary("omega");
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        instance = this;
+        ctx = this;
+
+        windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        overlayView = new ESPView(this);
+
+        int layoutType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_SYSTEM_OVERLAY;
+
+        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_FULLSCREEN;
+
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                layoutType,
+                flags,
+                PixelFormat.TRANSLUCENT
+        );
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            params.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+        params.gravity = Gravity.TOP | Gravity.START;
+        windowManager.addView(overlayView, params);
+
+        // Start native socket server (gameType 1 = PUBG Mobile Global) and root daemon
+        new Thread(() -> getReady(1)).start();
+        new Thread(() -> {
+            try {
+                Thread.sleep(150L);
+                String path = MainActivity.daemonPath;
+                if (path != null && !path.isEmpty()) {
+                    Runtime.getRuntime().exec(new String[]{"su", "-c", "chmod 755 " + path + " && " + path});
+                }
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }).start();
+    }
+
+    @Override
+    public void onDestroy() {
+        super.onDestroy();
+        try {
+            Close();
+        } catch (Throwable ignored) {}
+        if (overlayView != null && windowManager != null) {
+            windowManager.removeView(overlayView);
+            overlayView = null;
+        }
+        instance = null;
+    }
+
+    public static boolean getConfig(String key) {
+        if (ctx == null) return false;
+        return ctx.getSharedPreferences("espValue", MODE_PRIVATE).getBoolean(key, false);
+    }
+}

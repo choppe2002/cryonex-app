@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="cx_bg">#FF0D0D0F</color>
+    <color name="cx_surface">#FF16161A</color>
+    <color name="cx_surface_alt">#FF1E1E24</color>
+    <color name="cx_border">#FF2C2C34</color>
+    <color name="cx_white">#FFFFFFFF</color>
+    <color name="cx_silver">#FFC0C5CE</color>
+    <color name="cx_muted">#FF7A808D</color>
+    <color name="cx_ok">#FF4ADE80</color>
+    <color name="cx_err">#FFF87171</color>
+</resources>
