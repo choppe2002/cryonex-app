@@ -114,6 +114,7 @@ int main(int argc, char** argv) {
         std::unordered_set<uintptr_t> camClasses;
         std::unordered_set<uintptr_t> playerClasses;
         uintptr_t activeCam = 0;
+        uintptr_t lastWorld = 0;
         int32_t localTeamID = -1;
         time_t lastClassResolve = 0;
         time_t lastObjectScan = 0;
@@ -151,6 +152,21 @@ int main(int argc, char** argv) {
                 continue;
             }
 
+            // Track current UWorld & PersistentLevel so Lobby -> Match transitions reset stale camera immediately
+            uintptr_t gEngine = 0, viewport = 0, uWorld = 0, pLevel = 0;
+            if (Memory::Read(pid, ue4 + Offsets::GEngine, gEngine) &&
+                Memory::Read(pid, gEngine + Offsets::GameViewport, viewport) &&
+                Memory::Read(pid, viewport + Offsets::ViewportWorld, uWorld)) {
+                Memory::Read(pid, uWorld + Offsets::PersistentLevel, pLevel);
+                if (uWorld != lastWorld) {
+                    lastWorld = uWorld;
+                    activeCam = 0;
+                    localTeamID = -1;
+                    cachedPlayers.clear();
+                    lastObjectScan = 0;
+                }
+            }
+
             // Step 1: Resolve exact UClass* for PlayerCameraManager (incl. BP_PlayerCameraManager_C) & PlayerPawn from GObjects + GNames
             if ((camClasses.empty() || playerClasses.empty() || !activeCam || cachedPlayers.empty()) && (nowSec - lastClassResolve >= 3)) {
                 lastClassResolve = nowSec;
@@ -175,10 +191,12 @@ int main(int argc, char** argv) {
                             if (!Memory::Read(pid, obj + Offsets::UObjectName, nameIdx)) continue;
                             if (!Memory::Read(pid, obj + Offsets::UObjectName + 4, nameNum) || nameNum != 0) continue;
                             std::string nm = GetFName(pid, gNames, nameIdx);
-                            if (nm.empty()) continue;
+                            if (nm.empty() || nm.rfind("Default__", 0) == 0) continue;
                             if (nm.find("CameraManager") != std::string::npos) {
                                 camClasses.insert(obj);
-                            } else if (nm.find("PlayerPawn") != std::string::npos || nm == "STExtraPlayerCharacter") {
+                            } else if (nm.find("PlayerPawn") != std::string::npos ||
+                                       nm.find("STExtraPlayerCharacter") != std::string::npos ||
+                                       nm.find("AIPlayer") != std::string::npos) {
                                 playerClasses.insert(obj);
                             }
                         }
@@ -218,6 +236,10 @@ int main(int argc, char** argv) {
                             if (!Memory::Read(pid, obj + Offsets::UObjectClass, cls)) continue;
 
                             if (camClasses.count(cls)) {
+                                uintptr_t outer = 0;
+                                if (pLevel && (!Memory::Read(pid, obj + Offsets::UObjectOuter, outer) || outer != pLevel)) {
+                                    continue; // Skip stale Lobby camera managers
+                                }
                                 float ts = 0.0f;
                                 MinimalViewInfo tmp{};
                                 if (Memory::Read(pid, obj + Offsets::CameraCacheTimeStamp, ts) &&
@@ -252,6 +274,7 @@ int main(int argc, char** argv) {
                 !Memory::Read(pid, activeCam + Offsets::CameraCachePOV, pov) ||
                 !IsFiniteVec3(pov.location) || !std::isfinite(pov.fov) ||
                 pov.fov < 20.0f || pov.fov > 140.0f) {
+                activeCam = 0;
                 pkt.status = Proto::STATUS_VMATRIX_INVALID;
                 if (!SendAll(client, &pkt, sizeof(pkt))) break;
                 usleep(40000);

@@ -17,6 +17,12 @@ namespace Offsets {
     // UObject
     inline constexpr uintptr_t UObjectClass = 0x0010;
     inline constexpr uintptr_t UObjectName  = 0x0018;
+    inline constexpr uintptr_t UObjectOuter = 0x0020;
+
+    // GEngine -> GameViewport -> World -> PersistentLevel
+    inline constexpr uintptr_t GameViewport    = 0x0810;
+    inline constexpr uintptr_t ViewportWorld   = 0x0078;
+    inline constexpr uintptr_t PersistentLevel = 0x0030;
 
     // APlayerCameraManager
     inline constexpr uintptr_t CameraCacheTimeStamp = 0x0520; // FCameraCacheEntry::TimeStamp (float)
