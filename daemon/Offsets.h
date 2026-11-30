@@ -10,33 +10,27 @@ namespace Offsets {
     inline constexpr const char* TARGET_GAME_VERSION = "4.7.0";
 
     // Global RVAs (relative to libUE4.so base address)
-    inline constexpr uintptr_t GEngine      = 0xFC70A70;
-    inline constexpr uintptr_t GObjects     = 0xF9AE670;
-    inline constexpr uintptr_t GNames       = 0xF6CA2D0;
+    inline constexpr uintptr_t GEngine      = 0x0FC70A70;
+    inline constexpr uintptr_t GObjects     = 0x0F9AE670; // TUObjectArray (Objects @ +0x10, NumElements @ +0x1C, Stride 0x18)
+    inline constexpr uintptr_t GNames       = 0x0F6CA2D0; // Manager -> +0x110 (272) -> *GNamesPtr -> Chunks[idx/0x4000][idx%0x4000] + 0x0C
 
-    // GEngine -> GameViewport -> World
-    inline constexpr uintptr_t GameViewport = 0x0810; // UEngine::GameViewport
-    inline constexpr uintptr_t ViewportWorld = 0x0078; // UGameViewportClient::World
+    // UObject
+    inline constexpr uintptr_t UObjectClass = 0x0010;
+    inline constexpr uintptr_t UObjectName  = 0x0018;
 
-    // UWorld -> ULevel -> TArray<AActor*>
-    inline constexpr uintptr_t PersistentLevel    = 0x0030; // UWorld::PersistentLevel
-    inline constexpr uintptr_t Levels             = 0x0440; // UWorld::Levels (Data ptr)
-    inline constexpr uintptr_t LevelsCount        = 0x0448; // UWorld::Levels (Count int32)
-    inline constexpr uintptr_t OwningGameInstance = 0x0470; // UWorld::OwningGameInstance
-    inline constexpr uintptr_t ActorArray         = 0x00A0; // ULevel::Actors (Data ptr)
-    inline constexpr uintptr_t ActorCount         = 0x00A8; // ULevel::Actors (Count int32)
+    // APlayerCameraManager
+    inline constexpr uintptr_t CameraCacheTimeStamp = 0x0520; // FCameraCacheEntry::TimeStamp (float)
+    inline constexpr uintptr_t CameraCachePOV       = 0x0530; // FCameraCacheEntry::POV (FMinimalViewInfo)
 
-    // Camera chain (non-encrypted): UWorld -> NetDriver -> ServerConnection -> PlayerController -> PlayerCameraManager -> CameraCache.POV
-    inline constexpr uintptr_t NetDriver           = 0x0038; // UWorld::NetDriver
-    inline constexpr uintptr_t ServerConnection    = 0x0078; // UNetDriver::ServerConnection
-    inline constexpr uintptr_t PlayerController    = 0x0030; // UPlayer::PlayerController
-    inline constexpr uintptr_t PlayerCameraManager = 0x0548; // APlayerController::PlayerCameraManager
-    inline constexpr uintptr_t CameraCachePOV      = 0x0530; // CameraCache (0x0520) + POV (0x10)
-
-    // AActor / ASTExtraCharacter
+    // AActor / USceneComponent
     inline constexpr uintptr_t RootComponent    = 0x0208; // AActor::RootComponent
     inline constexpr uintptr_t RelativeLocation = 0x01E4; // USceneComponent::RelativeLocation (FVector)
-    inline constexpr uintptr_t Health           = 0x0E70; // ASTExtraCharacter::Health (float)
-    inline constexpr uintptr_t HealthMax        = 0x0E74; // ASTExtraCharacter::HealthMax (float)
-    inline constexpr uintptr_t TeamID           = 0x0604; // ASTExtraBaseCharacter::TeamID (int32)
+
+    // AUAECharacter / ASTExtraCharacter (verified from Gameplay_classes.hpp & ShadowTrackerExtra_classes.hpp)
+    inline constexpr uintptr_t TeamID    = 0x09A8; // AUAECharacter::TeamID (int32)
+    inline constexpr uintptr_t bIsAI     = 0x0A50; // AUAECharacter::bIsAI (bool)
+    inline constexpr uintptr_t bEnsure   = 0x0A69; // AUAECharacter::bEnsure (bool)
+    inline constexpr uintptr_t Health    = 0x0E70; // ASTExtraCharacter::Health (float)
+    inline constexpr uintptr_t HealthMax = 0x0E74; // ASTExtraCharacter::HealthMax (float)
+    inline constexpr uintptr_t bDead     = 0x0E8C; // ASTExtraCharacter::bDead (bit 0)
 }
