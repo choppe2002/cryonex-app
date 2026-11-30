@@ -198,8 +198,11 @@ int main(int argc, char** argv) {
                         }
                     }
                 }
-                // Fallback: if PersistentLevel+0xA0 is zeroed on Erangel ground, scan GObjects (0xF9AE670) in batches!
-                if (!cachedCam || cachedPlayers.size() <= 1) {
+                // Fallback: if camera is missing (e.g., PersistentLevel+0xA0 zeroed), scan GObjects at most once every 5s
+                static time_t lastGObjScan = 0;
+                time_t nowSec = time(nullptr);
+                if (!cachedCam && (nowSec - lastGObjScan >= 5)) {
+                    lastGObjScan = nowSec;
                     uintptr_t gObjPtr = 0;
                     int32_t gObjNum = 0;
                     if (Memory::Read(pid, ue4 + Offsets::GObjects + 0x10, gObjPtr) &&
