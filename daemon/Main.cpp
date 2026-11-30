@@ -151,8 +151,8 @@ int main(int argc, char** argv) {
                 continue;
             }
 
-            // Step 1: Resolve exact UClass* for PlayerCameraManager & PlayerPawn from GObjects + GNames
-            if ((camClasses.empty() || playerClasses.empty()) && (nowSec - lastClassResolve >= 3)) {
+            // Step 1: Resolve exact UClass* for PlayerCameraManager (incl. BP_PlayerCameraManager_C) & PlayerPawn from GObjects + GNames
+            if ((camClasses.empty() || playerClasses.empty() || !activeCam || cachedPlayers.empty()) && (nowSec - lastClassResolve >= 3)) {
                 lastClassResolve = nowSec;
                 if (!gNames) gNames = ResolveGNames(pid, ue4);
                 uintptr_t gObjPtr = 0;
@@ -162,7 +162,6 @@ int main(int argc, char** argv) {
                     Memory::Read(pid, ue4 + Offsets::GObjects + 0x1C, gObjNum) &&
                     Memory::IsValidPtr(gObjPtr) && gObjNum > 0 && gObjNum < 600000) {
 
-                    // Scan first 300k objects for UClass / BlueprintGeneratedClass objects matching camera & player pawn
                     for (int32_t base = 0; base < gObjNum; base += 4096) {
                         int32_t n = (gObjNum - base < 4096) ? (gObjNum - base) : 4096;
                         if (!ReadBytes(pid, gObjPtr + static_cast<uintptr_t>(base) * 24, chunkBuf.data(), static_cast<size_t>(n) * 24)) {
@@ -177,9 +176,9 @@ int main(int argc, char** argv) {
                             if (!Memory::Read(pid, obj + Offsets::UObjectName + 4, nameNum) || nameNum != 0) continue;
                             std::string nm = GetFName(pid, gNames, nameIdx);
                             if (nm.empty()) continue;
-                            if (nm == "STPlayerCameraManager" || nm == "PlayerCameraManager") {
+                            if (nm.find("CameraManager") != std::string::npos) {
                                 camClasses.insert(obj);
-                            } else if (nm.find("BP_PlayerPawn") != std::string::npos || nm == "STExtraPlayerCharacter") {
+                            } else if (nm.find("PlayerPawn") != std::string::npos || nm == "STExtraPlayerCharacter") {
                                 playerClasses.insert(obj);
                             }
                         }
