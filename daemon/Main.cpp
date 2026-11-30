@@ -198,6 +198,41 @@ int main(int argc, char** argv) {
                         }
                     }
                 }
+                // Fallback: if PersistentLevel+0xA0 is zeroed on Erangel ground, scan GObjects (0xF9AE670) in batches!
+                if (!cachedCam || cachedPlayers.size() <= 1) {
+                    uintptr_t gObjPtr = 0;
+                    int32_t gObjNum = 0;
+                    if (Memory::Read(pid, ue4 + Offsets::GObjects + 0x10, gObjPtr) &&
+                        Memory::Read(pid, ue4 + Offsets::GObjects + 0x1C, gObjNum) &&
+                        Memory::IsValidPtr(gObjPtr) && gObjNum > 0 && gObjNum < 600000) {
+
+                        // Batch-read 4096 FUObjectItems (stride 0x18 = 24 bytes -> 96 KB per chunk)
+                        static std::vector<uint8_t> chunkBuf(4096 * 24);
+                        for (int32_t base = 0; base < gObjNum; base += 4096) {
+                            int32_t n = (gObjNum - base < 4096) ? (gObjNum - base) : 4096;
+                            if (!ReadBytes(pid, gObjPtr + static_cast<uintptr_t>(base) * 24, chunkBuf.data(), static_cast<size_t>(n) * 24)) {
+                                continue;
+                            }
+                            for (int32_t i = 0; i < n; ++i) {
+                                uintptr_t obj = 0;
+                                memcpy(&obj, chunkBuf.data() + static_cast<size_t>(i) * 24, sizeof(uintptr_t));
+                                if (!Memory::IsValidPtr(obj)) continue;
+                                if (!cachedCam && tryCam(obj, dummy)) {
+                                    cachedCam = obj;
+                                }
+                                if (cachedPlayers.size() < 128) {
+                                    float hp = 0.0f, hpMax = 0.0f;
+                                    if (Memory::Read(pid, obj + Offsets::Health, hp) &&
+                                        Memory::Read(pid, obj + Offsets::HealthMax, hpMax) &&
+                                        std::isfinite(hp) && std::isfinite(hpMax) &&
+                                        hp > 0.0f && hp <= 200.0f && hpMax >= 50.0f && hpMax <= 250.0f) {
+                                        cachedPlayers.push_back(obj);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if (!cachedCam) {
                     char b[256];
                     snprintf(b, sizeof(b), "CAM_LOST: uWorld=%lx levels=%d totalActors=%d players=%zu",
