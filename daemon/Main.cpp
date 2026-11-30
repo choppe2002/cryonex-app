@@ -195,7 +195,7 @@ int main(int argc, char** argv) {
                             if (nm.find("CameraManager") != std::string::npos) {
                                 camClasses.insert(obj);
                             } else if (nm.find("PlayerPawn") != std::string::npos ||
-                                       nm.find("STExtraPlayerCharacter") != std::string::npos ||
+                                       nm.find("PlayerCharacter") != std::string::npos ||
                                        nm.find("AIPlayer") != std::string::npos) {
                                 playerClasses.insert(obj);
                             }
