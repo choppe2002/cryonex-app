@@ -138,7 +138,7 @@ int main(int argc, char** argv) {
                 if (!IsFiniteVec3(tmp.location) || !IsFiniteVec3(tmp.rotation)) return false;
                 if (!std::isfinite(tmp.fov) || tmp.fov < 30.0f || tmp.fov > 130.0f) return false;
                 if (tmp.location.x == 0.0f && tmp.location.y == 0.0f && tmp.location.z == 0.0f) return false;
-                if (std::fabs(tmp.rotation.x) > 95.0f || std::fabs(tmp.rotation.y) > 365.0f) return false;
+                if (std::fabs(tmp.rotation.x) > 365.0f || std::fabs(tmp.rotation.y) > 365.0f) return false;
                 outPov = tmp;
                 return true;
             };
