@@ -38,4 +38,5 @@ namespace Offsets {
     inline constexpr uintptr_t RelativeLocation = 0x01E4; // USceneComponent::RelativeLocation (FVector)
     inline constexpr uintptr_t Health           = 0x0E70; // ASTExtraCharacter::Health (float)
     inline constexpr uintptr_t HealthMax        = 0x0E74; // ASTExtraCharacter::HealthMax (float)
+    inline constexpr uintptr_t TeamID           = 0x0604; // ASTExtraBaseCharacter::TeamID (int32)
 }

@@ -87,6 +87,7 @@ int main(int argc, char** argv) {
         Proto::FramePacket pkt{};
         uintptr_t cachedCam = 0;
         uintptr_t playerClass = 0;
+        int32_t localTeamID = -1;
         uintptr_t lastWorld = 0;
         time_t lastGObjPlayerScan = 0;
         int frameCounter = 0;
@@ -127,6 +128,7 @@ int main(int argc, char** argv) {
             if (uWorld != lastWorld) {
                 lastWorld = uWorld;
                 cachedCam = 0;
+                localTeamID = -1;
                 cachedPlayers.clear();
                 frameCounter = 0;
             }
@@ -167,7 +169,8 @@ int main(int argc, char** argv) {
                     }
                 }
 
-                cachedPlayers.clear();
+                std::vector<uintptr_t> levelPlayers;
+                levelPlayers.reserve(128);
                 MinimalViewInfo dummy{};
                 int totalActorsScanned = 0;
                 for (int li = 0; li < levelCount; ++li) {
@@ -189,48 +192,51 @@ int main(int argc, char** argv) {
                         if (!cachedCam && tryCam(actor, dummy)) {
                             cachedCam = actor;
                         }
-                        if (cachedPlayers.size() < 1024) {
+                        if (levelPlayers.size() < 512) {
                             float hp = 0.0f, hpMax = 0.0f;
                             if (Memory::Read(pid, actor + Offsets::Health, hp) &&
                                 Memory::Read(pid, actor + Offsets::HealthMax, hpMax) &&
                                 std::isfinite(hp) && std::isfinite(hpMax) &&
                                 hp > 0.0f && hp <= 200.0f && hpMax >= 50.0f && hpMax <= 250.0f) {
-                                cachedPlayers.push_back(actor);
-                                if (!playerClass) {
-                                    uintptr_t cls = 0;
-                                    if (Memory::Read(pid, actor + 0x10, cls) && Memory::IsValidPtr(cls)) {
-                                        playerClass = cls;
-                                    }
-                                }
+                                levelPlayers.push_back(actor);
                             }
                         }
                     }
                 }
 
-                // If PersistentLevel+0xA0 was zeroed after parachute open, find all players via GObjects using exact playerClass!
-                time_t nowSec = time(nullptr);
-                if (cachedPlayers.size() <= 2 && playerClass && (nowSec - lastGObjPlayerScan >= 2)) {
-                    lastGObjPlayerScan = nowSec;
-                    uintptr_t gObjPtr = 0;
-                    int32_t gObjNum = 0;
-                    if (Memory::Read(pid, ue4 + Offsets::GObjects + 0x10, gObjPtr) &&
-                        Memory::Read(pid, ue4 + Offsets::GObjects + 0x1C, gObjNum) &&
-                        Memory::IsValidPtr(gObjPtr) && gObjNum > 0 && gObjNum < 600000) {
+                if (levelPlayers.size() > 2) {
+                    cachedPlayers = levelPlayers;
+                } else if (playerClass) {
+                    // PersistentLevel+0xA0 is zeroed on ground: refresh via GObjects every 2s WITHOUT wiping cachedPlayers in between!
+                    time_t nowSec = time(nullptr);
+                    if (nowSec - lastGObjPlayerScan >= 2) {
+                        lastGObjPlayerScan = nowSec;
+                        uintptr_t gObjPtr = 0;
+                        int32_t gObjNum = 0;
+                        if (Memory::Read(pid, ue4 + Offsets::GObjects + 0x10, gObjPtr) &&
+                            Memory::Read(pid, ue4 + Offsets::GObjects + 0x1C, gObjNum) &&
+                            Memory::IsValidPtr(gObjPtr) && gObjNum > 0 && gObjNum < 600000) {
 
-                        static std::vector<uint8_t> chunkBuf(4096 * 24);
-                        for (int32_t base = 0; base < gObjNum && cachedPlayers.size() < 256; base += 4096) {
-                            int32_t n = (gObjNum - base < 4096) ? (gObjNum - base) : 4096;
-                            if (!ReadBytes(pid, gObjPtr + static_cast<uintptr_t>(base) * 24, chunkBuf.data(), static_cast<size_t>(n) * 24)) {
-                                continue;
-                            }
-                            for (int32_t i = 0; i < n && cachedPlayers.size() < 256; ++i) {
-                                uintptr_t obj = 0;
-                                memcpy(&obj, chunkBuf.data() + static_cast<size_t>(i) * 24, sizeof(uintptr_t));
-                                if (!Memory::IsValidPtr(obj)) continue;
-                                uintptr_t cls = 0;
-                                if (Memory::Read(pid, obj + 0x10, cls) && cls == playerClass) {
-                                    cachedPlayers.push_back(obj);
+                            std::vector<uintptr_t> gPlayers;
+                            gPlayers.reserve(128);
+                            static std::vector<uint8_t> chunkBuf(4096 * 24);
+                            for (int32_t base = 0; base < gObjNum && gPlayers.size() < 256; base += 4096) {
+                                int32_t n = (gObjNum - base < 4096) ? (gObjNum - base) : 4096;
+                                if (!ReadBytes(pid, gObjPtr + static_cast<uintptr_t>(base) * 24, chunkBuf.data(), static_cast<size_t>(n) * 24)) {
+                                    continue;
                                 }
+                                for (int32_t i = 0; i < n && gPlayers.size() < 256; ++i) {
+                                    uintptr_t obj = 0;
+                                    memcpy(&obj, chunkBuf.data() + static_cast<size_t>(i) * 24, sizeof(uintptr_t));
+                                    if (!Memory::IsValidPtr(obj)) continue;
+                                    uintptr_t cls = 0;
+                                    if (Memory::Read(pid, obj + 0x10, cls) && cls == playerClass) {
+                                        gPlayers.push_back(obj);
+                                    }
+                                }
+                            }
+                            if (!gPlayers.empty()) {
+                                cachedPlayers = gPlayers;
                             }
                         }
                     }
@@ -266,7 +272,24 @@ int main(int argc, char** argv) {
                 if (!Memory::Read(pid, root + Offsets::RelativeLocation, pos)) continue;
 
                 float dist = DistMeters(pov.location, pos);
-                if (dist < 5.0f || dist > 500.0f) continue;
+                // Learn playerClass & localTeamID directly from our own character (closest living actor to camera!)
+                if (dist < 10.0f) {
+                    uintptr_t cls = 0;
+                    if (Memory::Read(pid, actor + 0x10, cls) && Memory::IsValidPtr(cls)) {
+                        playerClass = cls;
+                    }
+                    int32_t tid = -1;
+                    if (Memory::Read(pid, actor + Offsets::TeamID, tid) && tid > 0 && tid < 1000) {
+                        localTeamID = tid;
+                    }
+                    continue; // Never draw self
+                }
+                if (dist > 500.0f) continue;
+
+                int32_t team = -1;
+                if (Memory::Read(pid, actor + Offsets::TeamID, team) && localTeamID > 0 && team == localTeamID) {
+                    continue; // Skip allies / teammates
+                }
 
                 Vec2 headScr{}, footScr{};
                 Vec3 headPos = { pos.x, pos.y, pos.z + 85.0f };
