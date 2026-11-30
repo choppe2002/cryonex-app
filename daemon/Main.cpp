@@ -75,7 +75,7 @@ int main(int argc, char** argv) {
     std::vector<uintptr_t> actorPtrs;
     std::vector<uintptr_t> cachedPlayers;
     actorPtrs.reserve(4096);
-    cachedPlayers.reserve(128);
+    cachedPlayers.reserve(1024);
 
     while (true) {
         int client = accept(srv, nullptr, nullptr);
@@ -187,7 +187,7 @@ int main(int argc, char** argv) {
                         if (!cachedCam && tryCam(actor, dummy)) {
                             cachedCam = actor;
                         }
-                        if (cachedPlayers.size() < 128) {
+                        if (cachedPlayers.size() < 1024) {
                             float hp = 0.0f, hpMax = 0.0f;
                             if (Memory::Read(pid, actor + Offsets::Health, hp) &&
                                 Memory::Read(pid, actor + Offsets::HealthMax, hpMax) &&
@@ -249,6 +249,16 @@ int main(int argc, char** argv) {
             }
             pkt.playerCount = outIdx;
             pkt.status = Proto::STATUS_OK;
+
+            static time_t lastStatLog = 0;
+            time_t nowStat = time(nullptr);
+            if (nowStat - lastStatLog >= 5) {
+                lastStatLog = nowStat;
+                char b[256];
+                snprintf(b, sizeof(b), "LIVE_STAT: cached=%zu drawn=%u cam=(%.0f,%.0f,%.0f) fov=%.1f",
+                         cachedPlayers.size(), outIdx, pov.location.x, pov.location.y, pov.location.z, pov.fov);
+                LogMsg(b);
+            }
 
             if (!SendAll(client, &pkt, sizeof(pkt))) break;
             frameCounter++;
