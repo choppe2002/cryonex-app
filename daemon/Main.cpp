@@ -209,7 +209,7 @@ int main(int argc, char** argv) {
 
                 // If PersistentLevel+0xA0 was zeroed after parachute open, find all players via GObjects using exact playerClass!
                 time_t nowSec = time(nullptr);
-                if (cachedPlayers.empty() && playerClass && (nowSec - lastGObjPlayerScan >= 2)) {
+                if (cachedPlayers.size() <= 2 && playerClass && (nowSec - lastGObjPlayerScan >= 2)) {
                     lastGObjPlayerScan = nowSec;
                     uintptr_t gObjPtr = 0;
                     int32_t gObjNum = 0;
