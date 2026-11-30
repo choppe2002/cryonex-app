@@ -221,6 +221,7 @@ public class FloatLogo extends Service {
         addSectionHeader(tabVisuals, "Visual Settings");
         addToggle(tabVisuals, "ESP Box", ESPView.showBox, c -> ESPView.showBox = c);
         addToggle(tabVisuals, "Corner Box Style", ESPView.cornerBox, c -> ESPView.cornerBox = c);
+        addToggle(tabVisuals, "Skeleton ESP", ESPView.showSkeleton, c -> ESPView.showSkeleton = c);
         addToggle(tabVisuals, "Head Circle", ESPView.showHead, c -> ESPView.showHead = c);
         addToggle(tabVisuals, "Health Bar", ESPView.showHealth, c -> ESPView.showHealth = c);
         addToggle(tabVisuals, "Snaplines", ESPView.showLine, c -> ESPView.showLine = c);

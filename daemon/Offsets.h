@@ -28,9 +28,11 @@ namespace Offsets {
     inline constexpr uintptr_t CameraCacheTimeStamp = 0x0520; // FCameraCacheEntry::TimeStamp (float)
     inline constexpr uintptr_t CameraCachePOV       = 0x0530; // FCameraCacheEntry::POV (FMinimalViewInfo)
 
-    // AActor / USceneComponent
-    inline constexpr uintptr_t RootComponent    = 0x0208; // AActor::RootComponent
-    inline constexpr uintptr_t RelativeLocation = 0x01E4; // USceneComponent::RelativeLocation (FVector)
+    // AActor / USceneComponent / ACharacter
+    inline constexpr uintptr_t RootComponent     = 0x0208; // AActor::RootComponent
+    inline constexpr uintptr_t RelativeLocation  = 0x01E4; // USceneComponent::RelativeLocation (FVector)
+    inline constexpr uintptr_t CapsuleComponent  = 0x0520; // ACharacter::CapsuleComponent
+    inline constexpr uintptr_t CapsuleHalfHeight = 0x09F8; // UCapsuleComponent::CapsuleHalfHeight (float)
 
     // AUAECharacter / ASTExtraCharacter (verified from Gameplay_classes.hpp & ShadowTrackerExtra_classes.hpp)
     inline constexpr uintptr_t TeamID    = 0x09A8; // AUAECharacter::TeamID (int32)

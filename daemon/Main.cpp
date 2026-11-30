@@ -74,6 +74,7 @@ struct SharedState {
     pid_t pid = -1;
     uintptr_t ue4 = 0;
     uintptr_t activeCam = 0;
+    uint32_t worldGen = 0;
     std::vector<uintptr_t> players;
     uint32_t status = Proto::STATUS_GAME_NOT_FOUND;
 };
@@ -124,6 +125,7 @@ static void ScannerThread() {
                 lastWorld = uWorld;
                 classesResolved = false; // Re-scan for any newly loaded match Blueprint classes
                 std::lock_guard<std::mutex> lk(gState.mtx);
+                gState.worldGen++;
                 gState.activeCam = 0;
                 gState.players.clear();
             }
@@ -259,6 +261,7 @@ int main(int argc, char** argv) {
         Proto::FramePacket pkt{};
         std::vector<uintptr_t> localPlayers;
         int32_t localTeamID = -1;
+        uint32_t lastWorldGen = 0;
 
         while (true) {
             memset(&pkt, 0, sizeof(pkt));
@@ -267,12 +270,18 @@ int main(int argc, char** argv) {
             pid_t pid = -1;
             uintptr_t activeCam = 0;
             uint32_t status = Proto::STATUS_GAME_NOT_FOUND;
+            uint32_t worldGen = 0;
             {
                 std::lock_guard<std::mutex> lk(gState.mtx);
                 pid = gState.pid;
                 activeCam = gState.activeCam;
                 status = gState.status;
+                worldGen = gState.worldGen;
                 localPlayers = gState.players;
+            }
+            if (worldGen != lastWorldGen) {
+                lastWorldGen = worldGen;
+                localTeamID = -1; // Auto-reset team ID on Lobby -> Match transition
             }
 
             if (pid <= 0 || !activeCam) {
@@ -328,9 +337,19 @@ int main(int argc, char** argv) {
                 float dist = DistMeters(pov.location, pos);
                 if (dist < 4.0f || dist > 500.0f) continue;
 
+                // Read real CapsuleHalfHeight so crouch (~60cm) & prone (~35cm) drop head & box accurately!
+                float halfH = 88.0f;
+                uintptr_t capsule = 0;
+                float capH = 0.0f;
+                if (Memory::Read(pid, actor + Offsets::CapsuleComponent, capsule) &&
+                    Memory::Read(pid, capsule + Offsets::CapsuleHalfHeight, capH) &&
+                    std::isfinite(capH) && capH >= 25.0f && capH <= 110.0f) {
+                    halfH = capH;
+                }
+
                 Vec2 headScr{}, footScr{};
-                Vec3 headPos = { pos.x, pos.y, pos.z + 85.0f };
-                Vec3 footPos = { pos.x, pos.y, pos.z - 85.0f };
+                Vec3 headPos = { pos.x, pos.y, pos.z + halfH };
+                Vec3 footPos = { pos.x, pos.y, pos.z - halfH };
                 if (!WorldToScreenPOV(headPos, pov, screenW, screenH, headScr)) continue;
                 if (!WorldToScreenPOV(footPos, pov, screenW, screenH, footScr)) continue;
 
