@@ -86,7 +86,9 @@ int main(int argc, char** argv) {
 
         Proto::FramePacket pkt{};
         uintptr_t cachedCam = 0;
+        uintptr_t playerClass = 0;
         uintptr_t lastWorld = 0;
+        time_t lastGObjPlayerScan = 0;
         int frameCounter = 0;
 
         while (true) {
@@ -194,6 +196,41 @@ int main(int argc, char** argv) {
                                 std::isfinite(hp) && std::isfinite(hpMax) &&
                                 hp > 0.0f && hp <= 200.0f && hpMax >= 50.0f && hpMax <= 250.0f) {
                                 cachedPlayers.push_back(actor);
+                                if (!playerClass) {
+                                    uintptr_t cls = 0;
+                                    if (Memory::Read(pid, actor + 0x10, cls) && Memory::IsValidPtr(cls)) {
+                                        playerClass = cls;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // If PersistentLevel+0xA0 was zeroed after parachute open, find all players via GObjects using exact playerClass!
+                time_t nowSec = time(nullptr);
+                if (cachedPlayers.empty() && playerClass && (nowSec - lastGObjPlayerScan >= 2)) {
+                    lastGObjPlayerScan = nowSec;
+                    uintptr_t gObjPtr = 0;
+                    int32_t gObjNum = 0;
+                    if (Memory::Read(pid, ue4 + Offsets::GObjects + 0x10, gObjPtr) &&
+                        Memory::Read(pid, ue4 + Offsets::GObjects + 0x1C, gObjNum) &&
+                        Memory::IsValidPtr(gObjPtr) && gObjNum > 0 && gObjNum < 600000) {
+
+                        static std::vector<uint8_t> chunkBuf(4096 * 24);
+                        for (int32_t base = 0; base < gObjNum && cachedPlayers.size() < 256; base += 4096) {
+                            int32_t n = (gObjNum - base < 4096) ? (gObjNum - base) : 4096;
+                            if (!ReadBytes(pid, gObjPtr + static_cast<uintptr_t>(base) * 24, chunkBuf.data(), static_cast<size_t>(n) * 24)) {
+                                continue;
+                            }
+                            for (int32_t i = 0; i < n && cachedPlayers.size() < 256; ++i) {
+                                uintptr_t obj = 0;
+                                memcpy(&obj, chunkBuf.data() + static_cast<size_t>(i) * 24, sizeof(uintptr_t));
+                                if (!Memory::IsValidPtr(obj)) continue;
+                                uintptr_t cls = 0;
+                                if (Memory::Read(pid, obj + 0x10, cls) && cls == playerClass) {
+                                    cachedPlayers.push_back(obj);
+                                }
                             }
                         }
                     }
