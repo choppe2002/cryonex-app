@@ -35,10 +35,21 @@ namespace Offsets {
     inline constexpr uintptr_t CapsuleHalfHeight = 0x09F8; // UCapsuleComponent::CapsuleHalfHeight (float)
 
     // AUAECharacter / ASTExtraCharacter (verified from Gameplay_classes.hpp & ShadowTrackerExtra_classes.hpp)
-    inline constexpr uintptr_t TeamID    = 0x09A8; // AUAECharacter::TeamID (int32)
+    inline constexpr uintptr_t PlayerName = 0x0960; // AUAECharacter::PlayerName (FString: TArray<wchar_t>)
+    inline constexpr uintptr_t TeamID     = 0x09A8; // AUAECharacter::TeamID (int32)
     inline constexpr uintptr_t bIsAI     = 0x0A50; // AUAECharacter::bIsAI (bool)
     inline constexpr uintptr_t bEnsure   = 0x0A69; // AUAECharacter::bEnsure (bool)
     inline constexpr uintptr_t Health    = 0x0E70; // ASTExtraCharacter::Health (float)
     inline constexpr uintptr_t HealthMax = 0x0E74; // ASTExtraCharacter::HealthMax (float)
     inline constexpr uintptr_t bDead     = 0x0E8C; // ASTExtraCharacter::bDead (bit 0)
+
+    // Skeleton / Mesh (com.tencent.ig v4.7.0 dump)
+    inline constexpr uintptr_t Mesh                    = 0x0510; // ACharacter::Mesh (USkeletalMeshComponent*)
+    inline constexpr uintptr_t ComponentToWorld        = 0x0000; // UNKNOWN: verify USceneComponent::ComponentToWorld in libUE4.so
+    inline constexpr uintptr_t BoneArray               = 0x0000; // UNKNOWN: verify USkinnedMeshComponent::CachedBoneSpaceTransforms in libUE4.so
+
+    // Held Weapon (com.tencent.ig v4.7.0 dump)
+    inline constexpr uintptr_t WeaponManagerComponent  = 0x2768; // ASTExtraBaseCharacter::WeaponManagerComponent
+    inline constexpr uintptr_t CurrentWeaponReplicated = 0x05E8; // UWeaponManagerComponent::CurrentWeaponReplicated
+    inline constexpr uintptr_t CurrentWeaponSimulate   = 0x05F8; // UWeaponManagerComponent::CurrentWeaponSimulate
 }

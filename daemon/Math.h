@@ -60,3 +60,70 @@ inline bool WorldToScreenPOV(const Vec3& world, const MinimalViewInfo& pov, floa
     out.y = halfH - (ty * (halfW / fovTan)) / tz;
     return std::isfinite(out.x) && std::isfinite(out.y);
 }
+
+struct FQuat {
+    float x, y, z, w;
+};
+
+struct FTransform {
+    FQuat rotation;
+    Vec3 translation;
+    float pad0;
+    Vec3 scale3d;
+    float pad1;
+};
+
+struct FMatrix {
+    float m[4][4];
+};
+
+inline FMatrix TransformToMatrix(const FTransform& t) {
+    FMatrix m{};
+    m.m[3][0] = t.translation.x;
+    m.m[3][1] = t.translation.y;
+    m.m[3][2] = t.translation.z;
+    m.m[3][3] = 1.0f;
+
+    float x2 = t.rotation.x + t.rotation.x;
+    float y2 = t.rotation.y + t.rotation.y;
+    float z2 = t.rotation.z + t.rotation.z;
+
+    float xx2 = t.rotation.x * x2;
+    float yy2 = t.rotation.y * y2;
+    float zz2 = t.rotation.z * z2;
+    m.m[0][0] = (1.0f - (yy2 + zz2)) * t.scale3d.x;
+    m.m[1][1] = (1.0f - (xx2 + zz2)) * t.scale3d.y;
+    m.m[2][2] = (1.0f - (xx2 + yy2)) * t.scale3d.z;
+
+    float yz2 = t.rotation.y * z2;
+    float wx2 = t.rotation.w * x2;
+    m.m[2][1] = (yz2 - wx2) * t.scale3d.z;
+    m.m[1][2] = (yz2 + wx2) * t.scale3d.y;
+
+    float xy2 = t.rotation.x * y2;
+    float wz2 = t.rotation.w * z2;
+    m.m[1][0] = (xy2 - wz2) * t.scale3d.y;
+    m.m[0][1] = (xy2 + wz2) * t.scale3d.x;
+
+    float xz2 = t.rotation.x * z2;
+    float wy2 = t.rotation.w * y2;
+    m.m[2][0] = (xz2 + wy2) * t.scale3d.z;
+    m.m[0][2] = (xz2 - wy2) * t.scale3d.x;
+    return m;
+}
+
+inline FMatrix MatrixMultiply(const FMatrix& a, const FMatrix& b) {
+    FMatrix out{};
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            out.m[r][c] = a.m[r][0] * b.m[0][c] + a.m[r][1] * b.m[1][c]
+                        + a.m[r][2] * b.m[2][c] + a.m[r][3] * b.m[3][c];
+        }
+    }
+    return out;
+}
+
+inline Vec3 BoneTransformToWorld(const FTransform& bone, const FTransform& compToWorld) {
+    FMatrix m = MatrixMultiply(TransformToMatrix(bone), TransformToMatrix(compToWorld));
+    return { m.m[3][0], m.m[3][1], m.m[3][2] };
+}

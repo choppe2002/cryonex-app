@@ -69,7 +69,77 @@ static std::string GetFName(pid_t pid, uintptr_t gNames, int32_t idx) {
     return std::string(nameBuf);
 }
 
-// Shared state updated asynchronously by the background scanner thread
+// Read UE4 UTF-16 FString (TArray<char16_t>) into ASCII/UTF-8 buffer
+static void ReadFString(pid_t pid, uintptr_t fstrAddr, char* out, size_t maxLen) {
+    out[0] = '\0';
+    uintptr_t dataPtr = 0;
+    int32_t len = 0;
+    if (!Memory::Read(pid, fstrAddr, dataPtr) || !Memory::Read(pid, fstrAddr + 8, len)) return;
+    if (!Memory::IsValidPtr(dataPtr) || len <= 0 || len > 64) return;
+    char16_t wbuf[64]{};
+    int32_t toRead = (len < 63) ? len : 63;
+    if (!ReadBytes(pid, dataPtr, wbuf, static_cast<size_t>(toRead) * 2)) return;
+    size_t pos = 0;
+    for (int32_t i = 0; i < toRead && pos + 1 < maxLen; ++i) {
+        char16_t ch = wbuf[i];
+        if (ch == 0) break;
+        out[pos++] = (ch >= 32 && ch < 127) ? static_cast<char>(ch) : '?';
+    }
+    out[pos] = '\0';
+}
+
+struct CachedWorldObj {
+    uintptr_t addr;
+    uint8_t category;
+    char label[19];
+};
+
+static bool ClassifyWorldObject(const std::string& nm, uint8_t& outCat, char outLabel[19]) {
+    // Vehicles
+    if (nm.find("VH_") != std::string::npos || nm.find("Vehicle_") != std::string::npos) {
+        outCat = 4;
+        if (nm.find("UAZ") != std::string::npos) strncpy(outLabel, "UAZ", 18);
+        else if (nm.find("Dacia") != std::string::npos) strncpy(outLabel, "Dacia", 18);
+        else if (nm.find("Buggy") != std::string::npos) strncpy(outLabel, "Buggy", 18);
+        else if (nm.find("Motorcycle") != std::string::npos || nm.find("Bike") != std::string::npos) strncpy(outLabel, "Bike", 18);
+        else if (nm.find("BRDM") != std::string::npos) strncpy(outLabel, "BRDM", 18);
+        else if (nm.find("Coupe") != std::string::npos) strncpy(outLabel, "Coupe", 18);
+        else strncpy(outLabel, "Vehicle", 18);
+        outLabel[18] = '\0';
+        return true;
+    }
+    // Loot / Pickups
+    if (nm.find("PickUp_") != std::string::npos || nm.find("Pickup_") != std::string::npos) {
+        if (nm.find("AWM") != std::string::npos) { outCat = 1; strncpy(outLabel, "AWM", 18); return true; }
+        if (nm.find("M24") != std::string::npos) { outCat = 1; strncpy(outLabel, "M24", 18); return true; }
+        if (nm.find("Kar98") != std::string::npos) { outCat = 1; strncpy(outLabel, "Kar98k", 18); return true; }
+        if (nm.find("Groza") != std::string::npos) { outCat = 1; strncpy(outLabel, "Groza", 18); return true; }
+        if (nm.find("P90") != std::string::npos) { outCat = 1; strncpy(outLabel, "P90", 18); return true; }
+        if (nm.find("M416") != std::string::npos) { outCat = 0; strncpy(outLabel, "M416", 18); return true; }
+        if (nm.find("AKM") != std::string::npos) { outCat = 0; strncpy(outLabel, "AKM", 18); return true; }
+        if (nm.find("M762") != std::string::npos) { outCat = 0; strncpy(outLabel, "M762", 18); return true; }
+        if (nm.find("SCAR") != std::string::npos) { outCat = 0; strncpy(outLabel, "SCAR-L", 18); return true; }
+        if (nm.find("FirstAid") != std::string::npos) { outCat = 2; strncpy(outLabel, "First Aid", 18); return true; }
+        if (nm.find("MedKit") != std::string::npos || nm.find("Firstaidbox") != std::string::npos) { outCat = 2; strncpy(outLabel, "MedKit", 18); return true; }
+        if (nm.find("Helmets_Lv3") != std::string::npos || nm.find("Helmet_Lv3") != std::string::npos) { outCat = 3; strncpy(outLabel, "Helmet Lv3", 18); return true; }
+        if (nm.find("Armor_Lv3") != std::string::npos) { outCat = 3; strncpy(outLabel, "Vest Lv3", 18); return true; }
+    }
+    // Grenades / Throwables
+    if (nm.find("ProjGrenade") != std::string::npos || nm.find("Grenade_Shoulei") != std::string::npos) {
+        outCat = 5; strncpy(outLabel, "FRAG", 18); return true;
+    }
+    if (nm.find("ProjBurn") != std::string::npos || nm.find("Grenade_Burn") != std::string::npos) {
+        outCat = 5; strncpy(outLabel, "MOLOTOV", 18); return true;
+    }
+    if (nm.find("ProjSmoke") != std::string::npos || nm.find("Grenade_Smoke") != std::string::npos) {
+        outCat = 5; strncpy(outLabel, "SMOKE", 18); return true;
+    }
+    if (nm.find("ProjStun") != std::string::npos || nm.find("Grenade_Stun") != std::string::npos) {
+        outCat = 5; strncpy(outLabel, "STUN", 18); return true;
+    }
+    return false;
+}
+
 struct SharedState {
     std::mutex mtx;
     pid_t pid = -1;
@@ -77,6 +147,9 @@ struct SharedState {
     uintptr_t activeCam = 0;
     uint32_t worldGen = 0;
     std::vector<uintptr_t> players;
+    std::vector<CachedWorldObj> vehicles;
+    std::vector<CachedWorldObj> items;
+    std::vector<CachedWorldObj> grenades;
     uint32_t status = Proto::STATUS_GAME_NOT_FOUND;
 };
 
@@ -87,6 +160,7 @@ static void ScannerThread() {
     std::vector<uint8_t> chunkBuf(4096 * 24);
     std::unordered_set<uintptr_t> camClasses;
     std::unordered_set<uintptr_t> playerClasses;
+    std::unordered_map<uintptr_t, CachedWorldObj> worldClassInfo;
     pid_t pid = -1;
     uintptr_t ue4 = 0;
     uintptr_t gNames = 0;
@@ -103,11 +177,14 @@ static void ScannerThread() {
             classesResolved = false;
             camClasses.clear();
             playerClasses.clear();
+            worldClassInfo.clear();
             std::lock_guard<std::mutex> lk(gState.mtx);
             gState.pid = pid;
             gState.ue4 = ue4;
             gState.activeCam = 0;
             gState.players.clear();
+            gState.vehicles.clear();
+            gState.items.clear();
             gState.status = (pid <= 0) ? Proto::STATUS_GAME_NOT_FOUND : Proto::STATUS_UE4_NOT_FOUND;
         }
 
@@ -116,7 +193,6 @@ static void ScannerThread() {
             continue;
         }
 
-        // Track current UWorld & PersistentLevel for seamless Lobby <-> Match transitions
         uintptr_t gEngine = 0, viewport = 0, uWorld = 0, pLevel = 0;
         if (Memory::Read(pid, ue4 + Offsets::GEngine, gEngine) &&
             Memory::Read(pid, gEngine + Offsets::GameViewport, viewport) &&
@@ -124,11 +200,13 @@ static void ScannerThread() {
             Memory::Read(pid, uWorld + Offsets::PersistentLevel, pLevel);
             if (uWorld != lastWorld) {
                 lastWorld = uWorld;
-                classesResolved = false; // Re-scan for any newly loaded match Blueprint classes
+                classesResolved = false;
                 std::lock_guard<std::mutex> lk(gState.mtx);
                 gState.worldGen++;
                 gState.activeCam = 0;
                 gState.players.clear();
+                gState.vehicles.clear();
+                gState.items.clear();
             }
         }
 
@@ -141,7 +219,6 @@ static void ScannerThread() {
             continue;
         }
 
-        // Resolve UClass* sets when needed
         if (!classesResolved || camClasses.empty() || playerClasses.empty()) {
             if (!gNames) gNames = ResolveGNames(pid, ue4);
             if (gNames) {
@@ -163,6 +240,11 @@ static void ScannerThread() {
                                    nm.find("PlayerCharacter") != std::string::npos ||
                                    nm.find("AIPlayer") != std::string::npos) {
                             playerClasses.insert(obj);
+                        } else {
+                            CachedWorldObj info{};
+                            if (ClassifyWorldObject(nm, info.category, info.label)) {
+                                worldClassInfo[obj] = info;
+                            }
                         }
                     }
                 }
@@ -170,11 +252,15 @@ static void ScannerThread() {
             }
         }
 
-        // Scan GObjects for active camera (Outer == pLevel, highest TimeStamp) & living players
         uintptr_t bestCam = 0;
         float bestTs = -1.0f;
         std::vector<uintptr_t> freshPlayers;
+        std::vector<CachedWorldObj> freshVehicles;
+        std::vector<CachedWorldObj> freshItems;
+        std::vector<CachedWorldObj> freshGrenades;
         freshPlayers.reserve(128);
+        freshVehicles.reserve(32);
+        freshItems.reserve(64);
 
         for (int32_t base = 0; base < gObjNum; base += 4096) {
             int32_t n = (gObjNum - base < 4096) ? (gObjNum - base) : 4096;
@@ -202,11 +288,21 @@ static void ScannerThread() {
                     }
                 } else if (playerClasses.count(cls)) {
                     uint8_t dead = 0;
-                    float hp = 0.0f;
-                    if (Memory::Read(pid, obj + Offsets::bDead, dead) && ((dead & 1) == 0) &&
-                        Memory::Read(pid, obj + Offsets::Health, hp) &&
-                        std::isfinite(hp) && hp > 0.0f && hp <= 200.0f) {
+                    if (Memory::Read(pid, obj + Offsets::bDead, dead) && ((dead & 1) == 0)) {
                         freshPlayers.push_back(obj);
+                    }
+                } else {
+                    auto it = worldClassInfo.find(cls);
+                    if (it != worldClassInfo.end()) {
+                        CachedWorldObj w = it->second;
+                        w.addr = obj;
+                        if (w.category == 4 && freshVehicles.size() < Proto::MAX_VEHICLES) {
+                            freshVehicles.push_back(w);
+                        } else if (w.category == 5 && freshGrenades.size() < Proto::MAX_GRENADES) {
+                            freshGrenades.push_back(w);
+                        } else if (w.category < 4 && freshItems.size() < Proto::MAX_ITEMS) {
+                            freshItems.push_back(w);
+                        }
                     }
                 }
             }
@@ -218,10 +314,13 @@ static void ScannerThread() {
             gState.ue4 = ue4;
             if (bestCam) gState.activeCam = bestCam;
             gState.players = std::move(freshPlayers);
+            gState.vehicles = std::move(freshVehicles);
+            gState.items = std::move(freshItems);
+            gState.grenades = std::move(freshGrenades);
             gState.status = gState.activeCam ? Proto::STATUS_OK : Proto::STATUS_VMATRIX_INVALID;
         }
 
-        usleep(1200000); // Refresh object list every 1.2s in background without blocking 60 FPS!
+        usleep(1200000);
     }
 }
 
@@ -233,7 +332,7 @@ int main(int argc, char** argv) {
         screenH = static_cast<float>(atof(argv[2]));
     }
 
-    LogMsg("Cryonex sock64 v4.7.0 (2-Thread 60 FPS Engine) starting...");
+    LogMsg("Cryonex sock64 V1.2 (Players + Names + Loot + Vehicles) starting...");
 
     int srv = socket(AF_INET, SOCK_STREAM, 0);
     if (srv < 0) return 1;
@@ -265,12 +364,18 @@ int main(int argc, char** argv) {
             float halfH = 88.0f;
             int32_t team = -1;
             uint8_t isBot = 0;
+            uint8_t isKnocked = 0;
+            bool nameLoaded = false;
+            char name[22]{};
             int missCount = 0;
         };
         std::unordered_map<uintptr_t, TrackCache> trackMap;
 
         Proto::FramePacket pkt{};
         std::vector<uintptr_t> localPlayers;
+        std::vector<CachedWorldObj> localVehicles;
+        std::vector<CachedWorldObj> localItems;
+        std::vector<CachedWorldObj> localGrenades;
         int32_t localTeamID = -1;
         uint32_t lastWorldGen = 0;
 
@@ -289,10 +394,13 @@ int main(int argc, char** argv) {
                 status = gState.status;
                 worldGen = gState.worldGen;
                 localPlayers = gState.players;
+                localVehicles = gState.vehicles;
+                localItems = gState.items;
+                localGrenades = gState.grenades;
             }
             if (worldGen != lastWorldGen) {
                 lastWorldGen = worldGen;
-                localTeamID = -1; // Auto-reset team ID on Lobby -> Match transition
+                localTeamID = -1;
                 trackMap.clear();
             }
 
@@ -313,7 +421,6 @@ int main(int argc, char** argv) {
                 continue;
             }
 
-            // Detect localTeamID from closest living player (< 8m)
             for (uintptr_t actor : localPlayers) {
                 uintptr_t root = 0;
                 Vec3 pos{};
@@ -328,20 +435,20 @@ int main(int argc, char** argv) {
                 }
             }
 
+            // 1. Players
             uint32_t outIdx = 0;
             for (uintptr_t actor : localPlayers) {
                 if (outIdx >= Proto::MAX_PLAYERS) break;
-
                 auto& tr = trackMap[actor];
+
                 uint8_t dead = 0;
-                float hp = 0.0f;
-                bool okDead = Memory::Read(pid, actor + Offsets::bDead, dead);
-                if (okDead && ((dead & 1) != 0)) {
+                if (Memory::Read(pid, actor + Offsets::bDead, dead) && ((dead & 1) != 0)) {
                     tr.missCount = 10;
                     continue;
                 }
-                bool okHp = Memory::Read(pid, actor + Offsets::Health, hp) && std::isfinite(hp) && hp > 0.0f && hp <= 200.0f;
 
+                float hp = 0.0f;
+                bool okHp = Memory::Read(pid, actor + Offsets::Health, hp) && std::isfinite(hp) && hp >= 0.0f && hp <= 200.0f;
                 uintptr_t root = 0;
                 Vec3 pos{};
                 bool okPos = Memory::Read(pid, actor + Offsets::RootComponent, root) &&
@@ -351,11 +458,16 @@ int main(int argc, char** argv) {
                 if (okHp && okPos) {
                     tr.pos = pos;
                     tr.hp = hp;
+                    tr.isKnocked = (hp <= 0.1f) ? 1 : 0;
                     tr.missCount = 0;
                     int32_t team = -1;
                     if (Memory::Read(pid, actor + Offsets::TeamID, team)) tr.team = team;
                     uint8_t isBot = 0;
                     if (Memory::Read(pid, actor + Offsets::bIsAI, isBot)) tr.isBot = isBot;
+                    if (!tr.nameLoaded) {
+                        ReadFString(pid, actor + Offsets::PlayerName, tr.name, sizeof(tr.name));
+                        tr.nameLoaded = true;
+                    }
                     uintptr_t capsule = 0;
                     float capH = 0.0f;
                     if (Memory::Read(pid, actor + Offsets::CapsuleComponent, capsule) &&
@@ -364,9 +476,8 @@ int main(int argc, char** argv) {
                         tr.halfH = capH;
                     }
                 } else {
-                    // Grace period: hold last valid position for up to 3 frames to prevent transient read flicker
                     tr.missCount++;
-                    if (tr.missCount > 3 || tr.hp <= 0.0f) continue;
+                    if (tr.missCount > 3) continue;
                     pos = tr.pos;
                     hp = tr.hp;
                 }
@@ -393,12 +504,142 @@ int main(int argc, char** argv) {
                 p.dist = dist;
                 p.team = tr.team;
                 p.isBot = tr.isBot;
-            }
+                p.isKnocked = tr.isKnocked;
+                memcpy(p.name, tr.name, sizeof(p.name));
 
+                // Held weapon
+                p.weapon[0] = '\0';
+                uintptr_t wpnMgr = 0, curWpn = 0;
+                if (Offsets::WeaponManagerComponent != 0 && Offsets::CurrentWeaponReplicated != 0
+                    && Memory::Read(pid, actor + Offsets::WeaponManagerComponent, wpnMgr) && wpnMgr > 0x10000
+                    && Memory::Read(pid, wpnMgr + Offsets::CurrentWeaponReplicated, curWpn) && curWpn > 0x10000) {
+                    int32_t wpnNameIdx = 0;
+                    if (Memory::Read(pid, curWpn + Offsets::UObjectName, wpnNameIdx)) {
+                        std::string wpnNm = GetFName(pid, ue4, wpnNameIdx);
+                        if (!wpnNm.empty()) {
+                            strncpy(p.weapon, wpnNm.c_str(), sizeof(p.weapon) - 1);
+                            p.weapon[sizeof(p.weapon) - 1] = '\0';
+                        }
+                    }
+                }
+
+                // One-time auto-scan for ComponentToWorld & BoneArray when unset
+                static bool sMeshScanned = false;
+                if (!sMeshScanned && (Offsets::ComponentToWorld == 0 || Offsets::BoneArray == 0) && Offsets::Mesh != 0) {
+                    uintptr_t mesh = 0;
+                    if (Memory::Read(pid, actor + Offsets::Mesh, mesh) && mesh > 0x10000) {
+                        sMeshScanned = true;
+                        for (uintptr_t off = 0x100; off <= 0x300; off += 0x10) {
+                            FTransform t{};
+                            if (Memory::Read(pid, mesh + off, t)
+                                && std::fabs(t.scale3d.x - 1.0f) < 0.01f
+                                && std::fabs(t.scale3d.y - 1.0f) < 0.01f
+                                && std::fabs(t.scale3d.z - 1.0f) < 0.01f
+                                && std::fabs(t.translation.x - pos.x) < 500.0f
+                                && std::fabs(t.translation.y - pos.y) < 500.0f) {
+                                LogMsg("SCAN ComponentToWorld candidate: 0x%lx", (unsigned long)off);
+                            }
+                        }
+                        for (uintptr_t off = 0x500; off <= 0xB00; off += 0x8) {
+                            uintptr_t ptr = 0;
+                            int32_t cnt = 0, mx = 0;
+                            if (Memory::Read(pid, mesh + off, ptr) && ptr > 0x7000000000ULL
+                                && Memory::Read(pid, mesh + off + 8, cnt) && cnt >= 60 && cnt <= 250
+                                && Memory::Read(pid, mesh + off + 12, mx) && mx >= cnt && mx <= 300) {
+                                LogMsg("SCAN BoneArray candidate: 0x%lx (count=%d max=%d)", (unsigned long)off, cnt, mx);
+                            }
+                        }
+                    }
+                }
+
+                // Skeleton bones (enabled once ComponentToWorld & BoneArray are verified)
+                p.hasBones = 0;
+                if (Offsets::Mesh != 0 && Offsets::ComponentToWorld != 0 && Offsets::BoneArray != 0) {
+                    uintptr_t mesh = 0, boneArr = 0;
+                    int32_t boneCount = 0;
+                    FTransform ctw{};
+                    if (Memory::Read(pid, actor + Offsets::Mesh, mesh) && mesh > 0x10000
+                        && Memory::Read(pid, mesh + Offsets::ComponentToWorld, ctw)
+                        && Memory::Read(pid, mesh + Offsets::BoneArray, boneArr) && boneArr > 0x10000
+                        && Memory::Read(pid, mesh + Offsets::BoneArray + 8, boneCount) && boneCount > 60) {
+                        static constexpr int kBoneIds[Proto::BONE_COUNT] = {
+                            6, 5, 4, 1, 12, 13, 14, 33, 34, 35, 53, 54, 55, 57, 58
+                        };
+                        bool allOk = true;
+                        for (int b = 0; b < Proto::BONE_COUNT; ++b) {
+                            FTransform bt{};
+                            Vec2 bScr{};
+                            if (!Memory::Read(pid, boneArr + static_cast<uintptr_t>(kBoneIds[b]) * sizeof(FTransform), bt)
+                                || !WorldToScreenPOV(BoneTransformToWorld(bt, ctw), pov, screenW, screenH, bScr)) {
+                                allOk = false;
+                                break;
+                            }
+                            p.boneX[b] = bScr.x;
+                            p.boneY[b] = bScr.y;
+                        }
+                        if (allOk) p.hasBones = 1;
+                    }
+                }
+            }
             pkt.playerCount = outIdx;
+
+            // 2. Live Vehicles
+            uint32_t vIdx = 0;
+            for (const auto& v : localVehicles) {
+                if (vIdx >= Proto::MAX_VEHICLES) break;
+                uintptr_t root = 0;
+                Vec3 pos{};
+                if (!Memory::Read(pid, v.addr + Offsets::RootComponent, root)) continue;
+                if (!Memory::Read(pid, root + Offsets::RelativeLocation, pos)) continue;
+                float dist = DistMeters(pov.location, pos);
+                if (dist < 3.0f || dist > 500.0f) continue;
+                Vec2 scr{};
+                if (!WorldToScreenPOV(pos, pov, screenW, screenH, scr)) continue;
+                Proto::WorldObject& wo = pkt.vehicles[vIdx++];
+                wo.x = scr.x; wo.y = scr.y; wo.dist = dist; wo.category = v.category;
+                memcpy(wo.label, v.label, sizeof(wo.label));
+            }
+            pkt.vehicleCount = vIdx;
+
+            // 3. Live Loot Items
+            uint32_t iIdx = 0;
+            for (const auto& it : localItems) {
+                if (iIdx >= Proto::MAX_ITEMS) break;
+                uintptr_t root = 0;
+                Vec3 pos{};
+                if (!Memory::Read(pid, it.addr + Offsets::RootComponent, root)) continue;
+                if (!Memory::Read(pid, root + Offsets::RelativeLocation, pos)) continue;
+                float dist = DistMeters(pov.location, pos);
+                if (dist < 1.0f || dist > 200.0f) continue;
+                Vec2 scr{};
+                if (!WorldToScreenPOV(pos, pov, screenW, screenH, scr)) continue;
+                Proto::WorldObject& wo = pkt.items[iIdx++];
+                wo.x = scr.x; wo.y = scr.y; wo.dist = dist; wo.category = it.category;
+                memcpy(wo.label, it.label, sizeof(wo.label));
+            }
+            pkt.itemCount = iIdx;
+
+            // 4. Live Grenades
+            uint32_t gIdx = 0;
+            for (const auto& gr : localGrenades) {
+                if (gIdx >= Proto::MAX_GRENADES) break;
+                uintptr_t root = 0;
+                Vec3 pos{};
+                if (!Memory::Read(pid, gr.addr + Offsets::RootComponent, root)) continue;
+                if (!Memory::Read(pid, root + Offsets::RelativeLocation, pos)) continue;
+                float dist = DistMeters(pov.location, pos);
+                if (dist > 120.0f) continue;
+                Vec2 scr{};
+                if (!WorldToScreenPOV(pos, pov, screenW, screenH, scr)) continue;
+                Proto::WorldObject& wo = pkt.grenades[gIdx++];
+                wo.x = scr.x; wo.y = scr.y; wo.dist = dist; wo.category = gr.category;
+                memcpy(wo.label, gr.label, sizeof(wo.label));
+            }
+            pkt.grenadeCount = gIdx;
+
             pkt.status = Proto::STATUS_OK;
             if (!SendAll(client, &pkt, sizeof(pkt))) break;
-            usleep(14000); // Locked ~60-70 FPS!
+            usleep(14000);
         }
         close(client);
     }

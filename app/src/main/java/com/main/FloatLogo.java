@@ -30,8 +30,8 @@ public class FloatLogo extends Service {
     private WindowManager.LayoutParams params;
     private LinearLayout rootLayout;
     private LinearLayout menuWindow;
-    private final LinearLayout[] tabs = new LinearLayout[6];
-    private final TextView[] tabBtns = new TextView[6];
+    private final LinearLayout[] tabs = new LinearLayout[7];
+    private final TextView[] tabBtns = new TextView[7];
     private boolean menuOpen = false;
     private boolean espRunning = false;
 
@@ -166,7 +166,7 @@ public class FloatLogo extends Service {
         topBar.setPadding(dp(12), dp(8), dp(12), dp(8));
 
         TextView title = new TextView(this);
-        title.setText("CX  •  CRYONEX V1.1");
+        title.setText("CX  •  CRYONEX V1.2");
         title.setTextColor(Color.WHITE);
         title.setTextSize(12f);
         title.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -193,8 +193,8 @@ public class FloatLogo extends Service {
         sidebar.setLayoutParams(new LinearLayout.LayoutParams(dp(96), LinearLayout.LayoutParams.MATCH_PARENT));
         sidebar.setPadding(dp(6), dp(6), dp(6), dp(6));
 
-        String[] names = { "Visual", "Colors", "Items", "Vehicles", "Perf", "UI" };
-        for (int i = 0; i < 6; i++) {
+        String[] names = { "Visual", "Aimbot", "Colors", "Items", "Vehicles", "Perf", "UI" };
+        for (int i = 0; i < 7; i++) {
             final int idx = i;
             tabBtns[i] = makeTabButton(names[i]);
             tabBtns[i].setOnClickListener(v -> selectTab(idx));
@@ -220,45 +220,72 @@ public class FloatLogo extends Service {
         addToggle(tabs[0], "Skeleton ESP", CryonexConfig.showSkeleton, c -> { CryonexConfig.showSkeleton = c; save(); });
         addToggle(tabs[0], "Head Circle", CryonexConfig.showHead, c -> { CryonexConfig.showHead = c; save(); });
         addToggle(tabs[0], "Health Bar", CryonexConfig.showHealth, c -> { CryonexConfig.showHealth = c; save(); });
+        addToggle(tabs[0], "Player Names & Knocked", CryonexConfig.showPlayerName, c -> { CryonexConfig.showPlayerName = c; save(); });
         addToggle(tabs[0], "Snaplines", CryonexConfig.showLine, c -> { CryonexConfig.showLine = c; save(); });
         addToggle(tabs[0], "Line From Bottom", CryonexConfig.lineFromBottom, c -> { CryonexConfig.lineFromBottom = c; save(); });
         addToggle(tabs[0], "Distance Labels", CryonexConfig.showDistance, c -> { CryonexConfig.showDistance = c; save(); });
         addSlider(tabs[0], "Max Distance", 100, 500, (int) CryonexConfig.maxDistance, "m", v -> { CryonexConfig.maxDistance = v; save(); });
 
-        // TAB 1: COLOR SETTINGS
-        addHeader(tabs[1], "Visual Customization Colors");
-        addColorRow(tabs[1], "Box Color (Standard)", CryonexConfig.colorBox, col -> { CryonexConfig.colorBox = col; save(); });
-        addColorRow(tabs[1], "Bot Color", CryonexConfig.colorBot, col -> { CryonexConfig.colorBot = col; save(); });
-        addColorRow(tabs[1], "Line Color", CryonexConfig.colorLine, col -> { CryonexConfig.colorLine = col; save(); });
-        addColorRow(tabs[1], "Head Circle Color", CryonexConfig.colorHead, col -> { CryonexConfig.colorHead = col; save(); });
-        addColorRow(tabs[1], "Skeleton Color", CryonexConfig.colorSkeleton, col -> { CryonexConfig.colorSkeleton = col; save(); });
-        addColorRow(tabs[1], "Text Color", CryonexConfig.colorText, col -> { CryonexConfig.colorText = col; save(); });
-        addColorRow(tabs[1], "Item / Rare Color", CryonexConfig.colorItem, col -> { CryonexConfig.colorItem = col; save(); });
+        // TAB 1: AIMBOT / TARGET ASSIST
+        addHeader(tabs[1], "Aimbot & Target Lock");
+        addToggle(tabs[1], "Aim Active", CryonexConfig.aimActive, c -> { CryonexConfig.aimActive = c; save(); });
+        String[] areaLabels = { "Target: HEAD", "Target: CHEST", "Target: KNEE" };
+        Button btnArea = new Button(this);
+        btnArea.setText(areaLabels[CryonexConfig.aimTargetArea % 3]);
+        btnArea.setTextColor(Color.WHITE);
+        btnArea.setBackgroundColor(Color.parseColor("#FF242630"));
+        btnArea.setTextSize(11f);
+        LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(34));
+        aLp.bottomMargin = dp(6);
+        btnArea.setLayoutParams(aLp);
+        btnArea.setOnClickListener(v -> {
+            CryonexConfig.aimTargetArea = (CryonexConfig.aimTargetArea + 1) % 3;
+            btnArea.setText(areaLabels[CryonexConfig.aimTargetArea]);
+            save();
+        });
+        tabs[1].addView(btnArea);
+        addToggle(tabs[1], "Target Line", CryonexConfig.aimTargetLine, c -> { CryonexConfig.aimTargetLine = c; save(); });
+        addToggle(tabs[1], "Draw FOV Circle", CryonexConfig.aimDrawFov, c -> { CryonexConfig.aimDrawFov = c; save(); });
+        addToggle(tabs[1], "Skip Knocked Out", CryonexConfig.aimSkipKnocked, c -> { CryonexConfig.aimSkipKnocked = c; save(); });
+        addToggle(tabs[1], "Recoil Control (Uncalibrated)", CryonexConfig.aimRecoilControl, c -> { CryonexConfig.aimRecoilControl = c; save(); });
+        addSlider(tabs[1], "FOV Radius", 50, 350, (int) CryonexConfig.aimFovRadius, "px", v -> { CryonexConfig.aimFovRadius = v; save(); });
+        addSlider(tabs[1], "Smoothing", 1, 15, CryonexConfig.aimSmoothing, "", v -> { CryonexConfig.aimSmoothing = v; save(); });
 
-        // TAB 2: ITEM SETTINGS
-        addHeader(tabs[2], "Item Visualization (Demo)");
-        addToggle(tabs[2], "Enable Item Labels", CryonexConfig.showItems, c -> { CryonexConfig.showItems = c; save(); });
-        addToggle(tabs[2], "Weapons", CryonexConfig.showWeapons, c -> { CryonexConfig.showWeapons = c; save(); });
-        addToggle(tabs[2], "Rare Items (Purple)", CryonexConfig.showRareItems, c -> { CryonexConfig.showRareItems = c; save(); });
-        addToggle(tabs[2], "Medical Supplies", CryonexConfig.showMeds, c -> { CryonexConfig.showMeds = c; save(); });
-        addToggle(tabs[2], "Armor & Helmets", CryonexConfig.showArmor, c -> { CryonexConfig.showArmor = c; save(); });
-        addSlider(tabs[2], "Item Max Distance", 30, 300, (int) CryonexConfig.itemMaxDistance, "m", v -> { CryonexConfig.itemMaxDistance = v; save(); });
+        // TAB 2: COLOR SETTINGS
+        addHeader(tabs[2], "Visual Customization Colors");
+        addColorRow(tabs[2], "Box Color (Standard)", CryonexConfig.colorBox, col -> { CryonexConfig.colorBox = col; save(); });
+        addColorRow(tabs[2], "Bot Color", CryonexConfig.colorBot, col -> { CryonexConfig.colorBot = col; save(); });
+        addColorRow(tabs[2], "Line Color", CryonexConfig.colorLine, col -> { CryonexConfig.colorLine = col; save(); });
+        addColorRow(tabs[2], "Head Circle Color", CryonexConfig.colorHead, col -> { CryonexConfig.colorHead = col; save(); });
+        addColorRow(tabs[2], "Skeleton Color", CryonexConfig.colorSkeleton, col -> { CryonexConfig.colorSkeleton = col; save(); });
+        addColorRow(tabs[2], "Text Color", CryonexConfig.colorText, col -> { CryonexConfig.colorText = col; save(); });
+        addColorRow(tabs[2], "Item / Rare Color", CryonexConfig.colorItem, col -> { CryonexConfig.colorItem = col; save(); });
 
-        // TAB 3: VEHICLE SETTINGS
-        addHeader(tabs[3], "Vehicle Visualization (Demo)");
-        addToggle(tabs[3], "Enable Vehicles", CryonexConfig.showVehicles, c -> { CryonexConfig.showVehicles = c; save(); });
-        addToggle(tabs[3], "Vehicle Status", CryonexConfig.showVehicleStatus, c -> { CryonexConfig.showVehicleStatus = c; save(); });
-        addToggle(tabs[3], "Passenger Count", CryonexConfig.showPassengerCount, c -> { CryonexConfig.showPassengerCount = c; save(); });
-        addSlider(tabs[3], "Vehicle Max Distance", 100, 500, (int) CryonexConfig.vehicleMaxDistance, "m", v -> { CryonexConfig.vehicleMaxDistance = v; save(); });
+        // TAB 3: ITEM SETTINGS (LIVE + DEMO)
+        addHeader(tabs[3], "Live & Demo Item ESP");
+        addToggle(tabs[3], "Enable Item Labels", CryonexConfig.showItems, c -> { CryonexConfig.showItems = c; save(); });
+        addToggle(tabs[3], "Weapons (M416, AKM, M762)", CryonexConfig.showWeapons, c -> { CryonexConfig.showWeapons = c; save(); });
+        addToggle(tabs[3], "Rare (AWM, M24, Kar98k, Groza)", CryonexConfig.showRareItems, c -> { CryonexConfig.showRareItems = c; save(); });
+        addToggle(tabs[3], "Medical Supplies", CryonexConfig.showMeds, c -> { CryonexConfig.showMeds = c; save(); });
+        addToggle(tabs[3], "Armor & Helmets Lv.3", CryonexConfig.showArmor, c -> { CryonexConfig.showArmor = c; save(); });
+        addSlider(tabs[3], "Item Max Distance", 30, 200, (int) CryonexConfig.itemMaxDistance, "m", v -> { CryonexConfig.itemMaxDistance = v; save(); });
 
-        // TAB 4: PERFORMANCE SETTINGS
-        addHeader(tabs[4], "Performance & Stability");
-        addToggle(tabs[4], "Anti-Flicker Frame Hold", CryonexConfig.antiFlickerHold, c -> { CryonexConfig.antiFlickerHold = c; save(); });
-        addToggle(tabs[4], "Smooth Tracking", CryonexConfig.smoothTracking, c -> { CryonexConfig.smoothTracking = c; save(); });
-        addToggle(tabs[4], "Demo Test Mode (Mock)", CryonexConfig.demoMode, c -> { CryonexConfig.demoMode = c; save(); });
+        // TAB 4: VEHICLE SETTINGS (LIVE + DEMO)
+        addHeader(tabs[4], "Live & Demo Vehicle ESP");
+        addToggle(tabs[4], "Enable Vehicles", CryonexConfig.showVehicles, c -> { CryonexConfig.showVehicles = c; save(); });
+        addToggle(tabs[4], "Vehicle Status", CryonexConfig.showVehicleStatus, c -> { CryonexConfig.showVehicleStatus = c; save(); });
+        addToggle(tabs[4], "Passenger Count", CryonexConfig.showPassengerCount, c -> { CryonexConfig.showPassengerCount = c; save(); });
+        addSlider(tabs[4], "Vehicle Max Distance", 100, 500, (int) CryonexConfig.vehicleMaxDistance, "m", v -> { CryonexConfig.vehicleMaxDistance = v; save(); });
 
-        // TAB 5: UI SETTINGS & ENGINE CONTROL
-        addHeader(tabs[5], "Engine & UI Settings");
+        // TAB 5: PERFORMANCE SETTINGS
+        addHeader(tabs[5], "Performance & Stability");
+        addToggle(tabs[5], "Anti-Flicker Frame Hold", CryonexConfig.antiFlickerHold, c -> { CryonexConfig.antiFlickerHold = c; save(); });
+        addToggle(tabs[5], "Smooth Tracking", CryonexConfig.smoothTracking, c -> { CryonexConfig.smoothTracking = c; save(); });
+        addToggle(tabs[5], "Demo Test Mode (Mock)", CryonexConfig.demoMode, c -> { CryonexConfig.demoMode = c; save(); });
+
+        // TAB 6: UI SETTINGS & ENGINE CONTROL
+        addHeader(tabs[6], "Engine & UI Settings");
         Button btnEspToggle = new Button(this);
         btnEspToggle.setText("START ESP");
         btnEspToggle.setTextColor(Color.parseColor("#FF0D0D0F"));
@@ -283,15 +310,15 @@ public class FloatLogo extends Service {
                 btnEspToggle.setTextColor(Color.parseColor("#FF0D0D0F"));
             }
         });
-        tabs[5].addView(btnEspToggle);
+        tabs[6].addView(btnEspToggle);
 
-        addToggle(tabs[5], "Top HUD Counters", CryonexConfig.showHudTop, c -> { CryonexConfig.showHudTop = c; save(); });
-        addToggle(tabs[5], "Bottom Brand (CX V1.1)", CryonexConfig.showBrandFooter, c -> { CryonexConfig.showBrandFooter = c; save(); });
-        addToggle(tabs[5], "FPS Counter", CryonexConfig.showFps, c -> { CryonexConfig.showFps = c; save(); });
-        addToggle(tabs[5], "Custom Crosshair", CryonexConfig.showCrosshair, c -> { CryonexConfig.showCrosshair = c; save(); });
-        addToggle(tabs[5], "Cross Style (Off=Dot)", CryonexConfig.crosshairCross, c -> { CryonexConfig.crosshairCross = c; save(); });
-        addSlider(tabs[5], "Crosshair Size", 4, 24, (int) CryonexConfig.crosshairSize, "px", v -> { CryonexConfig.crosshairSize = v; save(); });
-        addSlider(tabs[5], "Menu Opacity", 50, 100, CryonexConfig.menuOpacity, "%", v -> {
+        addToggle(tabs[6], "Top HUD Counters", CryonexConfig.showHudTop, c -> { CryonexConfig.showHudTop = c; save(); });
+        addToggle(tabs[6], "Bottom Brand (CX V1.2)", CryonexConfig.showBrandFooter, c -> { CryonexConfig.showBrandFooter = c; save(); });
+        addToggle(tabs[6], "FPS Counter", CryonexConfig.showFps, c -> { CryonexConfig.showFps = c; save(); });
+        addToggle(tabs[6], "Custom Crosshair", CryonexConfig.showCrosshair, c -> { CryonexConfig.showCrosshair = c; save(); });
+        addToggle(tabs[6], "Cross Style (Off=Dot)", CryonexConfig.crosshairCross, c -> { CryonexConfig.crosshairCross = c; save(); });
+        addSlider(tabs[6], "Crosshair Size", 4, 24, (int) CryonexConfig.crosshairSize, "px", v -> { CryonexConfig.crosshairSize = v; save(); });
+        addSlider(tabs[6], "Menu Opacity", 50, 100, CryonexConfig.menuOpacity, "%", v -> {
             CryonexConfig.menuOpacity = v;
             menuWindow.setAlpha(v / 100f);
             save();
@@ -327,9 +354,9 @@ public class FloatLogo extends Service {
 
         footer.addView(btnReset);
         footer.addView(btnExit);
-        tabs[5].addView(footer);
+        tabs[6].addView(footer);
 
-        for (int i = 0; i < 6; i++) contentHost.addView(tabs[i]);
+        for (int i = 0; i < 7; i++) contentHost.addView(tabs[i]);
         contentScroll.addView(contentHost);
         body.addView(contentScroll);
         menuWindow.addView(body);
@@ -338,7 +365,7 @@ public class FloatLogo extends Service {
         rootLayout.addView(menuWindow);
 
         // Open on UI / Engine tab by default so START ESP is 1 tap away
-        selectTab(5);
+        selectTab(6);
     }
 
     private void save() {
@@ -358,7 +385,7 @@ public class FloatLogo extends Service {
     }
 
     private void selectTab(int idx) {
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < 7; i++) {
             boolean active = (i == idx);
             tabs[i].setVisibility(active ? View.VISIBLE : View.GONE);
             tabBtns[i].setTextColor(active ? Color.WHITE : Color.parseColor("#FF7A808D"));

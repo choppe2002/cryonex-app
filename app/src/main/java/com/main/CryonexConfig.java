@@ -19,7 +19,18 @@ public final class CryonexConfig {
     public static volatile boolean showHead = true;
     public static volatile boolean showHealth = true;
     public static volatile boolean showDistance = true;
+    public static volatile boolean showPlayerName = true;
     public static volatile float maxDistance = 400f;
+
+    // 1b. Aimbot / Target Assist Settings
+    public static volatile boolean aimActive = false;
+    public static volatile int aimTargetArea = 0; // 0 = Head, 1 = Chest, 2 = Knee
+    public static volatile int aimSmoothing = 5;
+    public static volatile boolean aimRecoilControl = false;
+    public static volatile boolean aimSkipKnocked = true;
+    public static volatile boolean aimTargetLine = true;
+    public static volatile boolean aimDrawFov = true;
+    public static volatile float aimFovRadius = 140f;
 
     // 2. Color Settings (defaults: White standard, Green bots, Red alert, Purple rare)
     public static volatile int colorBox      = Color.WHITE;
