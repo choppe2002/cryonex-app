@@ -43,10 +43,10 @@ namespace Offsets {
     inline constexpr uintptr_t HealthMax = 0x0E74; // ASTExtraCharacter::HealthMax (float)
     inline constexpr uintptr_t bDead     = 0x0E8C; // ASTExtraCharacter::bDead (bit 0)
 
-    // Skeleton / Mesh (com.tencent.ig v4.7.0 dump)
+    // Skeleton / Mesh (com.tencent.ig v4.7.0 dump + live scan)
     inline constexpr uintptr_t Mesh                    = 0x0510; // ACharacter::Mesh (USkeletalMeshComponent*)
-    inline constexpr uintptr_t ComponentToWorld        = 0x0000; // UNKNOWN: verify USceneComponent::ComponentToWorld in libUE4.so
-    inline constexpr uintptr_t BoneArray               = 0x0000; // UNKNOWN: verify USkinnedMeshComponent::CachedBoneSpaceTransforms in libUE4.so
+    inline constexpr uintptr_t ComponentToWorld        = 0x0210; // USceneComponent::ComponentToWorld (live scan)
+    inline constexpr uintptr_t BoneArray               = 0x0A30; // USkinnedMeshComponent::CachedBoneSpaceTransforms (live scan, count=65)
 
     // Held Weapon (com.tencent.ig v4.7.0 dump)
     inline constexpr uintptr_t WeaponManagerComponent  = 0x2768; // ASTExtraBaseCharacter::WeaponManagerComponent
