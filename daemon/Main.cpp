@@ -323,6 +323,21 @@ static void ScannerThread() {
             gState.vehicles = std::move(freshVehicles);
             gState.items = std::move(freshItems);
             gState.grenades = std::move(freshGrenades);
+            static bool sWorldLogged = false;
+            if (!sWorldLogged && !worldClassInfo.empty()) {
+                sWorldLogged = true;
+                char wBuf[128]{};
+                snprintf(wBuf, sizeof(wBuf), "SCAN World: vehicles=%zu items=%zu grenades=%zu",
+                         gState.vehicles.size(), gState.items.size(), gState.grenades.size());
+                LogMsg(wBuf);
+                int printed = 0;
+                for (const auto& kv : worldClassInfo) {
+                    if (kv.second.category == 255) continue;
+                    snprintf(wBuf, sizeof(wBuf), "SCAN MatchedClass: %s (cat=%u)", kv.second.label, (unsigned)kv.second.category);
+                    LogMsg(wBuf);
+                    if (++printed >= 15) break;
+                }
+            }
             gState.status = gState.activeCam ? Proto::STATUS_OK : Proto::STATUS_VMATRIX_INVALID;
         }
 
