@@ -2,6 +2,7 @@
 #include "Memory.h"
 #include "Math.h"
 #include "Protocol.h"
+#include "TouchAim.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -155,6 +156,11 @@ struct SharedState {
 
 static SharedState gState;
 static std::atomic<bool> gRunning{true};
+static TouchAim gTouchAim;
+// Set true to enable /dev/input/event* touch aim (uncalibrated sensitivity)
+static constexpr bool kEnableTouchAim = false;
+static constexpr float kTouchAimFovPx = 140.0f;
+static constexpr float kTouchAimSmooth = 6.0f;
 
 static void ScannerThread() {
     std::vector<uint8_t> chunkBuf(4096 * 24);
@@ -515,7 +521,7 @@ int main(int argc, char** argv) {
                     && Memory::Read(pid, wpnMgr + Offsets::CurrentWeaponReplicated, curWpn) && curWpn > 0x10000) {
                     int32_t wpnNameIdx = 0;
                     if (Memory::Read(pid, curWpn + Offsets::UObjectName, wpnNameIdx)) {
-                        std::string wpnNm = GetFName(pid, ue4, wpnNameIdx);
+                        std::string wpnNm = GetFName(pid, gState.ue4, wpnNameIdx);
                         if (!wpnNm.empty()) {
                             strncpy(p.weapon, wpnNm.c_str(), sizeof(p.weapon) - 1);
                             p.weapon[sizeof(p.weapon) - 1] = '\0';
@@ -537,7 +543,9 @@ int main(int argc, char** argv) {
                                 && std::fabs(t.scale3d.z - 1.0f) < 0.01f
                                 && std::fabs(t.translation.x - pos.x) < 500.0f
                                 && std::fabs(t.translation.y - pos.y) < 500.0f) {
-                                LogMsg("SCAN ComponentToWorld candidate: 0x%lx", (unsigned long)off);
+                                char msgBuf[128]{};
+                                snprintf(msgBuf, sizeof(msgBuf), "SCAN ComponentToWorld candidate: 0x%lx", (unsigned long)off);
+                                LogMsg(msgBuf);
                             }
                         }
                         for (uintptr_t off = 0x500; off <= 0xB00; off += 0x8) {
@@ -546,7 +554,9 @@ int main(int argc, char** argv) {
                             if (Memory::Read(pid, mesh + off, ptr) && ptr > 0x7000000000ULL
                                 && Memory::Read(pid, mesh + off + 8, cnt) && cnt >= 60 && cnt <= 250
                                 && Memory::Read(pid, mesh + off + 12, mx) && mx >= cnt && mx <= 300) {
-                                LogMsg("SCAN BoneArray candidate: 0x%lx (count=%d max=%d)", (unsigned long)off, cnt, mx);
+                                char msgBuf[128]{};
+                                snprintf(msgBuf, sizeof(msgBuf), "SCAN BoneArray candidate: 0x%lx (count=%d max=%d)", (unsigned long)off, cnt, mx);
+                                LogMsg(msgBuf);
                             }
                         }
                     }
@@ -582,6 +592,27 @@ int main(int argc, char** argv) {
                 }
             }
             pkt.playerCount = outIdx;
+
+            if (kEnableTouchAim) {
+                float cx = screenW * 0.5f, cy = screenH * 0.5f;
+                float bestD = kTouchAimFovPx;
+                int bestIdx = -1;
+                for (uint32_t i = 0; i < outIdx; ++i) {
+                    if (pkt.players[i].isKnocked) continue;
+                    float tx = pkt.players[i].hasBones ? pkt.players[i].boneX[0] : pkt.players[i].x;
+                    float ty = pkt.players[i].hasBones ? pkt.players[i].boneY[0] : (pkt.players[i].y + pkt.players[i].h * 0.12f);
+                    float d = std::hypot(tx - cx, ty - cy);
+                    if (d < bestD) { bestD = d; bestIdx = static_cast<int>(i); }
+                }
+                if (bestIdx >= 0) {
+                    const auto& tgt = pkt.players[bestIdx];
+                    float tx = tgt.hasBones ? tgt.boneX[0] : tgt.x;
+                    float ty = tgt.hasBones ? tgt.boneY[0] : (tgt.y + tgt.h * 0.12f);
+                    gTouchAim.AimStep(tx, ty, cx, cy, screenW, screenH, kTouchAimSmooth);
+                } else {
+                    gTouchAim.Release();
+                }
+            }
 
             // 2. Live Vehicles
             uint32_t vIdx = 0;
