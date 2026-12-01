@@ -16,6 +16,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -258,6 +259,16 @@ int main(int argc, char** argv) {
         int nodelay = 1;
         setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
 
+        struct TrackCache {
+            Vec3 pos{};
+            float hp = 100.0f;
+            float halfH = 88.0f;
+            int32_t team = -1;
+            uint8_t isBot = 0;
+            int missCount = 0;
+        };
+        std::unordered_map<uintptr_t, TrackCache> trackMap;
+
         Proto::FramePacket pkt{};
         std::vector<uintptr_t> localPlayers;
         int32_t localTeamID = -1;
@@ -282,6 +293,7 @@ int main(int argc, char** argv) {
             if (worldGen != lastWorldGen) {
                 lastWorldGen = worldGen;
                 localTeamID = -1; // Auto-reset team ID on Lobby -> Match transition
+                trackMap.clear();
             }
 
             if (pid <= 0 || !activeCam) {
@@ -320,44 +332,58 @@ int main(int argc, char** argv) {
             for (uintptr_t actor : localPlayers) {
                 if (outIdx >= Proto::MAX_PLAYERS) break;
 
+                auto& tr = trackMap[actor];
                 uint8_t dead = 0;
                 float hp = 0.0f;
-                if (!Memory::Read(pid, actor + Offsets::bDead, dead) || ((dead & 1) != 0)) continue;
-                if (!Memory::Read(pid, actor + Offsets::Health, hp) || !std::isfinite(hp) || hp <= 0.0f || hp > 200.0f) continue;
-
-                int32_t team = -1;
-                Memory::Read(pid, actor + Offsets::TeamID, team);
-                if (localTeamID > 0 && team == localTeamID) continue;
+                bool okDead = Memory::Read(pid, actor + Offsets::bDead, dead);
+                if (okDead && ((dead & 1) != 0)) {
+                    tr.missCount = 10;
+                    continue;
+                }
+                bool okHp = Memory::Read(pid, actor + Offsets::Health, hp) && std::isfinite(hp) && hp > 0.0f && hp <= 200.0f;
 
                 uintptr_t root = 0;
                 Vec3 pos{};
-                if (!Memory::Read(pid, actor + Offsets::RootComponent, root)) continue;
-                if (!Memory::Read(pid, root + Offsets::RelativeLocation, pos)) continue;
+                bool okPos = Memory::Read(pid, actor + Offsets::RootComponent, root) &&
+                             Memory::Read(pid, root + Offsets::RelativeLocation, pos) &&
+                             IsFiniteVec3(pos);
+
+                if (okHp && okPos) {
+                    tr.pos = pos;
+                    tr.hp = hp;
+                    tr.missCount = 0;
+                    int32_t team = -1;
+                    if (Memory::Read(pid, actor + Offsets::TeamID, team)) tr.team = team;
+                    uint8_t isBot = 0;
+                    if (Memory::Read(pid, actor + Offsets::bIsAI, isBot)) tr.isBot = isBot;
+                    uintptr_t capsule = 0;
+                    float capH = 0.0f;
+                    if (Memory::Read(pid, actor + Offsets::CapsuleComponent, capsule) &&
+                        Memory::Read(pid, capsule + Offsets::CapsuleHalfHeight, capH) &&
+                        std::isfinite(capH) && capH >= 25.0f && capH <= 110.0f) {
+                        tr.halfH = capH;
+                    }
+                } else {
+                    // Grace period: hold last valid position for up to 3 frames to prevent transient read flicker
+                    tr.missCount++;
+                    if (tr.missCount > 3 || tr.hp <= 0.0f) continue;
+                    pos = tr.pos;
+                    hp = tr.hp;
+                }
+
+                if (localTeamID > 0 && tr.team == localTeamID) continue;
 
                 float dist = DistMeters(pov.location, pos);
                 if (dist < 4.0f || dist > 500.0f) continue;
 
-                // Read real CapsuleHalfHeight so crouch (~60cm) & prone (~35cm) drop head & box accurately!
-                float halfH = 88.0f;
-                uintptr_t capsule = 0;
-                float capH = 0.0f;
-                if (Memory::Read(pid, actor + Offsets::CapsuleComponent, capsule) &&
-                    Memory::Read(pid, capsule + Offsets::CapsuleHalfHeight, capH) &&
-                    std::isfinite(capH) && capH >= 25.0f && capH <= 110.0f) {
-                    halfH = capH;
-                }
-
                 Vec2 headScr{}, footScr{};
-                Vec3 headPos = { pos.x, pos.y, pos.z + halfH };
-                Vec3 footPos = { pos.x, pos.y, pos.z - halfH };
+                Vec3 headPos = { pos.x, pos.y, pos.z + tr.halfH };
+                Vec3 footPos = { pos.x, pos.y, pos.z - tr.halfH };
                 if (!WorldToScreenPOV(headPos, pov, screenW, screenH, headScr)) continue;
                 if (!WorldToScreenPOV(footPos, pov, screenW, screenH, footScr)) continue;
 
                 float boxH = footScr.y - headScr.y;
                 if (boxH < 6.0f || boxH > screenH) continue;
-
-                uint8_t isBot = 0;
-                Memory::Read(pid, actor + Offsets::bIsAI, isBot);
 
                 Proto::PlayerData& p = pkt.players[outIdx++];
                 p.x = headScr.x;
@@ -365,8 +391,8 @@ int main(int argc, char** argv) {
                 p.h = boxH;
                 p.health = hp;
                 p.dist = dist;
-                p.team = team;
-                p.isBot = isBot;
+                p.team = tr.team;
+                p.isBot = tr.isBot;
             }
 
             pkt.playerCount = outIdx;

@@ -21,17 +21,17 @@ import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import com.cryonex.app.R;
-import com.esp.ESPView;
 
 public class FloatLogo extends Service {
     private WindowManager windowManager;
     private WindowManager.LayoutParams params;
     private LinearLayout rootLayout;
     private LinearLayout menuWindow;
-    private LinearLayout tabVisuals, tabMisc, tabMain;
-    private TextView btnTabVisuals, btnTabMisc, btnTabMain;
+    private final LinearLayout[] tabs = new LinearLayout[6];
+    private final TextView[] tabBtns = new TextView[6];
     private boolean menuOpen = false;
     private boolean espRunning = false;
 
@@ -56,8 +56,8 @@ public class FloatLogo extends Service {
         Notification.Builder nb = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(this, channelId)
                 : new Notification.Builder(this);
-        Notification n = nb.setContentTitle("Cryonex Active")
-                .setContentText("Floating ESP overlay running")
+        Notification n = nb.setContentTitle("Cryonex V1.1 Active")
+                .setContentText("Floating overlay running")
                 .setSmallIcon(R.drawable.cx_logo)
                 .setOngoing(true)
                 .build();
@@ -68,6 +68,7 @@ public class FloatLogo extends Service {
     public void onCreate() {
         super.onCreate();
         try {
+            CryonexConfig.load(this);
             startForegroundNotification();
             setTheme(R.style.Theme_Cryonex);
             windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
@@ -85,13 +86,13 @@ public class FloatLogo extends Service {
                     PixelFormat.TRANSLUCENT
             );
             params.gravity = Gravity.TOP | Gravity.START;
-            params.x = 40;
-            params.y = 140;
+            params.x = 36;
+            params.y = 120;
 
             buildUi();
             windowManager.addView(rootLayout, params);
         } catch (Throwable t) {
-            android.widget.Toast.makeText(this, "FloatLogo error: " + t.getMessage(), android.widget.Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "FloatLogo error: " + t.getMessage(), Toast.LENGTH_LONG).show();
             stopSelf();
         }
     }
@@ -100,7 +101,7 @@ public class FloatLogo extends Service {
         rootLayout = new LinearLayout(this);
         rootLayout.setOrientation(LinearLayout.VERTICAL);
 
-        // 1. Draggable CX Floating Logo Button
+        // 1. Draggable CX Floating Logo
         ImageView cxIcon = new ImageView(this);
         cxIcon.setImageResource(R.drawable.cx_logo);
         int iconPx = dp(48);
@@ -143,16 +144,17 @@ public class FloatLogo extends Service {
             }
         });
 
-        // 2. PC-Style Tabbed Dark + White/Silver Menu Window
+        // 2. Cryonex V1.1 6-Tab Menu Window
         menuWindow = new LinearLayout(this);
         menuWindow.setOrientation(LinearLayout.VERTICAL);
         menuWindow.setVisibility(View.GONE);
+        menuWindow.setAlpha(CryonexConfig.menuOpacity / 100f);
         GradientDrawable winBg = new GradientDrawable();
         winBg.setColor(Color.parseColor("#F214151A"));
         winBg.setStroke(dp(1), Color.parseColor("#FF2C2E38"));
         winBg.setCornerRadius(dp(12));
         menuWindow.setBackground(winBg);
-        LinearLayout.LayoutParams winLp = new LinearLayout.LayoutParams(dp(360), dp(265));
+        LinearLayout.LayoutParams winLp = new LinearLayout.LayoutParams(dp(390), dp(290));
         winLp.topMargin = dp(8);
         menuWindow.setLayoutParams(winLp);
 
@@ -164,7 +166,7 @@ public class FloatLogo extends Service {
         topBar.setPadding(dp(12), dp(8), dp(12), dp(8));
 
         TextView title = new TextView(this);
-        title.setText("CRYONEX  •  PUBG 4.7");
+        title.setText("CX  •  CRYONEX V1.1");
         title.setTextColor(Color.WHITE);
         title.setTextSize(12f);
         title.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -177,72 +179,86 @@ public class FloatLogo extends Service {
         btnMin.setPadding(dp(8), 0, dp(4), 0);
         btnMin.setOnClickListener(v -> toggleMenu());
         topBar.addView(btnMin);
-
         menuWindow.addView(topBar);
 
-        // Body: Left Sidebar + Right Content
+        // Body: Left 6-Tab Sidebar + Right Scrollable Content
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.HORIZONTAL);
         body.setLayoutParams(new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Left Sidebar
         LinearLayout sidebar = new LinearLayout(this);
         sidebar.setOrientation(LinearLayout.VERTICAL);
         sidebar.setBackgroundColor(Color.parseColor("#FF111217"));
         sidebar.setLayoutParams(new LinearLayout.LayoutParams(dp(96), LinearLayout.LayoutParams.MATCH_PARENT));
-        sidebar.setPadding(dp(6), dp(8), dp(6), dp(8));
+        sidebar.setPadding(dp(6), dp(6), dp(6), dp(6));
 
-        btnTabVisuals = makeTabButton("Visuals");
-        btnTabMisc    = makeTabButton("Misc");
-        btnTabMain    = makeTabButton("Main");
+        String[] names = { "Visual", "Colors", "Items", "Vehicles", "Perf", "UI" };
+        for (int i = 0; i < 6; i++) {
+            final int idx = i;
+            tabBtns[i] = makeTabButton(names[i]);
+            tabBtns[i].setOnClickListener(v -> selectTab(idx));
+            sidebar.addView(tabBtns[i]);
 
-        btnTabVisuals.setOnClickListener(v -> selectTab(0));
-        btnTabMisc.setOnClickListener(v -> selectTab(1));
-        btnTabMain.setOnClickListener(v -> selectTab(2));
-
-        sidebar.addView(btnTabVisuals);
-        sidebar.addView(btnTabMisc);
-        sidebar.addView(btnTabMain);
+            tabs[i] = new LinearLayout(this);
+            tabs[i].setOrientation(LinearLayout.VERTICAL);
+        }
         body.addView(sidebar);
 
-        // Right Content Area (Scrollable)
         ScrollView contentScroll = new ScrollView(this);
         contentScroll.setLayoutParams(new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
-        contentScroll.setPadding(dp(12), dp(10), dp(12), dp(10));
+        contentScroll.setPadding(dp(12), dp(8), dp(12), dp(8));
 
         LinearLayout contentHost = new LinearLayout(this);
         contentHost.setOrientation(LinearLayout.VERTICAL);
 
-        // --- TAB 0: VISUALS ---
-        tabVisuals = new LinearLayout(this);
-        tabVisuals.setOrientation(LinearLayout.VERTICAL);
-        addSectionHeader(tabVisuals, "Visual Settings");
-        addToggle(tabVisuals, "ESP Box", ESPView.showBox, c -> ESPView.showBox = c);
-        addToggle(tabVisuals, "Corner Box Style", ESPView.cornerBox, c -> ESPView.cornerBox = c);
-        addToggle(tabVisuals, "Skeleton ESP", ESPView.showSkeleton, c -> ESPView.showSkeleton = c);
-        addToggle(tabVisuals, "Head Circle", ESPView.showHead, c -> ESPView.showHead = c);
-        addToggle(tabVisuals, "Health Bar", ESPView.showHealth, c -> ESPView.showHealth = c);
-        addToggle(tabVisuals, "Snaplines", ESPView.showLine, c -> ESPView.showLine = c);
-        addToggle(tabVisuals, "Line From Bottom", ESPView.lineFromBottom, c -> ESPView.lineFromBottom = c);
-        addToggle(tabVisuals, "Distance Text", ESPView.showDistance, c -> ESPView.showDistance = c);
-        addSlider(tabVisuals, "Max Distance", 100, 500, (int) ESPView.maxDistance, "m", v -> ESPView.maxDistance = v);
+        // TAB 0: VISUAL SETTINGS
+        addHeader(tabs[0], "Visual Settings");
+        addToggle(tabs[0], "ESP Box", CryonexConfig.showBox, c -> { CryonexConfig.showBox = c; save(); });
+        addToggle(tabs[0], "Corner Box Style", CryonexConfig.cornerBox, c -> { CryonexConfig.cornerBox = c; save(); });
+        addToggle(tabs[0], "Skeleton ESP", CryonexConfig.showSkeleton, c -> { CryonexConfig.showSkeleton = c; save(); });
+        addToggle(tabs[0], "Head Circle", CryonexConfig.showHead, c -> { CryonexConfig.showHead = c; save(); });
+        addToggle(tabs[0], "Health Bar", CryonexConfig.showHealth, c -> { CryonexConfig.showHealth = c; save(); });
+        addToggle(tabs[0], "Snaplines", CryonexConfig.showLine, c -> { CryonexConfig.showLine = c; save(); });
+        addToggle(tabs[0], "Line From Bottom", CryonexConfig.lineFromBottom, c -> { CryonexConfig.lineFromBottom = c; save(); });
+        addToggle(tabs[0], "Distance Labels", CryonexConfig.showDistance, c -> { CryonexConfig.showDistance = c; save(); });
+        addSlider(tabs[0], "Max Distance", 100, 500, (int) CryonexConfig.maxDistance, "m", v -> { CryonexConfig.maxDistance = v; save(); });
 
-        // --- TAB 1: MISC ---
-        tabMisc = new LinearLayout(this);
-        tabMisc.setOrientation(LinearLayout.VERTICAL);
-        addSectionHeader(tabMisc, "Crosshair & HUD");
-        addToggle(tabMisc, "Custom Crosshair", ESPView.showCrosshair, c -> ESPView.showCrosshair = c);
-        addToggle(tabMisc, "Cross Style (Off=Dot)", ESPView.crosshairCross, c -> ESPView.crosshairCross = c);
-        addSlider(tabMisc, "Crosshair Size", 4, 24, (int) ESPView.crosshairSize, "px", v -> ESPView.crosshairSize = v);
-        addToggle(tabMisc, "Show FPS & Status", ESPView.showStatus, c -> ESPView.showStatus = c);
+        // TAB 1: COLOR SETTINGS
+        addHeader(tabs[1], "Visual Customization Colors");
+        addColorRow(tabs[1], "Box Color (Standard)", CryonexConfig.colorBox, col -> { CryonexConfig.colorBox = col; save(); });
+        addColorRow(tabs[1], "Bot Color", CryonexConfig.colorBot, col -> { CryonexConfig.colorBot = col; save(); });
+        addColorRow(tabs[1], "Line Color", CryonexConfig.colorLine, col -> { CryonexConfig.colorLine = col; save(); });
+        addColorRow(tabs[1], "Head Circle Color", CryonexConfig.colorHead, col -> { CryonexConfig.colorHead = col; save(); });
+        addColorRow(tabs[1], "Skeleton Color", CryonexConfig.colorSkeleton, col -> { CryonexConfig.colorSkeleton = col; save(); });
+        addColorRow(tabs[1], "Text Color", CryonexConfig.colorText, col -> { CryonexConfig.colorText = col; save(); });
+        addColorRow(tabs[1], "Item / Rare Color", CryonexConfig.colorItem, col -> { CryonexConfig.colorItem = col; save(); });
 
-        // --- TAB 2: MAIN ---
-        tabMain = new LinearLayout(this);
-        tabMain.setOrientation(LinearLayout.VERTICAL);
-        addSectionHeader(tabMain, "Engine Control");
+        // TAB 2: ITEM SETTINGS
+        addHeader(tabs[2], "Item Visualization (Demo)");
+        addToggle(tabs[2], "Enable Item Labels", CryonexConfig.showItems, c -> { CryonexConfig.showItems = c; save(); });
+        addToggle(tabs[2], "Weapons", CryonexConfig.showWeapons, c -> { CryonexConfig.showWeapons = c; save(); });
+        addToggle(tabs[2], "Rare Items (Purple)", CryonexConfig.showRareItems, c -> { CryonexConfig.showRareItems = c; save(); });
+        addToggle(tabs[2], "Medical Supplies", CryonexConfig.showMeds, c -> { CryonexConfig.showMeds = c; save(); });
+        addToggle(tabs[2], "Armor & Helmets", CryonexConfig.showArmor, c -> { CryonexConfig.showArmor = c; save(); });
+        addSlider(tabs[2], "Item Max Distance", 30, 300, (int) CryonexConfig.itemMaxDistance, "m", v -> { CryonexConfig.itemMaxDistance = v; save(); });
 
+        // TAB 3: VEHICLE SETTINGS
+        addHeader(tabs[3], "Vehicle Visualization (Demo)");
+        addToggle(tabs[3], "Enable Vehicles", CryonexConfig.showVehicles, c -> { CryonexConfig.showVehicles = c; save(); });
+        addToggle(tabs[3], "Vehicle Status", CryonexConfig.showVehicleStatus, c -> { CryonexConfig.showVehicleStatus = c; save(); });
+        addToggle(tabs[3], "Passenger Count", CryonexConfig.showPassengerCount, c -> { CryonexConfig.showPassengerCount = c; save(); });
+        addSlider(tabs[3], "Vehicle Max Distance", 100, 500, (int) CryonexConfig.vehicleMaxDistance, "m", v -> { CryonexConfig.vehicleMaxDistance = v; save(); });
+
+        // TAB 4: PERFORMANCE SETTINGS
+        addHeader(tabs[4], "Performance & Stability");
+        addToggle(tabs[4], "Anti-Flicker Frame Hold", CryonexConfig.antiFlickerHold, c -> { CryonexConfig.antiFlickerHold = c; save(); });
+        addToggle(tabs[4], "Smooth Tracking", CryonexConfig.smoothTracking, c -> { CryonexConfig.smoothTracking = c; save(); });
+        addToggle(tabs[4], "Demo Test Mode (Mock)", CryonexConfig.demoMode, c -> { CryonexConfig.demoMode = c; save(); });
+
+        // TAB 5: UI SETTINGS & ENGINE CONTROL
+        addHeader(tabs[5], "Engine & UI Settings");
         Button btnEspToggle = new Button(this);
         btnEspToggle.setText("START ESP");
         btnEspToggle.setTextColor(Color.parseColor("#FF0D0D0F"));
@@ -250,7 +266,7 @@ public class FloatLogo extends Service {
         btnEspToggle.setTextSize(12f);
         LinearLayout.LayoutParams espLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(36));
-        espLp.bottomMargin = dp(10);
+        espLp.bottomMargin = dp(8);
         btnEspToggle.setLayoutParams(espLp);
         btnEspToggle.setOnClickListener(v -> {
             if (!espRunning) {
@@ -267,28 +283,53 @@ public class FloatLogo extends Service {
                 btnEspToggle.setTextColor(Color.parseColor("#FF0D0D0F"));
             }
         });
-        tabMain.addView(btnEspToggle);
+        tabs[5].addView(btnEspToggle);
 
-        addSlider(tabMain, "Menu Opacity", 50, 100, 95, "%", v -> menuWindow.setAlpha(v / 100f));
+        addToggle(tabs[5], "Top HUD Counters", CryonexConfig.showHudTop, c -> { CryonexConfig.showHudTop = c; save(); });
+        addToggle(tabs[5], "Bottom Brand (CX V1.1)", CryonexConfig.showBrandFooter, c -> { CryonexConfig.showBrandFooter = c; save(); });
+        addToggle(tabs[5], "FPS Counter", CryonexConfig.showFps, c -> { CryonexConfig.showFps = c; save(); });
+        addToggle(tabs[5], "Custom Crosshair", CryonexConfig.showCrosshair, c -> { CryonexConfig.showCrosshair = c; save(); });
+        addToggle(tabs[5], "Cross Style (Off=Dot)", CryonexConfig.crosshairCross, c -> { CryonexConfig.crosshairCross = c; save(); });
+        addSlider(tabs[5], "Crosshair Size", 4, 24, (int) CryonexConfig.crosshairSize, "px", v -> { CryonexConfig.crosshairSize = v; save(); });
+        addSlider(tabs[5], "Menu Opacity", 50, 100, CryonexConfig.menuOpacity, "%", v -> {
+            CryonexConfig.menuOpacity = v;
+            menuWindow.setAlpha(v / 100f);
+            save();
+        });
+
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setPadding(0, dp(8), 0, 0);
+
+        Button btnReset = new Button(this);
+        btnReset.setText("RESET");
+        btnReset.setTextColor(Color.WHITE);
+        btnReset.setBackgroundColor(Color.parseColor("#FF242630"));
+        btnReset.setTextSize(11f);
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(0, dp(34), 1f);
+        rLp.rightMargin = dp(6);
+        btnReset.setLayoutParams(rLp);
+        btnReset.setOnClickListener(v -> {
+            CryonexConfig.reset(this);
+            Toast.makeText(this, "Settings reset to defaults", Toast.LENGTH_SHORT).show();
+        });
 
         Button btnExit = new Button(this);
-        btnExit.setText("EXIT CRYONEX");
+        btnExit.setText("EXIT");
         btnExit.setTextColor(Color.parseColor("#FFF87171"));
         btnExit.setBackgroundColor(Color.parseColor("#FF1E1F26"));
         btnExit.setTextSize(11f);
-        LinearLayout.LayoutParams exLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(34));
-        exLp.topMargin = dp(10);
-        btnExit.setLayoutParams(exLp);
+        btnExit.setLayoutParams(new LinearLayout.LayoutParams(0, dp(34), 1f));
         btnExit.setOnClickListener(v -> {
             stopService(new Intent(this, Overlay.class));
             stopSelf();
         });
-        tabMain.addView(btnExit);
 
-        contentHost.addView(tabVisuals);
-        contentHost.addView(tabMisc);
-        contentHost.addView(tabMain);
+        footer.addView(btnReset);
+        footer.addView(btnExit);
+        tabs[5].addView(footer);
+
+        for (int i = 0; i < 6; i++) contentHost.addView(tabs[i]);
         contentScroll.addView(contentHost);
         body.addView(contentScroll);
         menuWindow.addView(body);
@@ -296,40 +337,40 @@ public class FloatLogo extends Service {
         rootLayout.addView(cxIcon);
         rootLayout.addView(menuWindow);
 
-        // Default to Main tab so START ESP is immediately visible
-        selectTab(2);
+        // Open on UI / Engine tab by default so START ESP is 1 tap away
+        selectTab(5);
+    }
+
+    private void save() {
+        CryonexConfig.save(this);
     }
 
     private TextView makeTabButton(String label) {
         TextView tv = new TextView(this);
         tv.setText(label);
-        tv.setTextSize(12f);
-        tv.setPadding(dp(10), dp(10), dp(8), dp(10));
+        tv.setTextSize(11.5f);
+        tv.setPadding(dp(10), dp(8), dp(6), dp(8));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(4);
+        lp.bottomMargin = dp(3);
         tv.setLayoutParams(lp);
         return tv;
     }
 
     private void selectTab(int idx) {
-        tabVisuals.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
-        tabMisc.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
-        tabMain.setVisibility(idx == 2 ? View.VISIBLE : View.GONE);
-
-        TextView[] btns = { btnTabVisuals, btnTabMisc, btnTabMain };
-        for (int i = 0; i < btns.length; i++) {
+        for (int i = 0; i < 6; i++) {
             boolean active = (i == idx);
-            btns[i].setTextColor(active ? Color.WHITE : Color.parseColor("#FF7A808D"));
+            tabs[i].setVisibility(active ? View.VISIBLE : View.GONE);
+            tabBtns[i].setTextColor(active ? Color.WHITE : Color.parseColor("#FF7A808D"));
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(active ? Color.parseColor("#FF1F212B") : Color.TRANSPARENT);
             bg.setCornerRadius(dp(6));
             if (active) bg.setStroke(dp(1), Color.parseColor("#FF4A4E5C"));
-            btns[i].setBackground(bg);
+            tabBtns[i].setBackground(bg);
         }
     }
 
-    private void addSectionHeader(LinearLayout parent, String text) {
+    private void addHeader(LinearLayout parent, String text) {
         TextView tv = new TextView(this);
         tv.setText(text.toUpperCase());
         tv.setTextColor(Color.parseColor("#FF8A909E"));
@@ -340,13 +381,14 @@ public class FloatLogo extends Service {
 
     private interface ToggleCb { void onChange(boolean checked); }
     private interface SliderCb { void onChange(int val); }
+    private interface ColorCb  { void onPick(int color); }
 
     private void addToggle(LinearLayout parent, String label, boolean init, ToggleCb cb) {
         Switch sw = new Switch(this);
         sw.setText(label);
         sw.setTextColor(Color.parseColor("#FFE2E6EE"));
         sw.setTextSize(12f);
-        sw.setPadding(0, dp(4), 0, dp(4));
+        sw.setPadding(0, dp(3), 0, dp(3));
         sw.setChecked(init);
         sw.setOnCheckedChangeListener((b, isChecked) -> cb.onChange(isChecked));
         parent.addView(sw);
@@ -357,12 +399,12 @@ public class FloatLogo extends Service {
         tv.setText(label + ": " + init + unit);
         tv.setTextColor(Color.parseColor("#FFC0C5CE"));
         tv.setTextSize(11f);
-        tv.setPadding(0, dp(6), 0, dp(2));
+        tv.setPadding(0, dp(5), 0, dp(2));
         parent.addView(tv);
 
         SeekBar sb = new SeekBar(this);
         sb.setMax(max - min);
-        sb.setProgress(init - min);
+        sb.setProgress(Math.max(0, init - min));
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
@@ -374,6 +416,35 @@ public class FloatLogo extends Service {
             @Override public void onStopTrackingTouch(SeekBar seekBar) {}
         });
         parent.addView(sb);
+    }
+
+    private void addColorRow(LinearLayout parent, String label, int current, ColorCb cb) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextColor(Color.parseColor("#FFC0C5CE"));
+        tv.setTextSize(11f);
+        tv.setPadding(0, dp(5), 0, dp(3));
+        parent.addView(tv);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        for (int col : CryonexConfig.PALETTE) {
+            View swatch = new View(this);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(22), dp(22));
+            lp.rightMargin = dp(6);
+            swatch.setLayoutParams(lp);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(col);
+            bg.setCornerRadius(dp(5));
+            bg.setStroke(dp(1), Color.parseColor("#FF4A4E5C"));
+            swatch.setBackground(bg);
+            swatch.setOnClickListener(v -> {
+                cb.onPick(col);
+                Toast.makeText(this, label + " updated", Toast.LENGTH_SHORT).show();
+            });
+            row.addView(swatch);
+        }
+        parent.addView(row);
     }
 
     private void toggleMenu() {
