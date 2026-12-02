@@ -97,7 +97,10 @@ struct CachedWorldObj {
 
 static bool ClassifyWorldObject(const std::string& nm, uint8_t& outCat, char outLabel[19]) {
     // Vehicles
-    if (nm.find("VH_") != std::string::npos || nm.find("Vehicle_") != std::string::npos) {
+    if (nm.find("VH_") != std::string::npos || nm.find("Vehicle_") != std::string::npos
+        || nm.find("Mirado_") != std::string::npos || nm.find("Rony_") != std::string::npos
+        || nm.find("LadaNiva_") != std::string::npos || nm.find("AquaRail_") != std::string::npos
+        || nm.find("PickUp_02") != std::string::npos) {
         outCat = 4;
         struct VEntry { const char* key; const char* label; };
         static constexpr VEntry kVehicles[] = {
@@ -116,8 +119,10 @@ static bool ClassifyWorldObject(const std::string& nm, uint8_t& outCat, char out
         outLabel[18] = '\0';
         return true;
     }
-    // Loot / Pickups
-    if (nm.find("PickUp_") != std::string::npos || nm.find("Pickup_") != std::string::npos) {
+    // Loot / Pickups (includes _Wrapper_C ground weapons!)
+    if (nm.find("PickUp_") != std::string::npos || nm.find("Pickup_") != std::string::npos
+        || nm.find("_Wrapper_C") != std::string::npos || nm.find("_Pickup_C") != std::string::npos
+        || nm.find("AirDropBox") != std::string::npos || nm.find("PlayerDeadInventoryBox") != std::string::npos) {
         struct LEntry { const char* key; uint8_t cat; const char* label; };
         static constexpr LEntry kLoot[] = {
             {"AWM", 1, "AWM"}, {"M24", 1, "M24"}, {"Kar98", 1, "Kar98k"},
@@ -133,8 +138,11 @@ static bool ClassifyWorldObject(const std::string& nm, uint8_t& outCat, char out
             {"SLR", 0, "SLR"}, {"QBU", 0, "QBU"}, {"VSS", 0, "VSS"},
             {"DP28", 0, "DP-28"}, {"M249", 0, "M249"}, {"DBS", 0, "DBS"}, {"S12K", 0, "S12K"},
             {"FirstAid", 2, "First Aid"}, {"MedKit", 2, "MedKit"}, {"Firstaidbox", 2, "MedKit"},
-            {"Painkiller", 2, "Painkiller"}, {"EnergyDrink", 2, "Energy Drink"},
-            {"Adrenaline", 2, "Adrenaline"}, {"Bandage", 2, "Bandage"},
+            {"Painkiller", 2, "Painkiller"}, {"Pills", 2, "Painkiller"},
+            {"EnergyDrink", 2, "Energy Drink"}, {"Drink", 2, "Energy Drink"},
+            {"Adrenaline", 2, "Adrenaline"}, {"Injection", 2, "Adrenaline"},
+            {"Bandage", 2, "Bandage"},
+            {"Ghillie", 1, "Ghillie Suit"}, {"Ammo_Flare", 1, "Flare Ammo"},
             {"Helmet_Lv3", 3, "Helmet Lv3"}, {"Helmets_Lv3", 3, "Helmet Lv3"},
             {"Helmet_Lv2", 3, "Helmet Lv2"}, {"Helmet_Lv1", 3, "Helmet Lv1"},
             {"Armor_Lv3", 3, "Vest Lv3"}, {"Armor_Lv2", 3, "Vest Lv2"}, {"Armor_Lv1", 3, "Vest Lv1"},
