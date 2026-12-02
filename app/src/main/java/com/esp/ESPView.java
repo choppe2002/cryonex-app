@@ -158,7 +158,7 @@ public class ESPView extends View {
                         int iCnt = Math.min(Math.max(bb.getInt(), 0), MAX_ITEMS);
                         int gCnt = Math.min(Math.max(bb.getInt(), 0), MAX_GRENADES);
 
-                        if (CryonexConfig.antiFlickerHold && st == 0 && pCnt == 0 && frontBuf.count > 0 && emptyHold < 3) {
+                        if (CryonexConfig.antiFlickerHold && st == 0 && pCnt == 0 && frontBuf.count > 0 && emptyHold < 8) {
                             emptyHold++;
                             continue;
                         }
