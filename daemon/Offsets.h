@@ -19,10 +19,16 @@ namespace Offsets {
     inline constexpr uintptr_t UObjectName  = 0x0018;
     inline constexpr uintptr_t UObjectOuter = 0x0020;
 
-    // GEngine -> GameViewport -> World -> PersistentLevel
-    inline constexpr uintptr_t GameViewport    = 0x0810;
-    inline constexpr uintptr_t ViewportWorld   = 0x0078;
-    inline constexpr uintptr_t PersistentLevel = 0x0030;
+    // GEngine -> GameViewport -> World -> PersistentLevel / LocalPlayer
+    inline constexpr uintptr_t GameViewport        = 0x0810; // UEngine::GameViewport
+    inline constexpr uintptr_t ViewportWorld       = 0x0078; // UGameViewportClient::World
+    inline constexpr uintptr_t ViewportGameInst    = 0x0080; // UGameViewportClient::GameInstance
+    inline constexpr uintptr_t PersistentLevel     = 0x0030; // UWorld::PersistentLevel
+    inline constexpr uintptr_t ULevelActors        = 0x00A0; // ULevel::Actors (TArray<AActor*>)
+    inline constexpr uintptr_t LocalPlayers        = 0x0048; // UGameInstance::LocalPlayers
+    inline constexpr uintptr_t PlayerController    = 0x0030; // UPlayer::PlayerController
+    inline constexpr uintptr_t AcknowledgedPawn    = 0x0528; // APlayerController::AcknowledgedPawn
+    inline constexpr uintptr_t PlayerCameraManager = 0x0548; // APlayerController::PlayerCameraManager
 
     // APlayerCameraManager
     inline constexpr uintptr_t CameraCacheTimeStamp = 0x0520; // FCameraCacheEntry::TimeStamp (float)
@@ -52,4 +58,21 @@ namespace Offsets {
     inline constexpr uintptr_t WeaponManagerComponent  = 0x2768; // ASTExtraBaseCharacter::WeaponManagerComponent
     inline constexpr uintptr_t CurrentWeaponReplicated = 0x05E8; // UWeaponManagerComponent::CurrentWeaponReplicated
     inline constexpr uintptr_t CurrentWeaponSimulate   = 0x05F8; // UWeaponManagerComponent::CurrentWeaponSimulate
+
+    // Vehicle Health / Fuel / Seats & DeathBox / PickUpWrapper (com.tencent.ig v4.7.0 dump)
+    inline constexpr uintptr_t VehicleSeats     = 0x0BF0; // ASTExtraVehicleBase::VehicleSeats
+    inline constexpr uintptr_t SeatList         = 0x0268; // UVehicleSeatComponent::Seats
+    inline constexpr uintptr_t SeatOccupiers    = 0x0288; // UVehicleSeatComponent::SeatOccupiers
+    inline constexpr uintptr_t VehicleCommon    = 0x0C08; // ASTExtraVehicleBase::VehicleCommon
+    inline constexpr uintptr_t VehicleHPMax     = 0x0350; // UVehicleCommonComponent::HPMax
+    inline constexpr uintptr_t VehicleHP        = 0x0354; // UVehicleCommonComponent::HP
+    inline constexpr uintptr_t VehicleFuelMax   = 0x0438; // UVehicleCommonComponent::FuelMax
+    inline constexpr uintptr_t VehicleFuel      = 0x043C; // UVehicleCommonComponent::Fuel
+    inline constexpr uintptr_t PickUpDataList   = 0x0968; // APickUpListWrapperActor::PickUpDataList
+    inline constexpr uintptr_t PickUpDefineID   = 0x05F8; // APickUpWrapperActor::DefineID (+0x04 TypeSpecificID)
+    inline constexpr uintptr_t PickUpCount      = 0x0610; // APickUpWrapperActor::Count
+    inline constexpr uintptr_t bCanBePickUp     = 0x0614; // APickUpWrapperActor::bCanBePickUp
+    inline constexpr uintptr_t bHasBeenPickedUp = 0x0615; // APickUpWrapperActor::bHasBeenPickedUp
+    inline constexpr uintptr_t PickUpItemId     = 0x0758; // APickUpWrapperActor::ItemId
+    inline constexpr uintptr_t PoseState        = 0x18C0; // ASTExtraBaseCharacter::PoseState
 }

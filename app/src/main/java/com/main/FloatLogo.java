@@ -226,31 +226,15 @@ public class FloatLogo extends Service {
         addToggle(tabs[0], "Distance Labels", CryonexConfig.showDistance, c -> { CryonexConfig.showDistance = c; save(); });
         addSlider(tabs[0], "Max Distance", 100, 500, (int) CryonexConfig.maxDistance, "m", v -> { CryonexConfig.maxDistance = v; save(); });
 
-        // TAB 1: AIMBOT / TARGET ASSIST
-        addHeader(tabs[1], "Aimbot & Target Lock");
-        addToggle(tabs[1], "Aim Active", CryonexConfig.aimActive, c -> { CryonexConfig.aimActive = c; save(); });
-        String[] areaLabels = { "Target: HEAD", "Target: CHEST", "Target: KNEE" };
-        Button btnArea = new Button(this);
-        btnArea.setText(areaLabels[CryonexConfig.aimTargetArea % 3]);
-        btnArea.setTextColor(Color.WHITE);
-        btnArea.setBackgroundColor(Color.parseColor("#FF242630"));
-        btnArea.setTextSize(11f);
-        LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(34));
-        aLp.bottomMargin = dp(6);
-        btnArea.setLayoutParams(aLp);
-        btnArea.setOnClickListener(v -> {
-            CryonexConfig.aimTargetArea = (CryonexConfig.aimTargetArea + 1) % 3;
-            btnArea.setText(areaLabels[CryonexConfig.aimTargetArea]);
-            save();
-        });
-        tabs[1].addView(btnArea);
-        addToggle(tabs[1], "Target Line", CryonexConfig.aimTargetLine, c -> { CryonexConfig.aimTargetLine = c; save(); });
-        addToggle(tabs[1], "Draw FOV Circle", CryonexConfig.aimDrawFov, c -> { CryonexConfig.aimDrawFov = c; save(); });
-        addToggle(tabs[1], "Skip Knocked Out", CryonexConfig.aimSkipKnocked, c -> { CryonexConfig.aimSkipKnocked = c; save(); });
-        addToggle(tabs[1], "Recoil Control (Uncalibrated)", CryonexConfig.aimRecoilControl, c -> { CryonexConfig.aimRecoilControl = c; save(); });
-        addSlider(tabs[1], "FOV Radius", 50, 350, (int) CryonexConfig.aimFovRadius, "px", v -> { CryonexConfig.aimFovRadius = v; save(); });
-        addSlider(tabs[1], "Smoothing", 1, 15, CryonexConfig.aimSmoothing, "", v -> { CryonexConfig.aimSmoothing = v; save(); });
+        // TAB 1: AIMBOT (REMOVED)
+        addHeader(tabs[1], "Aimbot");
+        TextView aimNotice = new TextView(this);
+        aimNotice.setText("Due to risk, Aimbot has been removed by Developer.\n\nIt may come in a future update.");
+        aimNotice.setTextColor(Color.parseColor("#FFC0C5CE"));
+        aimNotice.setTextSize(12f);
+        aimNotice.setPadding(dp(8), dp(12), dp(8), dp(12));
+        aimNotice.setBackgroundColor(Color.parseColor("#FF191B22"));
+        tabs[1].addView(aimNotice);
 
         // TAB 2: COLOR SETTINGS
         addHeader(tabs[2], "Visual Customization Colors");

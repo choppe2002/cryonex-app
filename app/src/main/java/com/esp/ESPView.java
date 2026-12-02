@@ -1,6 +1,7 @@
 package com.esp;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -20,13 +21,22 @@ public class ESPView extends View {
     private static final int MAGIC = 0x43583132; // "CX12"
     private static final int MAX_PLAYERS  = 48;
     private static final int MAX_VEHICLES = 24;
-    private static final int MAX_ITEMS    = 48;
+    private static final int MAX_ITEMS    = 128;
     private static final int MAX_GRENADES = 16;
     private static final int BONE_COUNT   = 15;
     private static final int PLAYER_BYTES = 192;
-    private static final int OBJ_BYTES    = 32;
+    private static final int OBJ_BYTES    = 48;
     private static final int PACKET_BYTES = 24 + (MAX_PLAYERS * PLAYER_BYTES)
             + (MAX_VEHICLES * OBJ_BYTES) + (MAX_ITEMS * OBJ_BYTES) + (MAX_GRENADES * OBJ_BYTES);
+
+    // 0:head, 1:neck, 2:chest, 3:pelvis, 4-6:L_arm, 7-9:R_arm, 10-12:L_leg, 13-14:R_leg
+    private static final int[][] BONE_LINKS = {
+            {0, 1}, {1, 2}, {2, 3},
+            {1, 4}, {4, 5}, {5, 6},
+            {1, 7}, {7, 8}, {8, 9},
+            {3, 10}, {10, 11}, {11, 12},
+            {3, 13}, {13, 14}
+    };
 
     private static final class Player {
         float x, y, h, health, dist;
@@ -38,12 +48,19 @@ public class ESPView extends View {
         final float[] boneY = new float[BONE_COUNT];
         boolean hasBones;
         String weapon = "";
+        int pose;
+        int boneMask;
     }
 
     private static final class WorldObj {
         float x, y, dist;
         int category;
         String label = "";
+        int itemId;
+        float hp;
+        float fuel;
+        int passengers;
+        int maxSeats;
     }
 
     private static final class FrameBuffer {
@@ -57,6 +74,7 @@ public class ESPView extends View {
         int itemCount = 0;
         int grenadeCount = 0;
         int status = -1;
+
         FrameBuffer() {
             for (int i = 0; i < MAX_PLAYERS; i++) players[i] = new Player();
             for (int i = 0; i < MAX_VEHICLES; i++) vehicles[i] = new WorldObj();
@@ -65,10 +83,14 @@ public class ESPView extends View {
         }
     }
 
-    private final FrameBuffer bufA = new FrameBuffer();
-    private final FrameBuffer bufB = new FrameBuffer();
-    private volatile FrameBuffer frontBuf = bufA;
+    // Triple-buffering eliminates concurrent overwrite flicker when multiple enemies are drawn.
+    private FrameBuffer frontBuf = new FrameBuffer();
+    private FrameBuffer spareBuf = new FrameBuffer();
+    private FrameBuffer backBuf  = new FrameBuffer();
+    private final Object bufLock = new Object();
+    private boolean hasFreshFrame = false;
     private volatile boolean running = true;
+    private Player currentDrawPlayer = null;
 
     private final Paint boxPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint skelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -78,11 +100,10 @@ public class ESPView extends View {
     private final Paint healthPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint itemPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint iconPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Paint hudBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint hudTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint crossPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint fovPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint targetLinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF pillRect = new RectF();
 
     private int mFps = 0;
@@ -120,14 +141,6 @@ public class ESPView extends View {
         crossPaint.setStrokeWidth(2.4f);
         crossPaint.setColor(Color.WHITE);
 
-        fovPaint.setStyle(Paint.Style.STROKE);
-        fovPaint.setStrokeWidth(2.0f);
-        fovPaint.setColor(Color.parseColor("#99FFFFFF"));
-
-        targetLinePaint.setStyle(Paint.Style.STROKE);
-        targetLinePaint.setStrokeWidth(2.2f);
-        targetLinePaint.setColor(Color.parseColor("#FFF87171"));
-
         startSocketReader();
     }
 
@@ -137,6 +150,30 @@ public class ESPView extends View {
         int end = 0;
         while (end < len && b[end] != 0) end++;
         return new String(b, 0, end);
+    }
+
+    private static void readWorldObj(ByteBuffer bb, WorldObj wo) {
+        wo.x = bb.getFloat();
+        wo.y = bb.getFloat();
+        wo.dist = bb.getFloat();
+        wo.category = bb.get() & 0xFF;
+        wo.label = readCStr(bb, 19);
+        wo.itemId = bb.getInt();
+        wo.hp = bb.getFloat();
+        wo.fuel = bb.getFloat();
+        wo.passengers = bb.get() & 0xFF;
+        wo.maxSeats = bb.get() & 0xFF;
+        bb.position(bb.position() + 2);
+    }
+
+    private void publishBackBuffer() {
+        synchronized (bufLock) {
+            FrameBuffer tmp = spareBuf;
+            spareBuf = backBuf;
+            backBuf = tmp;
+            hasFreshFrame = true;
+        }
+        postInvalidateOnAnimation();
     }
 
     private void startSocketReader() {
@@ -158,13 +195,17 @@ public class ESPView extends View {
                         int iCnt = Math.min(Math.max(bb.getInt(), 0), MAX_ITEMS);
                         int gCnt = Math.min(Math.max(bb.getInt(), 0), MAX_GRENADES);
 
-                        if (CryonexConfig.antiFlickerHold && st == 0 && pCnt == 0 && frontBuf.count > 0 && emptyHold < 8) {
+                        int lastKnownCount;
+                        synchronized (bufLock) {
+                            lastKnownCount = hasFreshFrame ? spareBuf.count : frontBuf.count;
+                        }
+                        if (CryonexConfig.antiFlickerHold && st == 0 && pCnt == 0 && lastKnownCount > 0 && emptyHold < 8) {
                             emptyHold++;
                             continue;
                         }
                         emptyHold = 0;
 
-                        FrameBuffer back = (frontBuf == bufA) ? bufB : bufA;
+                        FrameBuffer back = backBuf;
                         back.status = st;
                         int bots = 0;
                         for (int i = 0; i < MAX_PLAYERS; i++) {
@@ -182,51 +223,30 @@ public class ESPView extends View {
                             for (int b = 0; b < BONE_COUNT; b++) p.boneY[b] = bb.getFloat();
                             p.hasBones = bb.get() != 0;
                             p.weapon = readCStr(bb, 20);
-                            bb.position(bb.position() + 3);
+                            p.pose = bb.get() & 0xFF;
+                            p.boneMask = bb.getShort() & 0xFFFF;
                             if (i < pCnt && p.isBot) bots++;
                         }
-                        for (int i = 0; i < MAX_VEHICLES; i++) {
-                            WorldObj v = back.vehicles[i];
-                            v.x = bb.getFloat();
-                            v.y = bb.getFloat();
-                            v.dist = bb.getFloat();
-                            v.category = bb.get() & 0xFF;
-                            v.label = readCStr(bb, 19);
-                        }
-                        for (int i = 0; i < MAX_ITEMS; i++) {
-                            WorldObj it = back.items[i];
-                            it.x = bb.getFloat();
-                            it.y = bb.getFloat();
-                            it.dist = bb.getFloat();
-                            it.category = bb.get() & 0xFF;
-                            it.label = readCStr(bb, 19);
-                        }
-                        for (int i = 0; i < MAX_GRENADES; i++) {
-                            WorldObj gr = back.grenades[i];
-                            gr.x = bb.getFloat();
-                            gr.y = bb.getFloat();
-                            gr.dist = bb.getFloat();
-                            gr.category = bb.get() & 0xFF;
-                            gr.label = readCStr(bb, 19);
-                        }
+                        for (int i = 0; i < MAX_VEHICLES; i++) readWorldObj(bb, back.vehicles[i]);
+                        for (int i = 0; i < MAX_ITEMS; i++) readWorldObj(bb, back.items[i]);
+                        for (int i = 0; i < MAX_GRENADES; i++) readWorldObj(bb, back.grenades[i]);
+
                         back.count = pCnt;
                         back.botCount = bots;
                         back.vehicleCount = vCnt;
                         back.itemCount = iCnt;
                         back.grenadeCount = gCnt;
-                        frontBuf = back;
-                        postInvalidateOnAnimation();
+                        publishBackBuffer();
                     }
                 } catch (Exception e) {
-                    FrameBuffer back = (frontBuf == bufA) ? bufB : bufA;
+                    FrameBuffer back = backBuf;
                     back.status = -1;
                     back.count = 0;
                     back.botCount = 0;
                     back.vehicleCount = 0;
                     back.itemCount = 0;
                     back.grenadeCount = 0;
-                    frontBuf = back;
-                    postInvalidateOnAnimation();
+                    publishBackBuffer();
                     try { Thread.sleep(200L); } catch (InterruptedException ignored) {}
                 }
             }
@@ -259,31 +279,30 @@ public class ESPView extends View {
             mFpsCounter++;
         }
 
+        synchronized (bufLock) {
+            if (hasFreshFrame) {
+                FrameBuffer tmp = frontBuf;
+                frontBuf = spareBuf;
+                spareBuf = tmp;
+                hasFreshFrame = false;
+            }
+        }
+        FrameBuffer snap = frontBuf;
+
         float w = getWidth();
         float h = getHeight();
         float cx = w * 0.5f;
         float cy = h * 0.5f;
-        FrameBuffer snap = frontBuf;
 
         int totalCount = CryonexConfig.demoMode ? 3 : snap.count;
         int botCount = CryonexConfig.demoMode ? 1 : snap.botCount;
         int liveCount = Math.max(0, totalCount - botCount);
 
-        // --- V1.2 TOP HUD ---
+        // --- TOP HUD ---
         if (CryonexConfig.showHudTop) {
             String leftTxt;
             int leftCol = Color.WHITE;
-            // --- LIVE GRENADES ---
-        if (snap.grenadeCount > 0) {
-            itemPaint.setTextSize(18f);
-            itemPaint.setColor(Color.parseColor("#FFEF4444"));
-            for (int i = 0; i < snap.grenadeCount; i++) {
-                WorldObj gr = snap.grenades[i];
-                canvas.drawText("! " + gr.label + " " + Math.round(gr.dist) + "m !", gr.x - 36f, gr.y, itemPaint);
-            }
-        }
-
-        if (CryonexConfig.demoMode) {
+            if (CryonexConfig.demoMode) {
                 leftTxt = "DEMO • LIVE: " + liveCount;
                 leftCol = CryonexConfig.colorBot;
             } else if (snap.status == 0) {
@@ -306,7 +325,7 @@ public class ESPView extends View {
         // --- BOTTOM LEFT BRAND & FPS ---
         if (CryonexConfig.showBrandFooter || CryonexConfig.showFps) {
             StringBuilder sb = new StringBuilder();
-            if (CryonexConfig.showBrandFooter) sb.append("CX V1.2");
+            if (CryonexConfig.showBrandFooter) sb.append("CX V1.3");
             if (CryonexConfig.showBrandFooter && CryonexConfig.showFps) sb.append("  •  ");
             if (CryonexConfig.showFps) sb.append(mFps).append(" FPS");
             String footer = sb.toString();
@@ -315,11 +334,6 @@ public class ESPView extends View {
             pillRect.set(24f, h - 62f, 24f + tw + 32f, h - 24f);
             canvas.drawRoundRect(pillRect, 10f, 10f, hudBgPaint);
             canvas.drawText(footer, 40f, h - 35f, hudTextPaint);
-        }
-
-        // --- AIMBOT FOV CIRCLE ---
-        if (CryonexConfig.aimActive && CryonexConfig.aimDrawFov) {
-            canvas.drawCircle(cx, cy, CryonexConfig.aimFovRadius, fovPaint);
         }
 
         // --- CUSTOM CROSSHAIR ---
@@ -335,20 +349,20 @@ public class ESPView extends View {
             }
         }
 
-        // --- LIVE GRENADES ---
-        if (snap.grenadeCount > 0) {
-            itemPaint.setTextSize(18f);
-            itemPaint.setColor(Color.parseColor("#FFEF4444"));
-            for (int i = 0; i < snap.grenadeCount; i++) {
-                WorldObj gr = snap.grenades[i];
-                canvas.drawText("! " + gr.label + " " + Math.round(gr.dist) + "m !", gr.x - 36f, gr.y, itemPaint);
-            }
-        }
-
         if (CryonexConfig.demoMode) {
             drawDemoScene(canvas, w, h);
             postInvalidateOnAnimation();
             return;
+        }
+
+        // --- LIVE GRENADES ---
+        if (snap.grenadeCount > 0) {
+            itemPaint.setTextSize(19f);
+            itemPaint.setColor(Color.parseColor("#FFEF4444"));
+            for (int i = 0; i < snap.grenadeCount; i++) {
+                WorldObj gr = snap.grenades[i];
+                canvas.drawText("! " + gr.label + " " + Math.round(gr.dist) + "m !", gr.x - 40f, gr.y, itemPaint);
+            }
         }
 
         // --- LIVE VEHICLES ---
@@ -358,13 +372,21 @@ public class ESPView extends View {
             for (int i = 0; i < snap.vehicleCount; i++) {
                 WorldObj v = snap.vehicles[i];
                 if (v.dist > CryonexConfig.vehicleMaxDistance) continue;
-                canvas.drawText(v.label + " • " + Math.round(v.dist) + "m", v.x - 30f, v.y, itemPaint);
+                StringBuilder vs = new StringBuilder(v.label).append(" • ").append(Math.round(v.dist)).append("m");
+                if (CryonexConfig.showPassengerCount && v.maxSeats > 0) {
+                    vs.append(" [").append(v.passengers).append("/").append(v.maxSeats).append("]");
+                }
+                if (CryonexConfig.showVehicleStatus && v.hp >= 0f) {
+                    vs.append(" HP:").append(Math.round(v.hp)).append("%");
+                    if (v.fuel >= 0f) vs.append(" F:").append(Math.round(v.fuel)).append("%");
+                }
+                canvas.drawText(vs.toString(), v.x - 40f, v.y, itemPaint);
             }
         }
 
-        // --- LIVE LOOT ITEMS ---
+        // --- LIVE LOOT ITEMS (WITH ASSET PNG ICONS) ---
         if (CryonexConfig.showItems) {
-            itemPaint.setTextSize(16f);
+            itemPaint.setTextSize(15f);
             for (int i = 0; i < snap.itemCount; i++) {
                 WorldObj it = snap.items[i];
                 if (it.dist > CryonexConfig.itemMaxDistance) continue;
@@ -372,42 +394,32 @@ public class ESPView extends View {
                 if (it.category == 1 && !CryonexConfig.showRareItems) continue;
                 if (it.category == 2 && !CryonexConfig.showMeds) continue;
                 if (it.category == 3 && !CryonexConfig.showArmor) continue;
+
                 int col = (it.category == 1) ? CryonexConfig.colorRare
                         : (it.category == 2) ? CryonexConfig.colorBot
                         : (it.category == 3) ? Color.WHITE : CryonexConfig.colorItem;
                 itemPaint.setColor(col);
-                canvas.drawText(it.label + " • " + Math.round(it.dist) + "m", it.x - 24f, it.y, itemPaint);
+
+                Bitmap icon = ItemIconCache.getIcon(getContext(), it.itemId, it.label);
+                float textX = it.x - 24f;
+                if (icon != null) {
+                    canvas.drawBitmap(icon, it.x - icon.getWidth() - 4f, it.y - icon.getHeight() * 0.75f, iconPaint);
+                    textX = it.x + 2f;
+                }
+                canvas.drawText(it.label + " • " + Math.round(it.dist) + "m", textX, it.y, itemPaint);
             }
         }
 
-        // --- LIVE PLAYERS + AIMBOT TARGET LOCK ---
+        // --- LIVE PLAYERS ---
         float lineOriginX = cx;
         float lineOriginY = CryonexConfig.lineFromBottom ? h : 0f;
-        float bestAimDist = CryonexConfig.aimFovRadius;
-        float bestAimX = -1f, bestAimY = -1f;
 
         for (int i = 0; i < snap.count; i++) {
             Player p = snap.players[i];
             if (p.dist > CryonexConfig.maxDistance) continue;
+            currentDrawPlayer = p;
             drawPlayerEntity(canvas, p.x, p.y, p.h, p.health, p.dist, p.isBot, p.isKnocked, p.name, lineOriginX, lineOriginY);
-
-            if (CryonexConfig.aimActive) {
-                if (CryonexConfig.aimSkipKnocked && p.isKnocked) continue;
-                // Target Area: 0 = Head (top + 11%), 1 = Chest (top + 32%), 2 = Knee (top + 76%)
-                float aimY = p.y + p.h * (CryonexConfig.aimTargetArea == 0 ? 0.11f
-                        : (CryonexConfig.aimTargetArea == 1 ? 0.32f : 0.76f));
-                float d = (float) Math.hypot(p.x - cx, aimY - cy);
-                if (d < bestAimDist) {
-                    bestAimDist = d;
-                    bestAimX = p.x;
-                    bestAimY = aimY;
-                }
-            }
-        }
-
-        if (CryonexConfig.aimActive && CryonexConfig.aimTargetLine && bestAimX >= 0f) {
-            canvas.drawLine(cx, cy, bestAimX, bestAimY, targetLinePaint);
-            canvas.drawCircle(bestAimX, bestAimY, 6f, targetLinePaint);
+            currentDrawPlayer = null;
         }
     }
 
@@ -451,27 +463,43 @@ public class ESPView extends View {
         if (CryonexConfig.showSkeleton) {
             skelPaint.setColor(CryonexConfig.colorSkeleton);
             skelPaint.setStrokeWidth(Math.max(1.4f, 2.2f * distFactor));
-            float headY = top + h * 0.11f;
-            float neckY = top + h * 0.20f;
-            float pelvisY = top + h * 0.54f;
-            float kneeY = top + h * 0.77f;
-            float shW = boxW * 0.34f;
-            float hipW = boxW * 0.20f;
-            float handY = top + h * 0.48f;
-            canvas.drawLine(x, headY, x, pelvisY, skelPaint);
-            canvas.drawLine(x - shW, neckY, x + shW, neckY, skelPaint);
-            canvas.drawLine(x - shW, neckY, x - shW * 1.15f, handY, skelPaint);
-            canvas.drawLine(x + shW, neckY, x + shW * 1.15f, handY, skelPaint);
-            canvas.drawLine(x, pelvisY, x - hipW, kneeY, skelPaint);
-            canvas.drawLine(x - hipW, kneeY, x - hipW * 1.1f, bottom, skelPaint);
-            canvas.drawLine(x, pelvisY, x + hipW, kneeY, skelPaint);
-            canvas.drawLine(x + hipW, kneeY, x + hipW * 1.1f, bottom, skelPaint);
+            if (currentDrawPlayer != null && currentDrawPlayer.hasBones && currentDrawPlayer.boneMask != 0) {
+                float[] bx = currentDrawPlayer.boneX;
+                float[] by = currentDrawPlayer.boneY;
+                int mask = currentDrawPlayer.boneMask;
+                for (int[] link : BONE_LINKS) {
+                    int a = link[0], b = link[1];
+                    if ((mask & (1 << a)) != 0 && (mask & (1 << b)) != 0) {
+                        canvas.drawLine(bx[a], by[a], bx[b], by[b], skelPaint);
+                    }
+                }
+            } else {
+                float headY = top + h * 0.11f;
+                float neckY = top + h * 0.20f;
+                float pelvisY = top + h * 0.54f;
+                float kneeY = top + h * 0.77f;
+                float shW = boxW * 0.34f;
+                float hipW = boxW * 0.20f;
+                float handY = top + h * 0.48f;
+                canvas.drawLine(x, headY, x, pelvisY, skelPaint);
+                canvas.drawLine(x - shW, neckY, x + shW, neckY, skelPaint);
+                canvas.drawLine(x - shW, neckY, x - shW * 1.15f, handY, skelPaint);
+                canvas.drawLine(x + shW, neckY, x + shW * 1.15f, handY, skelPaint);
+                canvas.drawLine(x, pelvisY, x - hipW, kneeY, skelPaint);
+                canvas.drawLine(x - hipW, kneeY, x - hipW * 1.1f, bottom, skelPaint);
+                canvas.drawLine(x, pelvisY, x + hipW, kneeY, skelPaint);
+                canvas.drawLine(x + hipW, kneeY, x + hipW * 1.1f, bottom, skelPaint);
+            }
         }
         if (CryonexConfig.showHead) {
             headPaint.setColor(CryonexConfig.colorHead);
             headPaint.setStrokeWidth(Math.max(1.5f, 2.2f * distFactor));
             float headR = Math.max(3.5f, h * 0.085f);
-            canvas.drawCircle(x, top + headR * 1.25f, headR, headPaint);
+            if (currentDrawPlayer != null && currentDrawPlayer.hasBones && (currentDrawPlayer.boneMask & 1) != 0) {
+                canvas.drawCircle(currentDrawPlayer.boneX[0], currentDrawPlayer.boneY[0], headR, headPaint);
+            } else {
+                canvas.drawCircle(x, top + headR * 1.25f, headR, headPaint);
+            }
         }
         if (CryonexConfig.showHealth) {
             float hpRatio = Math.max(0f, Math.min(1f, health / 100f));
@@ -491,12 +519,17 @@ public class ESPView extends View {
                 canvas.drawText(topLabel, x - tw * 0.5f, top - 8f, textPaint);
             }
         }
+
+        float bottomTextY = bottom + textSize + 4f;
         if (CryonexConfig.showDistance && dist > 0f) {
             textPaint.setColor(CryonexConfig.colorText);
             textPaint.setTextSize(textSize);
             String dTxt = Math.round(dist) + "m";
+            if (currentDrawPlayer != null && currentDrawPlayer.weapon != null && !currentDrawPlayer.weapon.isEmpty()) {
+                dTxt = currentDrawPlayer.weapon + " • " + dTxt;
+            }
             float tw = textPaint.measureText(dTxt);
-            canvas.drawText(dTxt, x - tw * 0.5f, bottom + textSize + 4f, textPaint);
+            canvas.drawText(dTxt, x - tw * 0.5f, bottomTextY, textPaint);
         }
     }
 
@@ -529,7 +562,7 @@ public class ESPView extends View {
         if (CryonexConfig.showVehicles) {
             itemPaint.setTextSize(18f);
             itemPaint.setColor(Color.parseColor("#FF38BDF8"));
-            canvas.drawText("UAZ • 112m [2/4] OK", w * 0.62f, h * 0.30f, itemPaint);
+            canvas.drawText("UAZ • 112m [2/4] HP:95%", w * 0.62f, h * 0.30f, itemPaint);
         }
     }
 }

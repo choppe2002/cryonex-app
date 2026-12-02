@@ -22,16 +22,6 @@ public final class CryonexConfig {
     public static volatile boolean showPlayerName = true;
     public static volatile float maxDistance = 400f;
 
-    // 1b. Aimbot / Target Assist Settings
-    public static volatile boolean aimActive = false;
-    public static volatile int aimTargetArea = 0; // 0 = Head, 1 = Chest, 2 = Knee
-    public static volatile int aimSmoothing = 5;
-    public static volatile boolean aimRecoilControl = false;
-    public static volatile boolean aimSkipKnocked = true;
-    public static volatile boolean aimTargetLine = true;
-    public static volatile boolean aimDrawFov = true;
-    public static volatile float aimFovRadius = 140f;
-
     // 2. Color Settings (defaults: White standard, Green bots, Red alert, Purple rare)
     public static volatile int colorBox      = Color.WHITE;
     public static volatile int colorBot      = Color.parseColor("#FF4ADE80");
@@ -43,16 +33,16 @@ public final class CryonexConfig {
     public static volatile int colorText     = Color.WHITE;
     public static volatile int colorItem     = Color.parseColor("#FFC084FC");
 
-    // 3. Item Settings (Demo / Simulated environment)
-    public static volatile boolean showItems = false;
+    // 3. Item Settings
+    public static volatile boolean showItems = true;
     public static volatile boolean showWeapons = true;
     public static volatile boolean showRareItems = true;
     public static volatile boolean showMeds = true;
     public static volatile boolean showArmor = true;
     public static volatile float itemMaxDistance = 150f;
 
-    // 4. Vehicle Settings (Demo / Simulated environment)
-    public static volatile boolean showVehicles = false;
+    // 4. Vehicle Settings
+    public static volatile boolean showVehicles = true;
     public static volatile boolean showVehicleStatus = true;
     public static volatile boolean showPassengerCount = true;
     public static volatile float vehicleMaxDistance = 350f;
@@ -106,14 +96,14 @@ public final class CryonexConfig {
         colorText = p.getInt("colorText", Color.WHITE);
         colorItem = p.getInt("colorItem", Color.parseColor("#FFC084FC"));
 
-        showItems = p.getBoolean("showItems", false);
+        showItems = p.getBoolean("showItems", true);
         showWeapons = p.getBoolean("showWeapons", true);
         showRareItems = p.getBoolean("showRareItems", true);
         showMeds = p.getBoolean("showMeds", true);
         showArmor = p.getBoolean("showArmor", true);
         itemMaxDistance = p.getFloat("itemMaxDistance", 150f);
 
-        showVehicles = p.getBoolean("showVehicles", false);
+        showVehicles = p.getBoolean("showVehicles", true);
         showVehicleStatus = p.getBoolean("showVehicleStatus", true);
         showPassengerCount = p.getBoolean("showPassengerCount", true);
         vehicleMaxDistance = p.getFloat("vehicleMaxDistance", 350f);
