@@ -326,17 +326,17 @@ static void ScannerThread() {
             static bool sWorldLogged = false;
             if (!sWorldLogged && !worldClassInfo.empty()) {
                 sWorldLogged = true;
+                FILE* cf = fopen("/storage/emulated/0/Cryonex_classes.txt", "w");
+                if (cf) {
+                    for (const auto& kv : worldClassInfo) {
+                        fprintf(cf, "cat=%u label=%s\n", (unsigned)kv.second.category, kv.second.label);
+                    }
+                    fclose(cf);
+                }
                 char wBuf[128]{};
                 snprintf(wBuf, sizeof(wBuf), "SCAN World: vehicles=%zu items=%zu grenades=%zu",
                          gState.vehicles.size(), gState.items.size(), gState.grenades.size());
                 LogMsg(wBuf);
-                int printed = 0;
-                for (const auto& kv : worldClassInfo) {
-                    if (kv.second.category == 255) continue;
-                    snprintf(wBuf, sizeof(wBuf), "SCAN MatchedClass: %s (cat=%u)", kv.second.label, (unsigned)kv.second.category);
-                    LogMsg(wBuf);
-                    if (++printed >= 15) break;
-                }
             }
             gState.status = gState.activeCam ? Proto::STATUS_OK : Proto::STATUS_VMATRIX_INVALID;
         }
