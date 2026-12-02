@@ -99,31 +99,67 @@ static bool ClassifyWorldObject(const std::string& nm, uint8_t& outCat, char out
     // Vehicles
     if (nm.find("VH_") != std::string::npos || nm.find("Vehicle_") != std::string::npos) {
         outCat = 4;
-        if (nm.find("UAZ") != std::string::npos) strncpy(outLabel, "UAZ", 18);
-        else if (nm.find("Dacia") != std::string::npos) strncpy(outLabel, "Dacia", 18);
-        else if (nm.find("Buggy") != std::string::npos) strncpy(outLabel, "Buggy", 18);
-        else if (nm.find("Motorcycle") != std::string::npos || nm.find("Bike") != std::string::npos) strncpy(outLabel, "Bike", 18);
-        else if (nm.find("BRDM") != std::string::npos) strncpy(outLabel, "BRDM", 18);
-        else if (nm.find("Coupe") != std::string::npos) strncpy(outLabel, "Coupe", 18);
-        else strncpy(outLabel, "Vehicle", 18);
+        struct VEntry { const char* key; const char* label; };
+        static constexpr VEntry kVehicles[] = {
+            {"UAZ", "UAZ"}, {"Dacia", "Dacia"}, {"Buggy", "Buggy"},
+            {"Motorcycle", "Bike"}, {"Bike", "Bike"}, {"BRDM", "BRDM"},
+            {"Coupe", "Coupe"}, {"Mirado", "Mirado"}, {"Rony", "Rony"},
+            {"PickUp", "Pickup"}, {"Tuk", "Tukshai"}, {"Monster", "Monster"},
+            {"Snowmobile", "Snowmobile"}, {"Scooter", "Scooter"},
+            {"PG117", "Boat"}, {"AquaRail", "Aquarail"}, {"Glider", "Glider"},
+        };
+        const char* chosen = "Vehicle";
+        for (const auto& v : kVehicles) {
+            if (nm.find(v.key) != std::string::npos) { chosen = v.label; break; }
+        }
+        strncpy(outLabel, chosen, 18);
         outLabel[18] = '\0';
         return true;
     }
     // Loot / Pickups
     if (nm.find("PickUp_") != std::string::npos || nm.find("Pickup_") != std::string::npos) {
-        if (nm.find("AWM") != std::string::npos) { outCat = 1; strncpy(outLabel, "AWM", 18); return true; }
-        if (nm.find("M24") != std::string::npos) { outCat = 1; strncpy(outLabel, "M24", 18); return true; }
-        if (nm.find("Kar98") != std::string::npos) { outCat = 1; strncpy(outLabel, "Kar98k", 18); return true; }
-        if (nm.find("Groza") != std::string::npos) { outCat = 1; strncpy(outLabel, "Groza", 18); return true; }
-        if (nm.find("P90") != std::string::npos) { outCat = 1; strncpy(outLabel, "P90", 18); return true; }
-        if (nm.find("M416") != std::string::npos) { outCat = 0; strncpy(outLabel, "M416", 18); return true; }
-        if (nm.find("AKM") != std::string::npos) { outCat = 0; strncpy(outLabel, "AKM", 18); return true; }
-        if (nm.find("M762") != std::string::npos) { outCat = 0; strncpy(outLabel, "M762", 18); return true; }
-        if (nm.find("SCAR") != std::string::npos) { outCat = 0; strncpy(outLabel, "SCAR-L", 18); return true; }
-        if (nm.find("FirstAid") != std::string::npos) { outCat = 2; strncpy(outLabel, "First Aid", 18); return true; }
-        if (nm.find("MedKit") != std::string::npos || nm.find("Firstaidbox") != std::string::npos) { outCat = 2; strncpy(outLabel, "MedKit", 18); return true; }
-        if (nm.find("Helmets_Lv3") != std::string::npos || nm.find("Helmet_Lv3") != std::string::npos) { outCat = 3; strncpy(outLabel, "Helmet Lv3", 18); return true; }
-        if (nm.find("Armor_Lv3") != std::string::npos) { outCat = 3; strncpy(outLabel, "Vest Lv3", 18); return true; }
+        struct LEntry { const char* key; uint8_t cat; const char* label; };
+        static constexpr LEntry kLoot[] = {
+            {"AWM", 1, "AWM"}, {"M24", 1, "M24"}, {"Kar98", 1, "Kar98k"},
+            {"AMR", 1, "AMR"}, {"Mk14", 1, "Mk14"}, {"Groza", 1, "Groza"},
+            {"P90", 1, "P90"}, {"AUG", 1, "AUG"}, {"FAMAS", 1, "FAMAS"},
+            {"MG3", 1, "MG3"}, {"Flare", 1, "Flare Gun"},
+            {"M416", 0, "M416"}, {"AKM", 0, "AKM"}, {"M762", 0, "M762"},
+            {"SCAR", 0, "SCAR-L"}, {"ACE32", 0, "ACE32"}, {"HoneyBadger", 0, "HoneyBadger"},
+            {"M16A4", 0, "M16A4"}, {"Mk47", 0, "Mk47"}, {"G36C", 0, "G36C"},
+            {"QBZ", 0, "QBZ"}, {"UMP", 0, "UMP45"}, {"Vector", 0, "Vector"},
+            {"UZI", 0, "UZI"}, {"Thompson", 0, "Thompson"}, {"PP19", 0, "PP-19"},
+            {"MP5K", 0, "MP5K"}, {"SKS", 0, "SKS"}, {"Mini14", 0, "Mini14"},
+            {"SLR", 0, "SLR"}, {"QBU", 0, "QBU"}, {"VSS", 0, "VSS"},
+            {"DP28", 0, "DP-28"}, {"M249", 0, "M249"}, {"DBS", 0, "DBS"}, {"S12K", 0, "S12K"},
+            {"FirstAid", 2, "First Aid"}, {"MedKit", 2, "MedKit"}, {"Firstaidbox", 2, "MedKit"},
+            {"Painkiller", 2, "Painkiller"}, {"EnergyDrink", 2, "Energy Drink"},
+            {"Adrenaline", 2, "Adrenaline"}, {"Bandage", 2, "Bandage"},
+            {"Helmet_Lv3", 3, "Helmet Lv3"}, {"Helmets_Lv3", 3, "Helmet Lv3"},
+            {"Helmet_Lv2", 3, "Helmet Lv2"}, {"Helmet_Lv1", 3, "Helmet Lv1"},
+            {"Armor_Lv3", 3, "Vest Lv3"}, {"Armor_Lv2", 3, "Vest Lv2"}, {"Armor_Lv1", 3, "Vest Lv1"},
+            {"Bag_Lv3", 3, "Bag Lv3"}, {"Bag_Lv2", 3, "Bag Lv2"}, {"Bag_Lv1", 3, "Bag Lv1"},
+            {"8x", 3, "8x Scope"}, {"6x", 3, "6x Scope"}, {"4x", 3, "4x Scope"},
+            {"3x", 3, "3x Scope"}, {"2x", 3, "2x Scope"},
+            {"RedDot", 3, "Red Dot"}, {"Holo", 3, "Holo"},
+            {"Ammo_762mm", 0, "7.62mm"}, {"Ammo_556mm", 0, "5.56mm"},
+            {"Ammo_9mm", 0, "9mm"}, {"Ammo_45ACP", 0, ".45 ACP"},
+            {"Ammo_300Magnum", 1, ".300 Mag"}, {"Ammo_12Guage", 0, "12 Gauge"},
+            {"Large_EQ", 3, "Ext. QD Mag"}, {"Large_E", 3, "Ext. Mag"},
+            {"Sniper_EQ", 3, "SR Ext. QD"}, {"Sniper_E", 3, "SR Ext. Mag"},
+            {"Suppressor", 3, "Suppressor"}, {"Compensator", 3, "Compensator"},
+            {"Vertical", 3, "Vertical Grip"}, {"Angled", 3, "Angled Grip"},
+            {"HalfGrip", 3, "Half Grip"}, {"ThumbGrip", 3, "Thumb Grip"},
+            {"Stock", 3, "Tact. Stock"}, {"CheekPad", 3, "Cheek Pad"},
+        };
+        for (const auto& l : kLoot) {
+            if (nm.find(l.key) != std::string::npos) {
+                outCat = l.cat;
+                strncpy(outLabel, l.label, 18);
+                outLabel[18] = '\0';
+                return true;
+            }
+        }
     }
     // Grenades / Throwables
     if (nm.find("ProjGrenade") != std::string::npos || nm.find("Grenade_Shoulei") != std::string::npos) {
