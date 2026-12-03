@@ -623,9 +623,43 @@ static std::atomic<bool> gRunning{true};
 static std::atomic<float> gCamX{0.0f}, gCamY{0.0f}, gCamZ{0.0f};
 static std::atomic<bool> gHasCamPos{false};
 
+static void DumpClassesSnapshot(const std::unordered_map<std::string, std::pair<int, const char*>>& clsCounts,
+                                uintptr_t uWorld, int totalLevels, int dynLevels,
+                                size_t nPly, size_t nVeh, size_t nItems, int nBatch) {
+    FILE* f = fopen("/storage/emulated/0/Cryonex_classes.txt", "w");
+    if (!f) return;
+    fprintf(f, "=== Cryonex V1.4 Live Class Dump (uWorld=0x%lx lvls=%d dynLvls=%d ply=%zu veh=%zu item=%zu batch=%d) ===\n",
+            static_cast<unsigned long>(uWorld), totalLevels, dynLevels, nPly, nVeh, nItems, nBatch);
+    std::vector<std::pair<std::string, std::pair<int, const char*>>> sorted(clsCounts.begin(), clsCounts.end());
+    std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) {
+        if (a.second.first != b.second.first) return a.second.first > b.second.first;
+        return a.first < b.first;
+    });
+    size_t lim = std::min<size_t>(sorted.size(), 120);
+    for (size_t i = 0; i < lim; ++i) {
+        fprintf(f, "[%s] %4d  %s\n", sorted[i].second.second, sorted[i].second.first, sorted[i].first.c_str());
+    }
+    fclose(f);
+}
+
+static const char* KindTag(ActorKind k) {
+    switch (k) {
+        case ActorKind::CAMERA: return "CAM  ";
+        case ActorKind::PLAYER: return "PLY  ";
+        case ActorKind::VEHICLE: return "VEH  ";
+        case ActorKind::PICKUP: return "ITEM ";
+        case ActorKind::BATCH_PICKUP: return "BATCH";
+        case ActorKind::BOX: return "BOX  ";
+        case ActorKind::GRENADE: return "NADE ";
+        default: return "IGN  ";
+    }
+}
+
 static void ScannerThread() {
     nice(5); // Yield CPU priority to PUBG game & render threads so game never lags
     std::unordered_map<uintptr_t, ClassMeta> classCache;
+    std::unordered_map<uintptr_t, std::string> classNameCache;
+    std::unordered_map<uintptr_t, bool> levelHasDynamic;
     std::vector<uintptr_t> levelList;
     std::vector<uintptr_t> actorsBuf;
     std::unordered_set<uintptr_t> seenActors;
@@ -637,6 +671,7 @@ static void ScannerThread() {
     float lockedCamTs = -1.0f;
     int camStallCount = 0;
     uint32_t scanTick = 0;
+    int dumpsThisWorld = 0;
 
     while (gRunning.load()) {
         pid_t newPid = Memory::FindPidByPackage(Offsets::TARGET_PACKAGE);
@@ -646,8 +681,13 @@ static void ScannerThread() {
             gNames = 0;
             lastWorld = 0;
             lockedCam = 0;
+            lockedCamTs = -1.0f;
+            camStallCount = 0;
             scanTick = 0;
+            dumpsThisWorld = 0;
             classCache.clear();
+            classNameCache.clear();
+            levelHasDynamic.clear();
             std::lock_guard<std::mutex> lk(gState.mtx);
             gState.pid = pid;
             gState.ue4 = ue4;
@@ -679,7 +719,11 @@ static void ScannerThread() {
         if (uWorld != lastWorld) {
             lastWorld = uWorld;
             lockedCam = 0;
+            lockedCamTs = -1.0f;
+            camStallCount = 0;
             scanTick = 0;
+            dumpsThisWorld = 0;
+            levelHasDynamic.clear();
             std::lock_guard<std::mutex> lk(gState.mtx);
             gState.worldGen++;
             gState.localPawn = 0;
@@ -701,15 +745,49 @@ static void ScannerThread() {
             Memory::Read(pid, pc + Offsets::PlayerCameraManager, directCam);
         }
 
-        // Scan ONLY PersistentLevel (+ CurrentLevel if different): all replicated players, vehicles,
-        // PickUpWrapperActors, and BatchPickupWrapperActors live here — zero 200-level static terrain lag!
+        // Smart UWorld::Levels scan:
+        // - Always scan PersistentLevel & CurrentLevel
+        // - Scan any NEWLY streamed sub-level ONCE; if it has 0 players/vehicles/loot, cache it as static terrain
+        //   and never waste syscalls on it again! Re-scan known dynamic sub-levels every 4th cycle (~0.9s).
+        bool scanDynamicSubLevels = ((scanTick % 4) == 0);
+        bool doClassDump = (dumpsThisWorld == 0 && scanTick >= 6) || (dumpsThisWorld == 1 && scanTick >= 90);
         scanTick++;
+
         levelList.clear();
         levelList.push_back(pLevel);
         uintptr_t curLevel = 0;
         if (Memory::Read(pid, uWorld + Offsets::UWorldCurrentLevel, curLevel) &&
             Memory::IsValidPtr(curLevel) && curLevel != pLevel) {
             levelList.push_back(curLevel);
+        }
+
+        int totalWorldLevels = 1;
+        int dynLevelCount = 1;
+        uintptr_t lvlsPtr = 0;
+        int32_t lvlsCount = 0;
+        if (Memory::Read(pid, uWorld + Offsets::UWorldLevels, lvlsPtr) &&
+            Memory::Read(pid, uWorld + Offsets::UWorldLevels + 8, lvlsCount) &&
+            Memory::IsValidPtr(lvlsPtr) && lvlsCount > 0 && lvlsCount <= 512) {
+            totalWorldLevels = lvlsCount;
+            std::vector<uintptr_t> tmpLvls(static_cast<size_t>(lvlsCount));
+            if (ReadBytes(pid, lvlsPtr, tmpLvls.data(), static_cast<size_t>(lvlsCount) * sizeof(uintptr_t))) {
+                int newLevelsBudget = 8; // Probe at most 8 brand-new sub-levels per cycle -> zero lag spikes!
+                for (uintptr_t lv : tmpLvls) {
+                    if (!Memory::IsValidPtr(lv) || lv == pLevel || lv == curLevel) continue;
+                    auto itL = levelHasDynamic.find(lv);
+                    if (itL == levelHasDynamic.end()) {
+                        if (newLevelsBudget > 0) {
+                            levelList.push_back(lv);
+                            newLevelsBudget--;
+                        }
+                    } else if (itL->second) {
+                        dynLevelCount++;
+                        if (scanDynamicSubLevels || doClassDump) {
+                            levelList.push_back(lv);
+                        }
+                    }
+                }
+            }
         }
 
         // Verify lockedCam is still actively ticking (TimeStamp advancing); unlock immediately if frozen!
@@ -756,8 +834,12 @@ static void ScannerThread() {
         freshGrenades.reserve(16);
         seenActors.clear();
 
+        std::unordered_map<std::string, std::pair<int, const char*>> dumpCounts;
+        int batchSeenCount = 0;
+
         for (size_t li = 0; li < levelList.size(); ++li) {
             uintptr_t lvl = levelList[li];
+            bool isPrimary = (lvl == pLevel || lvl == curLevel);
             uintptr_t actorsPtr = 0;
             int32_t actorsCount = 0;
             if (!Memory::Read(pid, lvl + Offsets::ULevelActors, actorsPtr) ||
@@ -771,6 +853,7 @@ static void ScannerThread() {
                 continue;
             }
 
+            bool foundDynamicInLvl = false;
             for (int32_t i = 0; i < actorsCount; ++i) {
                 uintptr_t obj = actorsBuf[i];
                 if (!Memory::IsValidPtr(obj) || !seenActors.insert(obj).second) continue;
@@ -781,11 +864,27 @@ static void ScannerThread() {
                 if (it == classCache.end()) {
                     ClassMeta meta = ClassifyClassWithSuper(pid, gNames, cls);
                     it = classCache.emplace(cls, meta).first;
+                    if (gNames) {
+                        int32_t cIdx = 0;
+                        if (Memory::Read(pid, cls + Offsets::UObjectName, cIdx)) {
+                            classNameCache.emplace(cls, GetFName(pid, gNames, cIdx));
+                        }
+                    }
                 }
 
                 const ClassMeta& meta = it->second;
+                if (doClassDump) {
+                    auto nit = classNameCache.find(cls);
+                    if (nit != classNameCache.end() && !nit->second.empty()) {
+                        auto& entry = dumpCounts[nit->second];
+                        entry.first++;
+                        entry.second = KindTag(meta.kind);
+                    }
+                }
+
                 switch (meta.kind) {
                     case ActorKind::CAMERA: {
+                        foundDynamicInLvl = true;
                         if (!Memory::IsValidPtr(lockedCam)) {
                             float ts = 0.0f;
                             MinimalViewInfo tmp{};
@@ -801,10 +900,10 @@ static void ScannerThread() {
                         break;
                     }
                     case ActorKind::PLAYER: {
-                        uint8_t dead = 0, hidden = 0;
+                        foundDynamicInLvl = true;
+                        uint8_t dead = 0;
                         float maxHp = 0.0f;
                         if (Memory::Read(pid, obj + Offsets::bDead, dead) && ((dead & 1) == 0) &&
-                            Memory::Read(pid, obj + Offsets::ActorHidden, hidden) && ((hidden & 1) == 0) &&
                             Memory::Read(pid, obj + Offsets::HealthMax, maxHp) &&
                             std::isfinite(maxHp) && maxHp >= 50.0f && maxHp <= 250.0f) {
                             freshPlayers.push_back(obj);
@@ -812,6 +911,7 @@ static void ScannerThread() {
                         break;
                     }
                     case ActorKind::VEHICLE: {
+                        foundDynamicInLvl = true;
                         if (freshVehicles.size() < 64) {
                             if (hasRefPos) {
                                 Vec3 vpos{};
@@ -826,12 +926,15 @@ static void ScannerThread() {
                         break;
                     }
                     case ActorKind::BATCH_PICKUP: {
+                        foundDynamicInLvl = true;
+                        batchSeenCount++;
                         if (freshItems.size() < 260) {
                             ExpandBatchPickup(pid, obj, refCamPos, hasRefPos, freshItems);
                         }
                         break;
                     }
                     case ActorKind::BOX: {
+                        foundDynamicInLvl = true;
                         if (freshItems.size() < 260) {
                             if (hasRefPos) {
                                 Vec3 ipos{};
@@ -847,6 +950,7 @@ static void ScannerThread() {
                         break;
                     }
                     case ActorKind::PICKUP: {
+                        foundDynamicInLvl = true;
                         if (freshItems.size() < 260) {
                             if (IsItemPickedUp(pid, obj)) break;
                             if (hasRefPos) {
@@ -898,6 +1002,7 @@ static void ScannerThread() {
                         break;
                     }
                     case ActorKind::GRENADE: {
+                        foundDynamicInLvl = true;
                         if (freshGrenades.size() < 16) {
                             CachedWorldObj w{};
                             w.addr = obj;
@@ -911,6 +1016,15 @@ static void ScannerThread() {
                         break;
                 }
             }
+            if (!isPrimary) {
+                levelHasDynamic[lvl] = foundDynamicInLvl;
+            }
+        }
+
+        if (doClassDump && !dumpCounts.empty()) {
+            DumpClassesSnapshot(dumpCounts, uWorld, totalWorldLevels, dynLevelCount,
+                                freshPlayers.size(), freshVehicles.size(), freshItems.size(), batchSeenCount);
+            dumpsThisWorld++;
         }
 
         if (Memory::IsValidPtr(bestCam)) {
@@ -936,8 +1050,8 @@ static void ScannerThread() {
             if (Memory::IsValidPtr(localPawn)) gState.localPawn = localPawn;
             if (Memory::IsValidPtr(bestCam)) gState.activeCam = bestCam;
             if (!freshPlayers.empty() || gState.players.empty()) gState.players = std::move(freshPlayers);
-            gState.vehicles = std::move(freshVehicles);
-            gState.items = std::move(freshItems);
+            if (scanDynamicSubLevels || !freshVehicles.empty() || gState.vehicles.empty()) gState.vehicles = std::move(freshVehicles);
+            if (scanDynamicSubLevels || !freshItems.empty() || gState.items.empty()) gState.items = std::move(freshItems);
             gState.grenades = std::move(freshGrenades);
             gState.status = gState.activeCam ? Proto::STATUS_OK : Proto::STATUS_VMATRIX_INVALID;
         }
@@ -1210,7 +1324,7 @@ int main(int argc, char** argv) {
                     }
                     if (!tr.nameLoaded) {
                         ReadFString(pid, actor + Offsets::PlayerName, tr.name, sizeof(tr.name));
-                        tr.nameLoaded = true;
+                        if (tr.name[0] != '\0') tr.nameLoaded = true;
                     }
                     uintptr_t capsule = 0;
                     float capH = 0.0f;
@@ -1261,8 +1375,6 @@ int main(int argc, char** argv) {
             for (uintptr_t actor : emitActors) {
                 if (outIdx >= Proto::MAX_PLAYERS) break;
                 const TrackCache& tr = trackMap[actor];
-                // Reject nameless ghost/pet/decoy pawns (every real player & AI bot has a PlayerName)
-                if (tr.name[0] == '\0') continue;
                 if (!IsValidWorldPos(tr.pos)) continue;
 
                 float dist = DistMeters(pov.location, tr.pos);
@@ -1438,6 +1550,28 @@ int main(int argc, char** argv) {
             pkt.grenadeCount = gIdx;
 
             pkt.status = Proto::STATUS_OK;
+            if ((frameTick % 300) == 1) {
+                char logBuf[320]{};
+                if (pkt.playerCount > 0) {
+                    const auto& p0 = pkt.players[0];
+                    snprintf(logBuf, sizeof(logBuf),
+                             "LIVE_STAT cam=(%.0f,%.0f,%.0f) fov=%.1f localChar=0x%lx team=%d | ply=%zu/%u veh=%zu/%u item=%zu/%u | p0=(d=%.0f hp=%.0f t=%d bot=%u name=%s)",
+                             pov.location.x, pov.location.y, pov.location.z, pov.fov,
+                             static_cast<unsigned long>(localChar), localTeamID,
+                             localPlayers.size(), pkt.playerCount,
+                             localVehicles.size(), pkt.vehicleCount,
+                             localItems.size(), pkt.itemCount,
+                             p0.dist, p0.health, p0.team, p0.isBot, p0.name);
+                } else {
+                    snprintf(logBuf, sizeof(logBuf),
+                             "LIVE_STAT cam=(%.0f,%.0f,%.0f) fov=%.1f localChar=0x%lx team=%d | ply=%zu/0 veh=%zu/%u item=%zu/%u",
+                             pov.location.x, pov.location.y, pov.location.z, pov.fov,
+                             static_cast<unsigned long>(localChar), localTeamID,
+                             localPlayers.size(), localVehicles.size(), pkt.vehicleCount,
+                             localItems.size(), pkt.itemCount);
+                }
+                LogMsg(logBuf);
+            }
             if (!SendAll(client, &pkt, sizeof(pkt))) break;
             usleep(16000);
         }
