@@ -70,13 +70,20 @@ public class Overlay extends Service {
                 savedPath = new File(getFilesDir(), "sock64").getAbsolutePath();
             }
             final String daemonPath = savedPath;
+            final boolean nonRootMode = getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
+                    .getBoolean("nonRootMode", false);
 
             new Thread(() -> {
                 try {
-                    Runtime.getRuntime().exec(new String[]{
-                            "su", "-c",
-                            "killall sock64 2>/dev/null; chmod 755 " + daemonPath + " && " + daemonPath + " " + w + " " + h + " >/dev/null 2>&1 &"
-                    });
+                    if (nonRootMode) {
+                        new File(daemonPath).setExecutable(true, false);
+                        Runtime.getRuntime().exec(new String[]{ daemonPath, String.valueOf(w), String.valueOf(h) });
+                    } else {
+                        Runtime.getRuntime().exec(new String[]{
+                                "su", "-c",
+                                "killall sock64 2>/dev/null; chmod 755 " + daemonPath + " && " + daemonPath + " " + w + " " + h + " >/dev/null 2>&1 &"
+                        });
+                    }
                 } catch (Exception e) {
                     e.printStackTrace();
                 }

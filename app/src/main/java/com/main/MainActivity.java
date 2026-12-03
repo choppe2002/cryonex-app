@@ -17,6 +17,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 
 import com.cryonex.app.R;
+import top.niunaijun.blackbox.BlackBoxCore;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -68,10 +69,6 @@ public class MainActivity extends AppCompatActivity {
         }
 
         btnStart.setOnClickListener(v -> {
-            if (!hasRoot) {
-                Toast.makeText(this, "Root access required!", Toast.LENGTH_SHORT).show();
-                return;
-            }
             if (!hasPubg) {
                 Toast.makeText(this, "PUBG Mobile Global (com.tencent.ig) not found!", Toast.LENGTH_SHORT).show();
                 return;
@@ -91,9 +88,11 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
             daemonPath = out.getAbsolutePath();
+            boolean nonRootMode = !hasRoot;
             getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
                     .edit()
                     .putString("daemonPath", daemonPath)
+                    .putBoolean("nonRootMode", nonRootMode)
                     .apply();
 
             Intent floatIntent = new Intent(this, FloatLogo.class);
@@ -102,7 +101,22 @@ public class MainActivity extends AppCompatActivity {
             } else {
                 startService(floatIntent);
             }
-            Toast.makeText(this, "Cryonex floating menu started", Toast.LENGTH_SHORT).show();
+
+            if (nonRootMode) {
+                Toast.makeText(this, "Non-Root Virtual Space: launching PUBG...", Toast.LENGTH_SHORT).show();
+                new Thread(() -> {
+                    try {
+                        if (!BlackBoxCore.get().isInstalled(PUBG_GLOBAL_PKG, 0)) {
+                            BlackBoxCore.get().installPackageAsUser(PUBG_GLOBAL_PKG, 0);
+                        }
+                        BlackBoxCore.get().launchApk(PUBG_GLOBAL_PKG, 0);
+                    } catch (Throwable t) {
+                        runOnUiThread(() -> Toast.makeText(this, "Virtual launch error: " + t.getMessage(), Toast.LENGTH_LONG).show());
+                    }
+                }).start();
+            } else {
+                Toast.makeText(this, "Cryonex floating menu started (Root)", Toast.LENGTH_SHORT).show();
+            }
         });
 
         btnStop.setOnClickListener(v -> {
