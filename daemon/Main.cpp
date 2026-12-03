@@ -1187,6 +1187,9 @@ int main(int argc, char** argv) {
             char weapon[20]{};
             int missFrames = 0;
             bool seenThisFrame = false;
+            Vec3 boneWorld[Proto::BONE_COUNT]{};
+            uint16_t boneWorldMask = 0;
+            int boneMissFrames = 99;
         };
         std::unordered_map<uintptr_t, TrackCache> trackMap;
 
@@ -1246,10 +1249,26 @@ int main(int argc, char** argv) {
                 continue;
             }
 
+            auto readValidPov = [&](MinimalViewInfo& outPov) -> bool {
+                MinimalViewInfo cur{};
+                if (!Memory::Read(pid, activeCam + Offsets::CameraCachePOV, cur)) return false;
+                if (!IsValidWorldPos(cur.location) || !IsFiniteVec3(cur.rotation) ||
+                    !std::isfinite(cur.fov) || cur.fov < 20.0f || cur.fov > 140.0f) return false;
+                if (std::fabs(cur.rotation.x) > 95.0f || std::fabs(cur.rotation.y) > 365.0f ||
+                    std::fabs(cur.rotation.z) > 185.0f) return false;
+                outPov = cur;
+                return true;
+            };
+
             MinimalViewInfo pov{};
-            bool okPov = Memory::Read(pid, activeCam + Offsets::CameraCachePOV, pov) &&
-                         IsValidWorldPos(pov.location) && std::isfinite(pov.fov) &&
-                         pov.fov >= 20.0f && pov.fov <= 140.0f;
+            bool okPov = readValidPov(pov);
+            // Reject single-frame torn-read camera jumps (>110 deg pitch jump or >400m single-frame warp)
+            if (okPov && povFailStreak == 0 && lastValidPov.fov >= 20.0f) {
+                float dPitch = std::fabs(pov.rotation.x - lastValidPov.rotation.x);
+                if (dPitch > 110.0f) {
+                    okPov = false;
+                }
+            }
             if (!okPov) {
                 if (povFailStreak < 16 && lastValidPov.fov >= 20.0f) {
                     pov = lastValidPov;
@@ -1440,14 +1459,27 @@ int main(int argc, char** argv) {
                 emitActors.push_back(actor);
                 ++it;
             }
-            std::sort(emitActors.begin(), emitActors.end());
+            // Refresh POV right before screen projection so all players & bones share one fresh camera snapshot
+            MinimalViewInfo freshPov{};
+            if (readValidPov(freshPov) && std::fabs(freshPov.rotation.x - pov.rotation.x) <= 110.0f) {
+                pov = freshPov;
+                lastValidPov = pov;
+            }
+
+            // Sort by distance ascending so the closest 48 enemies NEVER get evicted/blinked on Spawn Island!
+            std::sort(emitActors.begin(), emitActors.end(), [&](uintptr_t a, uintptr_t b) {
+                float da = DistMeters(pov.location, trackMap[a].pos);
+                float db = DistMeters(pov.location, trackMap[b].pos);
+                if (std::fabs(da - db) > 0.25f) return da < db;
+                return a < b;
+            });
 
             constexpr float kDeg2Rad = 3.14159265358979323846f / 180.0f;
             float fovTan = std::tan(pov.fov * 0.5f * kDeg2Rad);
             uint32_t outIdx = 0;
             for (uintptr_t actor : emitActors) {
                 if (outIdx >= Proto::MAX_PLAYERS) break;
-                const TrackCache& tr = trackMap[actor];
+                TrackCache& tr = trackMap[actor];
                 if (!IsValidWorldPos(tr.pos)) continue;
 
                 float dist = DistMeters(pov.location, tr.pos);
@@ -1486,13 +1518,14 @@ int main(int argc, char** argv) {
                 memcpy(p.name, tr.name, sizeof(p.name));
                 memcpy(p.weapon, tr.weapon, sizeof(p.weapon));
 
-                // Batch-read 65 bones ONLY for on-screen enemies within 220m (huge FPS boost!)
+                // Batch-read 65 bones ONLY for on-screen enemies within 220m + world-space bone hold (zero skeleton flash!)
                 p.hasBones = 0;
                 p.boneMask = 0;
                 bool onScreen = (headScr.x >= -60.0f && headScr.x <= screenW + 60.0f &&
                                  headScr.y >= -60.0f && headScr.y <= screenH + 60.0f);
                 if (onScreen && dist <= 220.0f &&
                     Offsets::Mesh != 0 && Offsets::ComponentToWorld != 0 && Offsets::BoneArray != 0) {
+                    bool gotFreshBones = false;
                     uintptr_t mesh = 0, boneArr = 0;
                     int32_t boneCount = 0;
                     FTransform ctw{};
@@ -1506,20 +1539,46 @@ int main(int argc, char** argv) {
                             static constexpr int kBoneIds[Proto::BONE_COUNT] = {
                                 6, 5, 4, 1, 12, 13, 14, 33, 34, 35, 53, 54, 55, 57, 58
                             };
-                            uint16_t mask = 0;
+                            uint16_t wMask = 0;
+                            uint16_t sMask = 0;
                             for (int b = 0; b < Proto::BONE_COUNT; ++b) {
                                 int id = kBoneIds[b];
                                 if (id >= toRead) continue;
+                                Vec3 bw = BoneTransformToWorld(bonesBuf[id], ctw);
+                                if (!IsValidWorldPos(bw)) continue;
+                                tr.boneWorld[b] = bw;
+                                wMask |= static_cast<uint16_t>(1u << b);
                                 Vec2 bScr{};
-                                if (WorldToScreenPOV(BoneTransformToWorld(bonesBuf[id], ctw), pov, screenW, screenH, bScr)) {
+                                if (WorldToScreenPOV(bw, pov, screenW, screenH, bScr)) {
                                     p.boneX[b] = bScr.x;
                                     p.boneY[b] = bScr.y;
-                                    mask |= static_cast<uint16_t>(1u << b);
+                                    sMask |= static_cast<uint16_t>(1u << b);
                                 }
                             }
-                            p.boneMask = mask;
-                            p.hasBones = (mask != 0) ? 1 : 0;
+                            if (wMask != 0) {
+                                tr.boneWorldMask = wMask;
+                                tr.boneMissFrames = 0;
+                                p.boneMask = sMask;
+                                p.hasBones = (sMask != 0) ? 1 : 0;
+                                gotFreshBones = true;
+                            }
                         }
+                    }
+                    // Reuse cached world-space bones re-projected with current POV if read transiently glitched
+                    if (!gotFreshBones && tr.boneWorldMask != 0 && tr.boneMissFrames < 10) {
+                        tr.boneMissFrames++;
+                        uint16_t sMask = 0;
+                        for (int b = 0; b < Proto::BONE_COUNT; ++b) {
+                            if (((tr.boneWorldMask >> b) & 1u) == 0) continue;
+                            Vec2 bScr{};
+                            if (WorldToScreenPOV(tr.boneWorld[b], pov, screenW, screenH, bScr)) {
+                                p.boneX[b] = bScr.x;
+                                p.boneY[b] = bScr.y;
+                                sMask |= static_cast<uint16_t>(1u << b);
+                            }
+                        }
+                        p.boneMask = sMask;
+                        p.hasBones = (sMask != 0) ? 1 : 0;
                     }
                 }
             }

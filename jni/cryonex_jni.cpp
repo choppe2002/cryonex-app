@@ -106,11 +106,13 @@ void ReceiverLoop() {
 
             {
                 std::lock_guard<std::mutex> lk(gFrameMutex);
-                // Anti-flicker empty-frame hold when players briefly drop to 0
-                if (tmp.status == Proto::STATUS_OK && tmp.playerCount == 0 &&
-                    gHasFrame.load() && gLatestFrame.playerCount > 0 && emptyHold < 10) {
+                // Anti-flicker hold: survive transient STATUS_VMATRIX_INVALID or brief 0-player spikes
+                if (tmp.status != Proto::STATUS_OK && gHasFrame.load() &&
+                    gLatestFrame.status == Proto::STATUS_OK && emptyHold < 14) {
                     emptyHold++;
-                    // Still refresh vehicles, items, and grenades
+                } else if (tmp.status == Proto::STATUS_OK && tmp.playerCount == 0 &&
+                    gHasFrame.load() && gLatestFrame.playerCount > 0 && emptyHold < 16) {
+                    emptyHold++;
                     gLatestFrame.vehicleCount = tmp.vehicleCount;
                     memcpy(gLatestFrame.vehicles, tmp.vehicles, sizeof(tmp.vehicles));
                     gLatestFrame.itemCount = tmp.itemCount;
@@ -121,8 +123,8 @@ void ReceiverLoop() {
                     emptyHold = 0;
                     gLatestFrame = tmp;
                     gHasFrame.store(true);
+                    gConnStatus.store(static_cast<int>(tmp.status));
                 }
-                gConnStatus.store(static_cast<int>(tmp.status));
             }
         }
 
