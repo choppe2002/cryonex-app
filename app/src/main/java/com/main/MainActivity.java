@@ -60,6 +60,7 @@ public class MainActivity extends AppCompatActivity {
             daemonPath = prefs.getString("daemonPath", "");
         }
         String daemonSrc = prefs.getString("daemonSource", "Ready");
+        if (daemonSrc.startsWith("Remote")) daemonSrc = "Remote";
         txtDaemon.setText(daemonSrc);
         txtDaemon.setTextColor(ContextCompat.getColor(this,
                 "Missing".equals(daemonSrc) ? R.color.cx_err : R.color.cx_ok));
@@ -199,12 +200,12 @@ public class MainActivity extends AppCompatActivity {
                 daemonPath = f.getAbsolutePath();
                 getSharedPreferences("cryonex_prefs", MODE_PRIVATE).edit()
                         .putString("daemonPath", daemonPath)
-                        .putString("daemonSource", "Remote (GitHub)")
+                        .putString("daemonSource", "Remote")
                         .apply();
                 runOnUiThread(() -> {
                     btnUpdateDaemon.setEnabled(true);
                     btnUpdateDaemon.setText("UPDATE DAEMON");
-                    txtDaemon.setText("Remote (GitHub)");
+                    txtDaemon.setText("Remote");
                     txtDaemon.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
                     Toast.makeText(this, "Downloaded " + assetName + " successfully!", Toast.LENGTH_SHORT).show();
                 });

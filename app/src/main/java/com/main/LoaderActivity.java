@@ -106,7 +106,7 @@ public class LoaderActivity extends AppCompatActivity {
                         }
                     }));
             MainActivity.daemonPath = downloaded.getAbsolutePath();
-            sourceTag = "Remote (GitHub)";
+            sourceTag = "Remote";
             ready = true;
         } catch (Exception ignored) {
             // Remote release not uploaded yet or offline -> fall back smoothly

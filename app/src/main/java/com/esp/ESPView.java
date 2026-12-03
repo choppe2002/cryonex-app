@@ -587,7 +587,7 @@ public class ESPView extends View {
         drawPlayerEntity(canvas, w * 0.52f, h * 0.42f, h * 0.16f, 65f, 84f, true, false, "Bot", lineOriginX, lineOriginY);
         drawPlayerEntity(canvas, w * 0.72f, h * 0.45f, h * 0.11f, 0f, 165f, false, true, "SniperX", lineOriginX, lineOriginY);
 
-        if (CryonexConfig.showItems) {
+        if (CryonexConfig.showItems && CryonexConfig.showItemNames) {
             itemPaint.setTextSize(17f);
             if (CryonexConfig.showRareItems) {
                 itemPaint.setColor(CryonexConfig.colorRare);
@@ -725,6 +725,7 @@ public class ESPView extends View {
 
     public void DrawItem(Canvas canvas, String label, int itemId, int category, float dist, float x, float y) {
         if (!CryonexConfig.showItems || dist > CryonexConfig.itemMaxDistance) return;
+        if (!CryonexConfig.showItemIcons && !CryonexConfig.showItemNames) return;
         if (category == 0 && !CryonexConfig.showWeapons) return;
         if (category == 1 && !CryonexConfig.showRareItems) return;
         if (category == 2 && !CryonexConfig.showMeds) return;
@@ -740,12 +741,21 @@ public class ESPView extends View {
         Bitmap icon = CryonexConfig.showItemIcons
                 ? ItemIconCache.getIcon(getContext(), itemId, label)
                 : null;
-        float textX = x - 24f;
-        if (icon != null) {
-            canvas.drawBitmap(icon, x - icon.getWidth() - 4f, y - icon.getHeight() * 0.72f, iconPaint);
-            textX = x + 4f;
+        if (CryonexConfig.showItemNames) {
+            float textX = x - 24f;
+            if (icon != null) {
+                canvas.drawBitmap(icon, x - icon.getWidth() - 4f, y - icon.getHeight() * 0.72f, iconPaint);
+                textX = x + 4f;
+            }
+            canvas.drawText((label != null ? label : "Item") + " • " + Math.round(dist) + "m", textX, y, itemPaint);
+        } else if (icon != null) {
+            float ix = x - icon.getWidth() * 0.5f;
+            float iy = y - icon.getHeight() * 0.5f;
+            canvas.drawBitmap(icon, ix, iy, iconPaint);
+            String dTxt = Math.round(dist) + "m";
+            float tw = itemPaint.measureText(dTxt);
+            canvas.drawText(dTxt, x - tw * 0.5f, iy + icon.getHeight() + 14f, itemPaint);
         }
-        canvas.drawText((label != null ? label : "Item") + " • " + Math.round(dist) + "m", textX, y, itemPaint);
     }
 
     public void DrawGrenade(Canvas canvas, String label, float dist, float x, float y) {

@@ -75,7 +75,7 @@ public class SplashActivity extends AppCompatActivity {
         root.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("PUBG Mobile Global  •  Engine Initializing");
+        sub.setText("PUBG Mobile");
         sub.setTextColor(Color.parseColor("#FF38BDF8"));
         sub.setTextSize(12f);
         sub.setGravity(Gravity.CENTER);

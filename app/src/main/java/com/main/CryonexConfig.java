@@ -43,6 +43,7 @@ public final class CryonexConfig {
     // 3. Item Settings
     public static volatile boolean showItems = true;
     public static volatile boolean showItemIcons = true;
+    public static volatile boolean showItemNames = true;
     public static volatile boolean showWeapons = true;
     public static volatile boolean showRareItems = true;
     public static volatile boolean showMeds = true;
@@ -109,6 +110,7 @@ public final class CryonexConfig {
 
         showItems = p.getBoolean("showItems", true);
         showItemIcons = p.getBoolean("showItemIcons", true);
+        showItemNames = p.getBoolean("showItemNames", true);
         showWeapons = p.getBoolean("showWeapons", true);
         showRareItems = p.getBoolean("showRareItems", true);
         showMeds = p.getBoolean("showMeds", true);
@@ -158,6 +160,7 @@ public final class CryonexConfig {
                 .putInt("colorVehicle", colorVehicle)
                 .putBoolean("showItems", showItems)
                 .putBoolean("showItemIcons", showItemIcons)
+                .putBoolean("showItemNames", showItemNames)
                 .putBoolean("showWeapons", showWeapons)
                 .putBoolean("showRareItems", showRareItems)
                 .putBoolean("showMeds", showMeds)

@@ -242,13 +242,23 @@ public class FloatLogo extends Service {
         addToggle(tabs[0], "Distance Labels", CryonexConfig.showDistance, c -> { CryonexConfig.showDistance = c; save(); });
         addSlider(tabs[0], "Max Distance", 100, 500, (int) CryonexConfig.maxDistance, "m", v -> { CryonexConfig.maxDistance = v; save(); });
 
-        // TAB 1: AIMBOT (REMOVED)
-        addHeader(tabs[1], "Aimbot");
+        // TAB 1: AIMBOT / FOV OVERLAY
+        addHeader(tabs[1], "FOV Overlay");
+        addToggle(tabs[1], "Show FOV Circle", false, c -> {
+            try { SettingValue(12, c); } catch (Throwable ignored) {}
+        });
+        addToggle(tabs[1], "Floating FOV Panel", false, c -> {
+            if (c) startService(new Intent(this, FloatAimbot.class));
+            else stopService(new Intent(this, FloatAimbot.class));
+        });
+        addSlider(tabs[1], "FOV Radius", 40, 400, 120, "px", v -> {
+            try { FloatAimbot.AimbotPOV(v); } catch (Throwable ignored) {}
+        });
         TextView aimNotice = new TextView(this);
-        aimNotice.setText("Removed by Developer due to risk.\n\nIt may come in a future update.");
-        aimNotice.setTextColor(Color.parseColor("#FFC0C5CE"));
-        aimNotice.setTextSize(12f);
-        aimNotice.setPadding(dp(10), dp(12), dp(10), dp(12));
+        aimNotice.setText("Visual FOV overlay only (live aimbot input injection is disabled).");
+        aimNotice.setTextColor(Color.parseColor("#FF7D899E"));
+        aimNotice.setTextSize(11f);
+        aimNotice.setPadding(dp(8), dp(8), dp(8), dp(8));
         aimNotice.setBackgroundColor(Color.parseColor("#FF191B24"));
         tabs[1].addView(aimNotice);
 
@@ -265,7 +275,8 @@ public class FloatLogo extends Service {
         // TAB 3: ITEM SETTINGS
         addHeader(tabs[3], "Item ESP");
         addToggle(tabs[3], "Enable Item", CryonexConfig.showItems, c -> { CryonexConfig.showItems = c; save(); });
-        addToggle(tabs[3], "Loot PNG Icons", CryonexConfig.showItemIcons, c -> { CryonexConfig.showItemIcons = c; save(); });
+        addToggle(tabs[3], "Loot Icons", CryonexConfig.showItemIcons, c -> { CryonexConfig.showItemIcons = c; save(); });
+        addToggle(tabs[3], "Item Names", CryonexConfig.showItemNames, c -> { CryonexConfig.showItemNames = c; save(); });
         addToggle(tabs[3], "Weapons, Ammo & Attachments", CryonexConfig.showWeapons, c -> { CryonexConfig.showWeapons = c; save(); });
         addToggle(tabs[3], "Air Drops & Rare", CryonexConfig.showRareItems, c -> { CryonexConfig.showRareItems = c; save(); });
         addToggle(tabs[3], "Medical Supplies", CryonexConfig.showMeds, c -> { CryonexConfig.showMeds = c; save(); });
