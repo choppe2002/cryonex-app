@@ -27,12 +27,16 @@ namespace Offsets {
     inline constexpr uintptr_t PersistentLevel     = 0x0030; // UWorld::PersistentLevel
     inline constexpr uintptr_t UWorldLevels        = 0x0440; // UWorld::Levels (TArray<ULevel*>)
     inline constexpr uintptr_t ULevelActors        = 0x00A0; // ULevel::Actors (TArray<AActor*>)
-    inline constexpr uintptr_t LocalPlayers        = 0x0048; // UGameInstance::LocalPlayers
-    inline constexpr uintptr_t PlayerController    = 0x0030; // UPlayer::PlayerController
-    inline constexpr uintptr_t AcknowledgedPawn    = 0x0528; // APlayerController::AcknowledgedPawn
-    inline constexpr uintptr_t PlayerCameraManager = 0x0548; // APlayerController::PlayerCameraManager
+    inline constexpr uintptr_t LocalPlayers            = 0x0048; // UGameInstance::LocalPlayers
+    inline constexpr uintptr_t PlayerController        = 0x0030; // UPlayer::PlayerController
+    inline constexpr uintptr_t ControllerPawn          = 0x04B8; // AController::Pawn (verified)
+    inline constexpr uintptr_t ControllerCharacter     = 0x04C8; // AController::Character (verified)
+    inline constexpr uintptr_t AcknowledgedPawn        = 0x0528; // APlayerController::AcknowledgedPawn (verified)
+    inline constexpr uintptr_t PlayerCameraManager     = 0x0548; // APlayerController::PlayerCameraManager (verified)
+    inline constexpr uintptr_t PC_STExtraBaseCharacter = 0x29F8; // ASTExtraPlayerController::STExtraBaseCharacter (verified)
 
-    // APlayerCameraManager
+    // APlayerCameraManager (verified from GObjects-Dump-WithProperties.txt)
+    inline constexpr uintptr_t CameraPCOwner        = 0x04B0; // APlayerCameraManager::PCOwner
     inline constexpr uintptr_t CameraCacheTimeStamp = 0x0520; // FCameraCacheEntry::TimeStamp (float)
     inline constexpr uintptr_t CameraCachePOV       = 0x0530; // FCameraCacheEntry::POV (FMinimalViewInfo)
 

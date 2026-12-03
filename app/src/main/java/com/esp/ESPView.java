@@ -128,10 +128,10 @@ public class ESPView extends View {
         healthPaint.setStyle(Paint.Style.FILL);
 
         textPaint.setFakeBoldText(true);
-        textPaint.setShadowLayer(4f, 0f, 0f, Color.BLACK);
+        textPaint.setStyle(Paint.Style.FILL);
 
         itemPaint.setFakeBoldText(true);
-        itemPaint.setShadowLayer(3f, 0f, 0f, Color.BLACK);
+        itemPaint.setStyle(Paint.Style.FILL);
 
         hudPlyPaint.setStyle(Paint.Style.FILL);
         hudBotPaint.setStyle(Paint.Style.FILL);
@@ -145,7 +145,6 @@ public class ESPView extends View {
         hudTextPaint.setColor(Color.WHITE);
         hudTextPaint.setTextSize(22f);
         hudTextPaint.setFakeBoldText(true);
-        hudTextPaint.setShadowLayer(2f, 0f, 0f, Color.BLACK);
 
         crossPaint.setStyle(Paint.Style.STROKE);
         crossPaint.setStrokeWidth(2.4f);
@@ -563,7 +562,7 @@ public class ESPView extends View {
                 textPaint.setTextSize(textSize * 0.9f);
                 float tw = textPaint.measureText(topLabel);
                 float nameY = (CryonexConfig.showHealth && CryonexConfig.hpBarTop) ? (top - 16f) : (top - 8f);
-                canvas.drawText(topLabel, x - tw * 0.5f, nameY, textPaint);
+                drawCrispText(canvas, topLabel, x - tw * 0.5f, nameY, textPaint);
             }
         }
         if (CryonexConfig.showDistance && dist > 0f) {
@@ -576,7 +575,7 @@ public class ESPView extends View {
                 dTxt = currentDrawPlayer.weapon + " • " + dTxt;
             }
             float tw = textPaint.measureText(dTxt);
-            canvas.drawText(dTxt, x - tw * 0.5f, bottom + textSize + 4f, textPaint);
+            drawCrispText(canvas, dTxt, x - tw * 0.5f, bottom + textSize + 4f, textPaint);
         }
     }
 
@@ -697,6 +696,15 @@ public class ESPView extends View {
         currentDrawPlayer = null;
     }
 
+    // Fast zero-blur shadow text (replaces expensive GPU setShadowLayer blur shaders)
+    private static void drawCrispText(Canvas canvas, String text, float x, float y, Paint paint) {
+        int orig = paint.getColor();
+        paint.setColor(Color.BLACK);
+        canvas.drawText(text, x + 1.5f, y + 1.5f, paint);
+        paint.setColor(orig);
+        canvas.drawText(text, x, y, paint);
+    }
+
     public void DrawVehicle(Canvas canvas, String label, float dist, float x, float y,
                             float hp, float fuel, int passengers, int maxSeats) {
         if (!CryonexConfig.showVehicles || dist > CryonexConfig.vehicleMaxDistance) return;
@@ -720,7 +728,7 @@ public class ESPView extends View {
             canvas.drawBitmap(icon, x - icon.getWidth() - 4f, y - icon.getHeight() * 0.72f, iconPaint);
             textX = x + 4f;
         }
-        canvas.drawText(vs.toString(), textX, y, itemPaint);
+        drawCrispText(canvas, vs.toString(), textX, y, itemPaint);
     }
 
     public void DrawItem(Canvas canvas, String label, int itemId, int category, float dist, float x, float y) {
@@ -747,14 +755,14 @@ public class ESPView extends View {
                 canvas.drawBitmap(icon, x - icon.getWidth() - 4f, y - icon.getHeight() * 0.72f, iconPaint);
                 textX = x + 4f;
             }
-            canvas.drawText((label != null ? label : "Item") + " • " + Math.round(dist) + "m", textX, y, itemPaint);
+            drawCrispText(canvas, (label != null ? label : "Item") + " • " + Math.round(dist) + "m", textX, y, itemPaint);
         } else if (icon != null) {
             float ix = x - icon.getWidth() * 0.5f;
             float iy = y - icon.getHeight() * 0.5f;
             canvas.drawBitmap(icon, ix, iy, iconPaint);
             String dTxt = Math.round(dist) + "m";
             float tw = itemPaint.measureText(dTxt);
-            canvas.drawText(dTxt, x - tw * 0.5f, iy + icon.getHeight() + 14f, itemPaint);
+            drawCrispText(canvas, dTxt, x - tw * 0.5f, iy + icon.getHeight() + 14f, itemPaint);
         }
     }
 

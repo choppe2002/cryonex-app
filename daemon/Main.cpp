@@ -500,8 +500,11 @@ struct SharedState {
 
 static SharedState gState;
 static std::atomic<bool> gRunning{true};
+static std::atomic<float> gCamX{0.0f}, gCamY{0.0f}, gCamZ{0.0f};
+static std::atomic<bool> gHasCamPos{false};
 
 static void ScannerThread() {
+    nice(5); // Yield CPU priority to PUBG game & render threads so game never lags
     std::unordered_map<uintptr_t, ClassMeta> classCache;
     std::vector<uintptr_t> levelList;
     std::vector<uintptr_t> actorsBuf;
@@ -510,6 +513,8 @@ static void ScannerThread() {
     uintptr_t ue4 = 0;
     uintptr_t gNames = 0;
     uintptr_t lastWorld = 0;
+    uintptr_t lockedCam = 0;
+    uint32_t scanTick = 0;
 
     while (gRunning.load()) {
         pid_t newPid = Memory::FindPidByPackage(Offsets::TARGET_PACKAGE);
@@ -518,6 +523,8 @@ static void ScannerThread() {
             ue4 = (pid > 0) ? Memory::GetModuleBase(pid, "libUE4.so") : 0;
             gNames = 0;
             lastWorld = 0;
+            lockedCam = 0;
+            scanTick = 0;
             classCache.clear();
             std::lock_guard<std::mutex> lk(gState.mtx);
             gState.pid = pid;
@@ -532,7 +539,7 @@ static void ScannerThread() {
         }
 
         if (pid <= 0 || !ue4) {
-            usleep(400000);
+            usleep(500000);
             continue;
         }
         if (!gNames) gNames = ResolveGNames(pid, ue4);
@@ -543,12 +550,14 @@ static void ScannerThread() {
             !Memory::Read(pid, viewport + Offsets::ViewportWorld, uWorld) ||
             !Memory::Read(pid, uWorld + Offsets::PersistentLevel, pLevel) ||
             !Memory::IsValidPtr(pLevel)) {
-            usleep(250000);
+            usleep(300000);
             continue;
         }
 
         if (uWorld != lastWorld) {
             lastWorld = uWorld;
+            lockedCam = 0;
+            scanTick = 0;
             std::lock_guard<std::mutex> lk(gState.mtx);
             gState.worldGen++;
             gState.localPawn = 0;
@@ -559,50 +568,74 @@ static void ScannerThread() {
             gState.grenades.clear();
         }
 
-        // Direct localPawn & PlayerCameraManager via GameInstance -> LocalPlayers[0] -> PlayerController
+        // Try direct GameInstance -> LocalPlayers[0] -> PlayerController (fallback when unencrypted)
         uintptr_t localPawn = 0, directCam = 0, gameInst = 0, lpArr = 0, lp0 = 0, pc = 0;
         if (Memory::Read(pid, viewport + Offsets::ViewportGameInst, gameInst) && Memory::IsValidPtr(gameInst) &&
             Memory::Read(pid, gameInst + Offsets::LocalPlayers, lpArr) && Memory::Read(pid, lpArr, lp0) &&
             Memory::IsValidPtr(lp0) &&
             Memory::Read(pid, lp0 + Offsets::PlayerController, pc) && Memory::IsValidPtr(pc)) {
-            Memory::Read(pid, pc + Offsets::AcknowledgedPawn, localPawn);
+            Memory::Read(pid, pc + Offsets::PC_STExtraBaseCharacter, localPawn);
+            if (!Memory::IsValidPtr(localPawn)) Memory::Read(pid, pc + Offsets::AcknowledgedPawn, localPawn);
             Memory::Read(pid, pc + Offsets::PlayerCameraManager, directCam);
         }
 
-        // Collect PersistentLevel + all Streaming Sub-Levels from UWorld::Levels (0x0440)
+        // Scan PersistentLevel every 250ms; scan all streaming sub-levels (up to 512 on Erangel!) every 4th cycle (~1.0s)
+        bool scanWorldLoot = ((scanTick % 4) == 0);
+        scanTick++;
+
         levelList.clear();
         levelList.push_back(pLevel);
-        uintptr_t lvlsPtr = 0;
-        int32_t lvlsCount = 0;
-        if (Memory::Read(pid, uWorld + Offsets::UWorldLevels, lvlsPtr) &&
-            Memory::Read(pid, uWorld + Offsets::UWorldLevels + 8, lvlsCount) &&
-            Memory::IsValidPtr(lvlsPtr) && lvlsCount > 0 && lvlsCount <= 128) {
-            std::vector<uintptr_t> tmpLvls(static_cast<size_t>(lvlsCount));
-            if (ReadBytes(pid, lvlsPtr, tmpLvls.data(), static_cast<size_t>(lvlsCount) * sizeof(uintptr_t))) {
-                for (uintptr_t lv : tmpLvls) {
-                    if (Memory::IsValidPtr(lv) && lv != pLevel) levelList.push_back(lv);
+        if (scanWorldLoot) {
+            uintptr_t lvlsPtr = 0;
+            int32_t lvlsCount = 0;
+            if (Memory::Read(pid, uWorld + Offsets::UWorldLevels, lvlsPtr) &&
+                Memory::Read(pid, uWorld + Offsets::UWorldLevels + 8, lvlsCount) &&
+                Memory::IsValidPtr(lvlsPtr) && lvlsCount > 0 && lvlsCount <= 512) {
+                std::vector<uintptr_t> tmpLvls(static_cast<size_t>(lvlsCount));
+                if (ReadBytes(pid, lvlsPtr, tmpLvls.data(), static_cast<size_t>(lvlsCount) * sizeof(uintptr_t))) {
+                    for (uintptr_t lv : tmpLvls) {
+                        if (Memory::IsValidPtr(lv) && lv != pLevel) levelList.push_back(lv);
+                    }
                 }
             }
         }
 
-        uintptr_t bestCam = Memory::IsValidPtr(directCam) ? directCam : 0;
+        // Keep lockedCam stable if its POV is still valid (prevents camera-swap blinking!)
+        if (Memory::IsValidPtr(directCam)) {
+            lockedCam = directCam;
+        } else if (Memory::IsValidPtr(lockedCam)) {
+            MinimalViewInfo checkPov{};
+            if (!Memory::Read(pid, lockedCam + Offsets::CameraCachePOV, checkPov) ||
+                !IsValidWorldPos(checkPov.location) || !std::isfinite(checkPov.fov) ||
+                checkPov.fov < 20.0f || checkPov.fov > 140.0f) {
+                lockedCam = 0;
+            }
+        }
+
+        uintptr_t bestCam = lockedCam;
         float bestTs = -1.0f;
+        Vec3 refCamPos = { gCamX.load(), gCamY.load(), gCamZ.load() };
+        bool hasRefPos = gHasCamPos.load() && IsValidWorldPos(refCamPos);
+
         std::vector<uintptr_t> freshPlayers;
         std::vector<CachedWorldObj> freshVehicles;
         std::vector<CachedWorldObj> freshItems;
         std::vector<CachedWorldObj> freshGrenades;
         freshPlayers.reserve(64);
-        freshVehicles.reserve(64);
-        freshItems.reserve(512);
-        freshGrenades.reserve(32);
+        if (scanWorldLoot) {
+            freshVehicles.reserve(48);
+            freshItems.reserve(200);
+        }
+        freshGrenades.reserve(16);
         seenActors.clear();
 
-        for (uintptr_t lvl : levelList) {
+        for (size_t li = 0; li < levelList.size(); ++li) {
+            uintptr_t lvl = levelList[li];
             uintptr_t actorsPtr = 0;
             int32_t actorsCount = 0;
             if (!Memory::Read(pid, lvl + Offsets::ULevelActors, actorsPtr) ||
                 !Memory::Read(pid, lvl + Offsets::ULevelActors + 8, actorsCount) ||
-                !Memory::IsValidPtr(actorsPtr) || actorsCount <= 0 || actorsCount > 16384) {
+                !Memory::IsValidPtr(actorsPtr) || actorsCount <= 0 || actorsCount > 32768) {
                 continue;
             }
 
@@ -626,13 +659,13 @@ static void ScannerThread() {
                 const ClassMeta& meta = it->second;
                 switch (meta.kind) {
                     case ActorKind::CAMERA: {
-                        if (!Memory::IsValidPtr(directCam)) {
+                        if (!Memory::IsValidPtr(lockedCam)) {
                             float ts = 0.0f;
                             MinimalViewInfo tmp{};
                             if (Memory::Read(pid, obj + Offsets::CameraCacheTimeStamp, ts) &&
                                 std::isfinite(ts) && ts > bestTs && ts > 0.1f &&
                                 Memory::Read(pid, obj + Offsets::CameraCachePOV, tmp) &&
-                                IsFiniteVec3(tmp.location) && std::isfinite(tmp.fov) &&
+                                IsValidWorldPos(tmp.location) && std::isfinite(tmp.fov) &&
                                 tmp.fov >= 20.0f && tmp.fov <= 140.0f) {
                                 bestTs = ts;
                                 bestCam = obj;
@@ -648,7 +681,11 @@ static void ScannerThread() {
                         break;
                     }
                     case ActorKind::VEHICLE: {
-                        if (freshVehicles.size() < 96) {
+                        if (scanWorldLoot && freshVehicles.size() < 64) {
+                            if (hasRefPos) {
+                                Vec3 vpos{};
+                                if (!ReadVehicleWorldPos(pid, obj, vpos) || DistMeters(refCamPos, vpos) > 550.0f) break;
+                            }
                             CachedWorldObj w{};
                             w.addr = obj;
                             w.category = 4;
@@ -658,7 +695,11 @@ static void ScannerThread() {
                         break;
                     }
                     case ActorKind::BOX: {
-                        if (freshItems.size() < 600) {
+                        if (scanWorldLoot && freshItems.size() < 220) {
+                            if (hasRefPos) {
+                                Vec3 ipos{};
+                                if (!ReadActorWorldPos(pid, obj, ipos) || DistMeters(refCamPos, ipos) > 350.0f) break;
+                            }
                             CachedWorldObj w{};
                             w.addr = obj;
                             w.category = meta.category;
@@ -669,15 +710,19 @@ static void ScannerThread() {
                         break;
                     }
                     case ActorKind::PICKUP: {
-                        if (freshItems.size() < 600) {
+                        if (scanWorldLoot && freshItems.size() < 220) {
                             if (IsItemPickedUp(pid, obj)) break;
+                            // Distance-filter during scan so distant Erangel tiles never starve nearby loot!
+                            if (hasRefPos) {
+                                Vec3 ipos{};
+                                if (!ReadActorWorldPos(pid, obj, ipos) || DistMeters(refCamPos, ipos) > 220.0f) break;
+                            }
                             CachedWorldObj w{};
                             w.addr = obj;
                             w.category = meta.category;
                             w.itemId = meta.itemId;
                             memcpy(w.label, meta.label, sizeof(w.label));
 
-                            // Always read PUBG TypeSpecificID / ItemId so ItemIconCache gets exact icon ID
                             int32_t defId = 0;
                             if (!Memory::Read(pid, obj + Offsets::PickUpDefineID + 4, defId) || defId <= 0) {
                                 Memory::Read(pid, obj + Offsets::PickUpItemId, defId);
@@ -688,7 +733,6 @@ static void ScannerThread() {
                                     LookupItemById(defId, w.category, w.label);
                                 }
                             }
-                            // Fallback: check the actor's own FName (e.g. BP_Rifle_M416_Wrapper_C_123)
                             if (w.label[0] == '\0' && gNames) {
                                 int32_t objNameIdx = 0;
                                 if (Memory::Read(pid, obj + Offsets::UObjectName, objNameIdx)) {
@@ -718,7 +762,7 @@ static void ScannerThread() {
                         break;
                     }
                     case ActorKind::GRENADE: {
-                        if (freshGrenades.size() < 32) {
+                        if (freshGrenades.size() < 16) {
                             CachedWorldObj w{};
                             w.addr = obj;
                             w.category = 5;
@@ -733,57 +777,15 @@ static void ScannerThread() {
             }
         }
 
-        // GObjects fallback if streaming levels yielded 0 vehicles and 0 items in an active match
-        if (freshVehicles.empty() && freshItems.empty() && !freshPlayers.empty() && gNames) {
-            uintptr_t gObjPtr = 0;
-            int32_t gObjNum = 0;
-            if (Memory::Read(pid, ue4 + Offsets::GObjects + 0x10, gObjPtr) &&
-                Memory::Read(pid, ue4 + Offsets::GObjects + 0x1C, gObjNum) &&
-                Memory::IsValidPtr(gObjPtr) && gObjNum > 0 && gObjNum < 600000) {
-                std::vector<uint8_t> chunkBuf(4096 * 24);
-                for (int32_t base = 0; base < gObjNum; base += 4096) {
-                    int32_t n = (gObjNum - base < 4096) ? (gObjNum - base) : 4096;
-                    if (!ReadBytes(pid, gObjPtr + static_cast<uintptr_t>(base) * 24, chunkBuf.data(), static_cast<size_t>(n) * 24)) continue;
-                    for (int32_t i = 0; i < n; ++i) {
-                        uintptr_t obj = 0;
-                        memcpy(&obj, chunkBuf.data() + static_cast<size_t>(i) * 24, sizeof(uintptr_t));
-                        if (!Memory::IsValidPtr(obj) || seenActors.count(obj)) continue;
-                        uintptr_t cls = 0;
-                        if (!Memory::Read(pid, obj + Offsets::UObjectClass, cls) || !Memory::IsValidPtr(cls)) continue;
-                        auto it = classCache.find(cls);
-                        if (it == classCache.end()) {
-                            it = classCache.emplace(cls, ClassifyClassWithSuper(pid, gNames, cls)).first;
-                        }
-                        const ClassMeta& meta = it->second;
-                        if (meta.kind == ActorKind::VEHICLE && freshVehicles.size() < 96) {
-                            Vec3 testPos{};
-                            if (ReadVehicleWorldPos(pid, obj, testPos)) {
-                                CachedWorldObj w{};
-                                w.addr = obj; w.category = 4;
-                                memcpy(w.label, meta.label, sizeof(w.label));
-                                freshVehicles.push_back(w);
-                            }
-                        } else if ((meta.kind == ActorKind::PICKUP || meta.kind == ActorKind::BOX) && freshItems.size() < 600) {
-                            if (meta.kind == ActorKind::PICKUP && IsItemPickedUp(pid, obj)) continue;
-                            Vec3 testPos{};
-                            if (ReadActorWorldPos(pid, obj, testPos)) {
-                                CachedWorldObj w{};
-                                w.addr = obj; w.category = meta.category; w.itemId = meta.itemId;
-                                w.isBox = (meta.kind == ActorKind::BOX);
-                                memcpy(w.label, meta.label, sizeof(w.label));
-                                if (w.itemId == 0 && !w.isBox) {
-                                    int32_t defId = 0;
-                                    if (!Memory::Read(pid, obj + Offsets::PickUpDefineID + 4, defId) || defId <= 0)
-                                        Memory::Read(pid, obj + Offsets::PickUpItemId, defId);
-                                    if (defId > 0) {
-                                        w.itemId = defId;
-                                        if (w.label[0] == '\0') LookupItemById(defId, w.category, w.label);
-                                    }
-                                }
-                                if (w.label[0] != '\0') freshItems.push_back(w);
-                            }
-                        }
-                    }
+        if (Memory::IsValidPtr(bestCam)) {
+            lockedCam = bestCam;
+            // Authoritative localPawn via activeCam->PCOwner (works even when LocalPlayers is encrypted!)
+            if (!Memory::IsValidPtr(localPawn)) {
+                uintptr_t camPc = 0;
+                if (Memory::Read(pid, bestCam + Offsets::CameraPCOwner, camPc) && Memory::IsValidPtr(camPc)) {
+                    Memory::Read(pid, camPc + Offsets::PC_STExtraBaseCharacter, localPawn);
+                    if (!Memory::IsValidPtr(localPawn)) Memory::Read(pid, camPc + Offsets::ControllerCharacter, localPawn);
+                    if (!Memory::IsValidPtr(localPawn)) Memory::Read(pid, camPc + Offsets::AcknowledgedPawn, localPawn);
                 }
             }
         }
@@ -792,17 +794,18 @@ static void ScannerThread() {
             std::lock_guard<std::mutex> lk(gState.mtx);
             gState.pid = pid;
             gState.ue4 = ue4;
-            gState.localPawn = Memory::IsValidPtr(localPawn) ? localPawn : 0;
+            if (Memory::IsValidPtr(localPawn)) gState.localPawn = localPawn;
             if (Memory::IsValidPtr(bestCam)) gState.activeCam = bestCam;
-            // Guard against transient empty reads wiping live lists inside the same match
             if (!freshPlayers.empty() || gState.players.empty()) gState.players = std::move(freshPlayers);
-            if (!freshVehicles.empty() || gState.vehicles.empty()) gState.vehicles = std::move(freshVehicles);
-            if (!freshItems.empty() || gState.items.empty()) gState.items = std::move(freshItems);
+            if (scanWorldLoot) {
+                gState.vehicles = std::move(freshVehicles);
+                gState.items = std::move(freshItems);
+            }
             gState.grenades = std::move(freshGrenades);
             gState.status = gState.activeCam ? Proto::STATUS_OK : Proto::STATUS_VMATRIX_INVALID;
         }
 
-        usleep(80000);
+        usleep(250000);
     }
 }
 
@@ -864,11 +867,14 @@ int main(int argc, char** argv) {
         MinimalViewInfo lastValidPov{};
         int povFailStreak = 0;
         int32_t localTeamID = -1;
+        bool hasLocalTeam = false;
         uint32_t lastWorldGen = 0;
+        uint32_t frameTick = 0;
         uintptr_t cachedUe4 = 0;
         uintptr_t cachedGNames = 0;
 
         while (true) {
+            frameTick++;
             memset(&pkt, 0, sizeof(pkt));
             pkt.magic = Proto::MAGIC;
 
@@ -892,8 +898,12 @@ int main(int argc, char** argv) {
             if (worldGen != lastWorldGen) {
                 lastWorldGen = worldGen;
                 localTeamID = -1;
+                hasLocalTeam = false;
                 trackMap.clear();
+                candVehicles.clear();
+                candItems.clear();
                 povFailStreak = 99;
+                gHasCamPos.store(false);
             }
 
             if (pid <= 0 || !activeCam) {
@@ -905,11 +915,10 @@ int main(int argc, char** argv) {
 
             MinimalViewInfo pov{};
             bool okPov = Memory::Read(pid, activeCam + Offsets::CameraCachePOV, pov) &&
-                         IsFiniteVec3(pov.location) && std::isfinite(pov.fov) &&
-                         pov.fov >= 20.0f && pov.fov <= 140.0f &&
-                         (std::fabs(pov.location.x) > 1.0f || std::fabs(pov.location.y) > 1.0f);
+                         IsValidWorldPos(pov.location) && std::isfinite(pov.fov) &&
+                         pov.fov >= 20.0f && pov.fov <= 140.0f;
             if (!okPov) {
-                if (povFailStreak < 6 && lastValidPov.fov >= 20.0f) {
+                if (povFailStreak < 16 && lastValidPov.fov >= 20.0f) {
                     pov = lastValidPov;
                     povFailStreak++;
                 } else {
@@ -921,18 +930,34 @@ int main(int argc, char** argv) {
             } else {
                 lastValidPov = pov;
                 povFailStreak = 0;
+                gCamX.store(pov.location.x);
+                gCamY.store(pov.location.y);
+                gCamZ.store(pov.location.z);
+                gHasCamPos.store(true);
             }
 
-            if (localPawn) {
-                // Only read TeamID from localPawn when it is a character (not a vehicle!)
-                float maxHp = 0.0f;
+            // Authoritative Self + TeamID via activeCam->PCOwner (0x04B0) -> STExtraBaseCharacter (0x29F8)
+            uintptr_t localChar = 0;
+            uintptr_t ackPawn = 0;
+            uintptr_t camPc = 0;
+            if (Memory::Read(pid, activeCam + Offsets::CameraPCOwner, camPc) && Memory::IsValidPtr(camPc)) {
+                Memory::Read(pid, camPc + Offsets::PC_STExtraBaseCharacter, localChar);
+                if (!Memory::IsValidPtr(localChar)) Memory::Read(pid, camPc + Offsets::ControllerCharacter, localChar);
+                Memory::Read(pid, camPc + Offsets::AcknowledgedPawn, ackPawn);
+                if (!Memory::IsValidPtr(localChar) && Memory::IsValidPtr(ackPawn)) localChar = ackPawn;
+                if (!Memory::IsValidPtr(localChar)) Memory::Read(pid, camPc + Offsets::ControllerPawn, localChar);
+            }
+            if (!Memory::IsValidPtr(localChar) && Memory::IsValidPtr(localPawn)) {
+                localChar = localPawn;
+            }
+
+            if (Memory::IsValidPtr(localChar)) {
                 int32_t tid = -1;
-                if (Memory::Read(pid, localPawn + Offsets::HealthMax, maxHp) &&
-                    std::isfinite(maxHp) && maxHp >= 50.0f && maxHp <= 250.0f &&
-                    Memory::Read(pid, localPawn + Offsets::TeamID, tid) && tid > 0 && tid < 1000) {
+                if (Memory::Read(pid, localChar + Offsets::TeamID, tid) && tid >= 0 && tid < 1000) {
                     localTeamID = tid;
+                    hasLocalTeam = true;
                 }
-            } else if (localTeamID <= 0) {
+            } else if (!hasLocalTeam) {
                 float bestSelfD = 6.0f;
                 for (uintptr_t actor : localPlayers) {
                     Vec3 pos{};
@@ -944,6 +969,8 @@ int main(int argc, char** argv) {
                         if (Memory::Read(pid, actor + Offsets::TeamID, tid) && tid > 0 && tid < 1000) {
                             bestSelfD = d;
                             localTeamID = tid;
+                            hasLocalTeam = true;
+                            localChar = actor;
                         }
                     }
                 }
@@ -958,8 +985,12 @@ int main(int argc, char** argv) {
             // Mark all cached players unseen before updating live actors
             for (auto& kv : trackMap) kv.second.seenThisFrame = false;
 
+            bool refreshMeta = ((frameTick % 12) == 0);
             for (uintptr_t actor : localPlayers) {
-                if (localPawn && actor == localPawn) continue;
+                if ((localChar && actor == localChar) || (localPawn && actor == localPawn) || (ackPawn && actor == ackPawn)) {
+                    trackMap.erase(actor);
+                    continue;
+                }
                 uint8_t dead = 0;
                 if (Memory::Read(pid, actor + Offsets::bDead, dead) && ((dead & 1) != 0)) {
                     trackMap.erase(actor);
@@ -967,24 +998,37 @@ int main(int argc, char** argv) {
                 }
 
                 auto existing = trackMap.find(actor);
-                float prevHalfH = (existing != trackMap.end()) ? existing->second.halfH : 88.0f;
+                bool isNew = (existing == trackMap.end());
+                float prevHalfH = isNew ? 88.0f : existing->second.halfH;
 
-                float hp = (existing != trackMap.end()) ? existing->second.hp : 100.0f;
+                // Early teammate rejection before doing position/bone reads!
+                int32_t team = isNew ? -1 : existing->second.team;
+                if (isNew || refreshMeta || team < 0) {
+                    int32_t tRead = -1;
+                    if (Memory::Read(pid, actor + Offsets::TeamID, tRead) && tRead >= 0 && tRead < 1000) {
+                        team = tRead;
+                    }
+                }
+                if (hasLocalTeam && team == localTeamID) {
+                    trackMap.erase(actor);
+                    continue;
+                }
+
+                float hp = isNew ? 100.0f : existing->second.hp;
                 bool okHp = Memory::Read(pid, actor + Offsets::Health, hp) && std::isfinite(hp) && hp >= 0.0f && hp <= 200.0f;
                 Vec3 pos{};
                 bool inVeh = false;
                 bool okPos = ReadPlayerWorldPos(pid, actor, prevHalfH, pos, inVeh);
 
                 if (!okPos) continue;
-                if (!okHp && existing == trackMap.end()) continue;
+                if (!okHp && isNew) continue;
 
                 auto& tr = trackMap[actor];
                 bool hadPos = IsValidWorldPos(tr.pos);
                 if (hadPos && DistMeters(tr.pos, pos) < 6.0f) {
-                    // World-space EMA smoothing removes micro-jitter without lag on fast vehicles
-                    tr.pos.x = tr.pos.x * 0.28f + pos.x * 0.72f;
-                    tr.pos.y = tr.pos.y * 0.28f + pos.y * 0.72f;
-                    tr.pos.z = tr.pos.z * 0.28f + pos.z * 0.72f;
+                    tr.pos.x = tr.pos.x * 0.25f + pos.x * 0.75f;
+                    tr.pos.y = tr.pos.y * 0.25f + pos.y * 0.75f;
+                    tr.pos.z = tr.pos.z * 0.25f + pos.z * 0.75f;
                 } else {
                     tr.pos = pos;
                 }
@@ -992,55 +1036,60 @@ int main(int argc, char** argv) {
                     tr.hp = hp;
                     tr.isKnocked = (hp <= 0.1f) ? 1 : 0;
                 }
+                tr.team = team;
                 tr.missFrames = 0;
                 tr.seenThisFrame = true;
 
-                int32_t team = -1;
-                if (Memory::Read(pid, actor + Offsets::TeamID, team) && team >= 0 && team < 1000) tr.team = team;
-                uint8_t isBot = 0;
-                if (Memory::Read(pid, actor + Offsets::bIsAI, isBot)) tr.isBot = isBot;
                 if (inVeh) {
-                    tr.pose = 3; // Vehicle passenger / driver
-                } else {
+                    tr.pose = 3;
+                } else if (isNew || refreshMeta) {
                     uint8_t poseByte = 0;
                     if (Offsets::PoseState != 0 && Memory::Read(pid, actor + Offsets::PoseState, poseByte)) {
                         tr.pose = poseByte;
                     }
                 }
-                if (!tr.nameLoaded) {
-                    ReadFString(pid, actor + Offsets::PlayerName, tr.name, sizeof(tr.name));
-                    tr.nameLoaded = true;
-                }
-                uintptr_t capsule = 0;
-                float capH = 0.0f;
-                if (Memory::Read(pid, actor + Offsets::CapsuleComponent, capsule) &&
-                    Memory::Read(pid, capsule + Offsets::CapsuleHalfHeight, capH) &&
-                    std::isfinite(capH) && capH >= 25.0f && capH <= 110.0f) {
-                    tr.halfH = capH;
-                }
-                // Update held weapon name
-                uintptr_t wpnMgr = 0, curWpn = 0;
-                if (gNames && Offsets::WeaponManagerComponent != 0 && Offsets::CurrentWeaponReplicated != 0
-                    && Memory::Read(pid, actor + Offsets::WeaponManagerComponent, wpnMgr) && Memory::IsValidPtr(wpnMgr)
-                    && Memory::Read(pid, wpnMgr + Offsets::CurrentWeaponReplicated, curWpn) && Memory::IsValidPtr(curWpn)) {
-                    int32_t wpnNameIdx = 0;
-                    if (Memory::Read(pid, curWpn + Offsets::UObjectName, wpnNameIdx)) {
-                        std::string wpnNm = GetFName(pid, gNames, wpnNameIdx);
-                        if (!wpnNm.empty()) CleanWeaponName(wpnNm, tr.weapon);
+
+                if (isNew || refreshMeta) {
+                    uint8_t isBot = 0;
+                    if (Memory::Read(pid, actor + Offsets::bIsAI, isBot)) tr.isBot = isBot;
+                    if (!tr.nameLoaded) {
+                        ReadFString(pid, actor + Offsets::PlayerName, tr.name, sizeof(tr.name));
+                        tr.nameLoaded = true;
+                    }
+                    uintptr_t capsule = 0;
+                    float capH = 0.0f;
+                    if (Memory::Read(pid, actor + Offsets::CapsuleComponent, capsule) &&
+                        Memory::Read(pid, capsule + Offsets::CapsuleHalfHeight, capH) &&
+                        std::isfinite(capH) && capH >= 25.0f && capH <= 110.0f) {
+                        tr.halfH = capH;
+                    }
+                    uintptr_t wpnMgr = 0, curWpn = 0;
+                    if (gNames && Offsets::WeaponManagerComponent != 0 && Offsets::CurrentWeaponReplicated != 0
+                        && Memory::Read(pid, actor + Offsets::WeaponManagerComponent, wpnMgr) && Memory::IsValidPtr(wpnMgr)
+                        && Memory::Read(pid, wpnMgr + Offsets::CurrentWeaponReplicated, curWpn) && Memory::IsValidPtr(curWpn)) {
+                        int32_t wpnNameIdx = 0;
+                        if (Memory::Read(pid, curWpn + Offsets::UObjectName, wpnNameIdx)) {
+                            std::string wpnNm = GetFName(pid, gNames, wpnNameIdx);
+                            if (!wpnNm.empty()) CleanWeaponName(wpnNm, tr.weapon);
+                        }
                     }
                 }
             }
 
-            // Collect and deterministically sort active + anti-flicker held (<=22 frames, ~330ms) enemies
+            // Collect and deterministically sort active + anti-flicker held (<=28 frames, ~450ms) enemies
             std::vector<uintptr_t> emitActors;
             emitActors.reserve(trackMap.size());
             for (auto it = trackMap.begin(); it != trackMap.end(); ) {
                 uintptr_t actor = it->first;
                 TrackCache& tr = it->second;
+                if ((localChar && actor == localChar) || (hasLocalTeam && tr.team == localTeamID)) {
+                    it = trackMap.erase(it);
+                    continue;
+                }
                 if (!tr.seenThisFrame) {
                     tr.missFrames++;
                     uint8_t dead = 0;
-                    if (tr.missFrames > 22 || (Memory::Read(pid, actor + Offsets::bDead, dead) && ((dead & 1) != 0))) {
+                    if (tr.missFrames > 28 || (Memory::Read(pid, actor + Offsets::bDead, dead) && ((dead & 1) != 0))) {
                         it = trackMap.erase(it);
                         continue;
                     }
@@ -1056,7 +1105,6 @@ int main(int argc, char** argv) {
             for (uintptr_t actor : emitActors) {
                 if (outIdx >= Proto::MAX_PLAYERS) break;
                 const TrackCache& tr = trackMap[actor];
-                if (localTeamID > 0 && tr.team == localTeamID) continue;
                 if (!IsValidWorldPos(tr.pos)) continue;
 
                 float dist = DistMeters(pov.location, tr.pos);
@@ -1072,13 +1120,15 @@ int main(int argc, char** argv) {
                 if (okHead && okFoot) {
                     boxH = footScr.y - headScr.y;
                 } else if (okHead && fovTan > 0.001f) {
-                    // Feet clipped behind camera at close range: estimate height from distance + FOV
                     boxH = ((tr.halfH * 2.0f) * (screenW * 0.5f / fovTan)) / (dist * 100.0f);
                 } else {
                     continue;
                 }
                 if (boxH < 3.0f || boxH > screenH * 1.8f) continue;
                 if (boxH < 8.0f) boxH = 8.0f;
+                // Reject extreme off-screen projections so wild snaplines never shoot across the screen
+                if (headScr.x < -screenW * 0.35f || headScr.x > screenW * 1.35f ||
+                    headScr.y < -screenH * 0.35f || headScr.y > screenH * 1.35f) continue;
 
                 Proto::PlayerData& p = pkt.players[outIdx++];
                 p.x = headScr.x;
@@ -1093,10 +1143,13 @@ int main(int argc, char** argv) {
                 memcpy(p.name, tr.name, sizeof(p.name));
                 memcpy(p.weapon, tr.weapon, sizeof(p.weapon));
 
-                // Batch-read 65 bones with per-bone validity mask
+                // Batch-read 65 bones ONLY for on-screen enemies within 220m (huge FPS boost!)
                 p.hasBones = 0;
                 p.boneMask = 0;
-                if (Offsets::Mesh != 0 && Offsets::ComponentToWorld != 0 && Offsets::BoneArray != 0) {
+                bool onScreen = (headScr.x >= -60.0f && headScr.x <= screenW + 60.0f &&
+                                 headScr.y >= -60.0f && headScr.y <= screenH + 60.0f);
+                if (onScreen && dist <= 220.0f &&
+                    Offsets::Mesh != 0 && Offsets::ComponentToWorld != 0 && Offsets::BoneArray != 0) {
                     uintptr_t mesh = 0, boneArr = 0;
                     int32_t boneCount = 0;
                     FTransform ctw{};
@@ -1138,6 +1191,7 @@ int main(int argc, char** argv) {
                 if (dist < 2.0f || dist > 500.0f) continue;
                 Vec2 scr{};
                 if (!WorldToScreenPOV(pos, pov, screenW, screenH, scr)) continue;
+                if (scr.x < -80.0f || scr.x > screenW + 80.0f || scr.y < -80.0f || scr.y > screenH + 80.0f) continue;
 
                 Proto::WorldObject wo{};
                 wo.x = scr.x; wo.y = scr.y; wo.dist = dist; wo.category = 4;
@@ -1187,6 +1241,7 @@ int main(int argc, char** argv) {
                 if (dist < 0.8f || dist > 200.0f) continue;
                 Vec2 scr{};
                 if (!WorldToScreenPOV(pos, pov, screenW, screenH, scr)) continue;
+                if (scr.x < -80.0f || scr.x > screenW + 80.0f || scr.y < -80.0f || scr.y > screenH + 80.0f) continue;
 
                 Proto::WorldObject wo{};
                 wo.x = scr.x; wo.y = scr.y; wo.dist = dist;
@@ -1213,6 +1268,7 @@ int main(int argc, char** argv) {
                 if (dist > 120.0f) continue;
                 Vec2 scr{};
                 if (!WorldToScreenPOV(pos, pov, screenW, screenH, scr)) continue;
+                if (scr.x < -80.0f || scr.x > screenW + 80.0f || scr.y < -80.0f || scr.y > screenH + 80.0f) continue;
                 Proto::WorldObject& wo = pkt.grenades[gIdx++];
                 wo.x = scr.x; wo.y = scr.y; wo.dist = dist; wo.category = 5;
                 memcpy(wo.label, gr.label, sizeof(wo.label));
@@ -1221,7 +1277,7 @@ int main(int argc, char** argv) {
 
             pkt.status = Proto::STATUS_OK;
             if (!SendAll(client, &pkt, sizeof(pkt))) break;
-            usleep(14000);
+            usleep(16000);
         }
         close(client);
     }
