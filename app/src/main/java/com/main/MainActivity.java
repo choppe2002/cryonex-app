@@ -29,6 +29,7 @@ public class MainActivity extends AppCompatActivity {
 
     private boolean hasRoot = false;
     private boolean hasPubg = false;
+    private boolean selectedNonRoot = false;
     private RadioButton rb64;
     private RadioButton rb32;
 
@@ -45,8 +46,22 @@ public class MainActivity extends AppCompatActivity {
         Button btnStart = findViewById(R.id.btnStart);
         Button btnStop = findViewById(R.id.btnStop);
 
-        // 1. Check Root (and show Grant Access popup if not granted)
-        refreshRootStatus(txtRoot, true);
+        // 1. Ask user to choose Root vs Non-Root mode on launch
+        new AlertDialog.Builder(this)
+                .setTitle("Select Cryonex Mode")
+                .setCancelable(false)
+                .setItems(new String[]{"Root Mode (Standard Floating Menu)", "Non-Root Mode (Virtual Space + Start Game)"}, (d, which) -> {
+                    selectedNonRoot = (which == 1);
+                    if (selectedNonRoot) {
+                        btnStart.setText("START GAME (NON-ROOT)");
+                        txtRoot.setText("Non-Root Virtual");
+                        txtRoot.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
+                    } else {
+                        btnStart.setText("START ESP (ROOT)");
+                        refreshRootStatus(txtRoot, true);
+                    }
+                })
+                .show();
 
         // 2. Auto-detect PUBG Mobile Global (com.tencent.ig) version & ABI
         try {
@@ -88,7 +103,11 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
             daemonPath = out.getAbsolutePath();
-            boolean nonRootMode = !hasRoot;
+            boolean nonRootMode = selectedNonRoot;
+            if (!nonRootMode && !hasRoot) {
+                Toast.makeText(this, "Root access required for Root Mode!", Toast.LENGTH_SHORT).show();
+                return;
+            }
             getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
                     .edit()
                     .putString("daemonPath", daemonPath)
@@ -103,7 +122,8 @@ public class MainActivity extends AppCompatActivity {
             }
 
             if (nonRootMode) {
-                Toast.makeText(this, "Non-Root Virtual Space: launching PUBG...", Toast.LENGTH_SHORT).show();
+                startService(new Intent(this, Overlay.class));
+                Toast.makeText(this, "Launching PUBG in Non-Root Virtual Space...", Toast.LENGTH_SHORT).show();
                 new Thread(() -> {
                     try {
                         if (!BlackBoxCore.get().isInstalled(PUBG_GLOBAL_PKG, 0)) {

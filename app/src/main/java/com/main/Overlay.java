@@ -72,16 +72,17 @@ public class Overlay extends Service {
             final String daemonPath = savedPath;
             final boolean nonRootMode = getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
                     .getBoolean("nonRootMode", false);
+            final String nativeBin = new File(getApplicationInfo().nativeLibraryDir, "libsock64.so").getAbsolutePath();
 
             new Thread(() -> {
                 try {
                     if (nonRootMode) {
-                        new File(daemonPath).setExecutable(true, false);
-                        Runtime.getRuntime().exec(new String[]{ daemonPath, String.valueOf(w), String.valueOf(h) });
+                        String execBin = new File(nativeBin).exists() ? nativeBin : daemonPath;
+                        Runtime.getRuntime().exec(new String[]{ execBin, String.valueOf(w), String.valueOf(h) });
                     } else {
                         Runtime.getRuntime().exec(new String[]{
                                 "su", "-c",
-                                "killall sock64 2>/dev/null; chmod 755 " + daemonPath + " && " + daemonPath + " " + w + " " + h + " >/dev/null 2>&1 &"
+                                "killall sock64 libsock64.so 2>/dev/null; chmod 755 " + daemonPath + " && " + daemonPath + " " + w + " " + h + " >/dev/null 2>&1 &"
                         });
                     }
                 } catch (Exception e) {
