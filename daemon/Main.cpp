@@ -1050,8 +1050,18 @@ int main(int argc, char** argv) {
                 }
 
                 if (isNew || refreshMeta) {
-                    uint8_t isBot = 0;
-                    if (Memory::Read(pid, actor + Offsets::bIsAI, isBot)) tr.isBot = isBot;
+                    uint8_t isAI = 0;
+                    uint8_t ensureFlags[4]{};
+                    bool okAi = Memory::Read(pid, actor + Offsets::bIsAI, isAI);
+                    bool okEns = ReadBytes(pid, actor + Offsets::bEnsure, ensureFlags, sizeof(ensureFlags));
+                    if (okAi || okEns) {
+                        bool bot = ((isAI & 1) != 0)
+                                || ((ensureFlags[0] & 1) != 0)  // bEnsure (0x0A69)
+                                || ((ensureFlags[1] & 1) != 0)  // bMEnsure (0x0A6A)
+                                || ((ensureFlags[2] & 1) != 0)  // bRepEnsure (0x0A6B)
+                                || ((ensureFlags[3] & 1) != 0); // bRepMEnsure (0x0A6C)
+                        tr.isBot = bot ? 1 : 0;
+                    }
                     if (!tr.nameLoaded) {
                         ReadFString(pid, actor + Offsets::PlayerName, tr.name, sizeof(tr.name));
                         tr.nameLoaded = true;

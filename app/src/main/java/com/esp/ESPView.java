@@ -471,7 +471,7 @@ public class ESPView extends View {
                 : (isBot ? CryonexConfig.colorBot : CryonexConfig.colorBox);
 
         if (CryonexConfig.showLine) {
-            linePaint.setColor(CryonexConfig.colorLine);
+            linePaint.setColor(isBot ? CryonexConfig.colorBot : CryonexConfig.colorLine);
             linePaint.setStrokeWidth(Math.max(1.2f, 1.6f * distFactor));
             canvas.drawLine(lineOriginX, lineOriginY, x, CryonexConfig.lineFromBottom ? bottom : top, linePaint);
         }
@@ -551,14 +551,15 @@ public class ESPView extends View {
             }
         }
         if (CryonexConfig.showPlayerName) {
-            String baseName = isBot ? "Bot" : name;
+            String baseName = isBot ? (name != null && !name.trim().isEmpty() ? "[BOT] " + name : "[BOT]") : name;
             boolean inVeh = (currentDrawPlayer != null && currentDrawPlayer.pose == 3);
             String topLabel = isKnocked ? "[KNOCKED] " + baseName
                     : (inVeh ? "[VEH] " + baseName : baseName);
             if (!topLabel.trim().isEmpty()) {
                 textPaint.setTextAlign(Paint.Align.LEFT);
                 textPaint.setColor(isKnocked ? CryonexConfig.colorAlert
-                        : (inVeh ? CryonexConfig.colorVehicle : CryonexConfig.colorText));
+                        : (isBot ? CryonexConfig.colorBot
+                        : (inVeh ? CryonexConfig.colorVehicle : CryonexConfig.colorText)));
                 textPaint.setTextSize(textSize * 0.9f);
                 float tw = textPaint.measureText(topLabel);
                 float nameY = (CryonexConfig.showHealth && CryonexConfig.hpBarTop) ? (top - 16f) : (top - 8f);
