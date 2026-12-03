@@ -293,7 +293,9 @@ static bool IsNonCombatCharacter(const std::string& low) {
            low.find("exhibit") != std::string::npos ||
            low.find("gmcheat") != std::string::npos ||
            low.find("bearer") != std::string::npos ||
-           low.find("companion") != std::string::npos;
+           low.find("companion") != std::string::npos ||
+           low.find("datamgr") != std::string::npos ||
+           low.find("manager") != std::string::npos;
 }
 
 static void FormatVehicleLabel(const std::string& low, const std::string& raw, char outLabel[19]) {
@@ -414,7 +416,8 @@ static ClassMeta ClassifyClassName(const std::string& nm) {
             low.find("spawner") == std::string::npos && low.find("handle") == std::string::npos &&
             low.find("audio") == std::string::npos && low.find("ability") == std::string::npos &&
             low.find("effect") == std::string::npos && low.find("dust") == std::string::npos &&
-            low.find("proxy") == std::string::npos && low.find("ui") == std::string::npos) {
+            low.find("proxy") == std::string::npos && low.find("ui") == std::string::npos &&
+            low.find("skill_") == std::string::npos) {
             meta.kind = ActorKind::VEHICLE;
             meta.category = 4;
             FormatVehicleLabel(low, nm, meta.label);
@@ -659,7 +662,7 @@ static void ScannerThread() {
     nice(5); // Yield CPU priority to PUBG game & render threads so game never lags
     std::unordered_map<uintptr_t, ClassMeta> classCache;
     std::unordered_map<uintptr_t, std::string> classNameCache;
-    std::unordered_map<uintptr_t, bool> levelHasDynamic;
+    std::unordered_set<uintptr_t> ignoredActors;
     std::vector<uintptr_t> levelList;
     std::vector<uintptr_t> actorsBuf;
     std::unordered_set<uintptr_t> seenActors;
@@ -671,7 +674,8 @@ static void ScannerThread() {
     float lockedCamTs = -1.0f;
     int camStallCount = 0;
     uint32_t scanTick = 0;
-    int dumpsThisWorld = 0;
+    Vec3 lastDumpPos{};
+    bool hasDumpedWorld = false;
 
     while (gRunning.load()) {
         pid_t newPid = Memory::FindPidByPackage(Offsets::TARGET_PACKAGE);
@@ -684,10 +688,10 @@ static void ScannerThread() {
             lockedCamTs = -1.0f;
             camStallCount = 0;
             scanTick = 0;
-            dumpsThisWorld = 0;
+            hasDumpedWorld = false;
             classCache.clear();
             classNameCache.clear();
-            levelHasDynamic.clear();
+            ignoredActors.clear();
             std::lock_guard<std::mutex> lk(gState.mtx);
             gState.pid = pid;
             gState.ue4 = ue4;
@@ -722,8 +726,8 @@ static void ScannerThread() {
             lockedCamTs = -1.0f;
             camStallCount = 0;
             scanTick = 0;
-            dumpsThisWorld = 0;
-            levelHasDynamic.clear();
+            hasDumpedWorld = false;
+            ignoredActors.clear();
             std::lock_guard<std::mutex> lk(gState.mtx);
             gState.worldGen++;
             gState.localPawn = 0;
@@ -745,13 +749,18 @@ static void ScannerThread() {
             Memory::Read(pid, pc + Offsets::PlayerCameraManager, directCam);
         }
 
-        // Smart UWorld::Levels scan:
-        // - Always scan PersistentLevel & CurrentLevel
-        // - Scan any NEWLY streamed sub-level ONCE; if it has 0 players/vehicles/loot, cache it as static terrain
-        //   and never waste syscalls on it again! Re-scan known dynamic sub-levels every 4th cycle (~0.9s).
-        bool scanDynamicSubLevels = ((scanTick % 4) == 0);
-        bool doClassDump = (dumpsThisWorld == 0 && scanTick >= 6) || (dumpsThisWorld == 1 && scanTick >= 90);
+        // Scan PersistentLevel + CurrentLevel every 220ms; scan ALL UWorld::Levels every 4th scan (~0.9s)
+        // Static IGNORE actors (fences, trees, meshes) are cached in ignoredActors -> 0 kernel syscalls on repeat!
+        // Never blacklist a level permanently because Erangel sub-levels populate AFTER leaving Spawn Island!
+        Vec3 refCamPos = { gCamX.load(), gCamY.load(), gCamZ.load() };
+        bool hasRefPos = gHasCamPos.load() && IsValidWorldPos(refCamPos);
+        bool movedFarFromDump = hasRefPos && (!hasDumpedWorld || DistMeters(refCamPos, lastDumpPos) > 450.0f);
+        bool scanAllSubLevels = ((scanTick % 4) == 0) || movedFarFromDump;
+        bool doClassDump = (scanAllSubLevels && scanTick >= 4 && movedFarFromDump);
         scanTick++;
+
+        // Prevent ignoredActors from growing unbounded across a long match
+        if (ignoredActors.size() > 60000) ignoredActors.clear();
 
         levelList.clear();
         levelList.push_back(pLevel);
@@ -762,32 +771,24 @@ static void ScannerThread() {
         }
 
         int totalWorldLevels = 1;
-        int dynLevelCount = 1;
-        uintptr_t lvlsPtr = 0;
-        int32_t lvlsCount = 0;
-        if (Memory::Read(pid, uWorld + Offsets::UWorldLevels, lvlsPtr) &&
-            Memory::Read(pid, uWorld + Offsets::UWorldLevels + 8, lvlsCount) &&
-            Memory::IsValidPtr(lvlsPtr) && lvlsCount > 0 && lvlsCount <= 512) {
-            totalWorldLevels = lvlsCount;
-            std::vector<uintptr_t> tmpLvls(static_cast<size_t>(lvlsCount));
-            if (ReadBytes(pid, lvlsPtr, tmpLvls.data(), static_cast<size_t>(lvlsCount) * sizeof(uintptr_t))) {
-                int newLevelsBudget = 8; // Probe at most 8 brand-new sub-levels per cycle -> zero lag spikes!
-                for (uintptr_t lv : tmpLvls) {
-                    if (!Memory::IsValidPtr(lv) || lv == pLevel || lv == curLevel) continue;
-                    auto itL = levelHasDynamic.find(lv);
-                    if (itL == levelHasDynamic.end()) {
-                        if (newLevelsBudget > 0) {
-                            levelList.push_back(lv);
-                            newLevelsBudget--;
-                        }
-                    } else if (itL->second) {
-                        dynLevelCount++;
-                        if (scanDynamicSubLevels || doClassDump) {
+        int scannedLevelsCount = static_cast<int>(levelList.size());
+        if (scanAllSubLevels) {
+            uintptr_t lvlsPtr = 0;
+            int32_t lvlsCount = 0;
+            if (Memory::Read(pid, uWorld + Offsets::UWorldLevels, lvlsPtr) &&
+                Memory::Read(pid, uWorld + Offsets::UWorldLevels + 8, lvlsCount) &&
+                Memory::IsValidPtr(lvlsPtr) && lvlsCount > 0 && lvlsCount <= 512) {
+                totalWorldLevels = lvlsCount;
+                std::vector<uintptr_t> tmpLvls(static_cast<size_t>(lvlsCount));
+                if (ReadBytes(pid, lvlsPtr, tmpLvls.data(), static_cast<size_t>(lvlsCount) * sizeof(uintptr_t))) {
+                    for (uintptr_t lv : tmpLvls) {
+                        if (Memory::IsValidPtr(lv) && lv != pLevel && lv != curLevel) {
                             levelList.push_back(lv);
                         }
                     }
                 }
             }
+            scannedLevelsCount = static_cast<int>(levelList.size());
         }
 
         // Verify lockedCam is still actively ticking (TimeStamp advancing); unlock immediately if frozen!
@@ -821,8 +822,6 @@ static void ScannerThread() {
 
         uintptr_t bestCam = lockedCam;
         float bestTs = -1.0f;
-        Vec3 refCamPos = { gCamX.load(), gCamY.load(), gCamZ.load() };
-        bool hasRefPos = gHasCamPos.load() && IsValidWorldPos(refCamPos);
 
         std::vector<uintptr_t> freshPlayers;
         std::vector<CachedWorldObj> freshVehicles;
@@ -839,7 +838,6 @@ static void ScannerThread() {
 
         for (size_t li = 0; li < levelList.size(); ++li) {
             uintptr_t lvl = levelList[li];
-            bool isPrimary = (lvl == pLevel || lvl == curLevel);
             uintptr_t actorsPtr = 0;
             int32_t actorsCount = 0;
             if (!Memory::Read(pid, lvl + Offsets::ULevelActors, actorsPtr) ||
@@ -853,10 +851,10 @@ static void ScannerThread() {
                 continue;
             }
 
-            bool foundDynamicInLvl = false;
             for (int32_t i = 0; i < actorsCount; ++i) {
                 uintptr_t obj = actorsBuf[i];
                 if (!Memory::IsValidPtr(obj) || !seenActors.insert(obj).second) continue;
+                if (!doClassDump && ignoredActors.count(obj)) continue;
                 uintptr_t cls = 0;
                 if (!Memory::Read(pid, obj + Offsets::UObjectClass, cls) || !Memory::IsValidPtr(cls)) continue;
 
@@ -884,7 +882,6 @@ static void ScannerThread() {
 
                 switch (meta.kind) {
                     case ActorKind::CAMERA: {
-                        foundDynamicInLvl = true;
                         if (!Memory::IsValidPtr(lockedCam)) {
                             float ts = 0.0f;
                             MinimalViewInfo tmp{};
@@ -900,7 +897,6 @@ static void ScannerThread() {
                         break;
                     }
                     case ActorKind::PLAYER: {
-                        foundDynamicInLvl = true;
                         uint8_t dead = 0;
                         float maxHp = 0.0f;
                         if (Memory::Read(pid, obj + Offsets::bDead, dead) && ((dead & 1) == 0) &&
@@ -911,7 +907,6 @@ static void ScannerThread() {
                         break;
                     }
                     case ActorKind::VEHICLE: {
-                        foundDynamicInLvl = true;
                         if (freshVehicles.size() < 64) {
                             if (hasRefPos) {
                                 Vec3 vpos{};
@@ -926,7 +921,6 @@ static void ScannerThread() {
                         break;
                     }
                     case ActorKind::BATCH_PICKUP: {
-                        foundDynamicInLvl = true;
                         batchSeenCount++;
                         if (freshItems.size() < 260) {
                             ExpandBatchPickup(pid, obj, refCamPos, hasRefPos, freshItems);
@@ -934,7 +928,6 @@ static void ScannerThread() {
                         break;
                     }
                     case ActorKind::BOX: {
-                        foundDynamicInLvl = true;
                         if (freshItems.size() < 260) {
                             if (hasRefPos) {
                                 Vec3 ipos{};
@@ -950,7 +943,6 @@ static void ScannerThread() {
                         break;
                     }
                     case ActorKind::PICKUP: {
-                        foundDynamicInLvl = true;
                         if (freshItems.size() < 260) {
                             if (IsItemPickedUp(pid, obj)) break;
                             if (hasRefPos) {
@@ -1002,7 +994,6 @@ static void ScannerThread() {
                         break;
                     }
                     case ActorKind::GRENADE: {
-                        foundDynamicInLvl = true;
                         if (freshGrenades.size() < 16) {
                             CachedWorldObj w{};
                             w.addr = obj;
@@ -1013,18 +1004,17 @@ static void ScannerThread() {
                         break;
                     }
                     default:
+                        ignoredActors.insert(obj);
                         break;
                 }
-            }
-            if (!isPrimary) {
-                levelHasDynamic[lvl] = foundDynamicInLvl;
             }
         }
 
         if (doClassDump && !dumpCounts.empty()) {
-            DumpClassesSnapshot(dumpCounts, uWorld, totalWorldLevels, dynLevelCount,
+            DumpClassesSnapshot(dumpCounts, uWorld, totalWorldLevels, scannedLevelsCount,
                                 freshPlayers.size(), freshVehicles.size(), freshItems.size(), batchSeenCount);
-            dumpsThisWorld++;
+            lastDumpPos = refCamPos;
+            hasDumpedWorld = true;
         }
 
         if (Memory::IsValidPtr(bestCam)) {
@@ -1050,8 +1040,8 @@ static void ScannerThread() {
             if (Memory::IsValidPtr(localPawn)) gState.localPawn = localPawn;
             if (Memory::IsValidPtr(bestCam)) gState.activeCam = bestCam;
             if (!freshPlayers.empty() || gState.players.empty()) gState.players = std::move(freshPlayers);
-            if (scanDynamicSubLevels || !freshVehicles.empty() || gState.vehicles.empty()) gState.vehicles = std::move(freshVehicles);
-            if (scanDynamicSubLevels || !freshItems.empty() || gState.items.empty()) gState.items = std::move(freshItems);
+            if (scanAllSubLevels || !freshVehicles.empty() || gState.vehicles.empty()) gState.vehicles = std::move(freshVehicles);
+            if (scanAllSubLevels || !freshItems.empty() || gState.items.empty()) gState.items = std::move(freshItems);
             gState.grenades = std::move(freshGrenades);
             gState.status = gState.activeCam ? Proto::STATUS_OK : Proto::STATUS_VMATRIX_INVALID;
         }
