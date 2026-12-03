@@ -24,9 +24,10 @@ namespace Offsets {
     inline constexpr uintptr_t GameViewport        = 0x0810; // UEngine::GameViewport
     inline constexpr uintptr_t ViewportWorld       = 0x0078; // UGameViewportClient::World
     inline constexpr uintptr_t ViewportGameInst    = 0x0080; // UGameViewportClient::GameInstance
-    inline constexpr uintptr_t PersistentLevel     = 0x0030; // UWorld::PersistentLevel
-    inline constexpr uintptr_t UWorldLevels        = 0x0440; // UWorld::Levels (TArray<ULevel*>)
-    inline constexpr uintptr_t ULevelActors        = 0x00A0; // ULevel::Actors (TArray<AActor*>)
+    inline constexpr uintptr_t PersistentLevel         = 0x0030; // UWorld::PersistentLevel
+    inline constexpr uintptr_t UWorldLevels            = 0x0440; // UWorld::Levels (TArray<ULevel*>)
+    inline constexpr uintptr_t UWorldCurrentLevel      = 0x0468; // UWorld::CurrentLevel (verified)
+    inline constexpr uintptr_t ULevelActors            = 0x00A0; // ULevel::Actors (TArray<AActor*>)
     inline constexpr uintptr_t LocalPlayers            = 0x0048; // UGameInstance::LocalPlayers
     inline constexpr uintptr_t PlayerController        = 0x0030; // UPlayer::PlayerController
     inline constexpr uintptr_t ControllerPawn          = 0x04B8; // AController::Pawn (verified)
@@ -41,6 +42,7 @@ namespace Offsets {
     inline constexpr uintptr_t CameraCachePOV       = 0x0530; // FCameraCacheEntry::POV (FMinimalViewInfo)
 
     // AActor / USceneComponent / ACharacter (verified from GObjects-Dump-WithProperties.txt)
+    inline constexpr uintptr_t ActorHidden       = 0x00E8; // AActor::bHidden (bit 0, verified)
     inline constexpr uintptr_t RootComponent     = 0x0208; // AActor::RootComponent
     inline constexpr uintptr_t AttachParent      = 0x0188; // USceneComponent::AttachParent
     inline constexpr uintptr_t RelativeLocation  = 0x01E4; // USceneComponent::RelativeLocation (FVector)
@@ -87,4 +89,9 @@ namespace Offsets {
     inline constexpr uintptr_t bHasBeenPickedUp = 0x0615; // APickUpWrapperActor::bHasBeenPickedUp
     inline constexpr uintptr_t PickUpItemId     = 0x0758; // APickUpWrapperActor::ItemId
     inline constexpr uintptr_t PoseState        = 0x18C0; // ASTExtraBaseCharacter::PoseState
+
+    // BatchPickupWrapperActor (Classic Match batched ground loot, verified from GObjects-Dump-WithProperties.txt)
+    inline constexpr uintptr_t BatchDefineIDs   = 0x04C0; // TArray<FItemDefineID> (stride 0x18, TypeSpecificID @ +0x04)
+    inline constexpr uintptr_t BatchTransforms  = 0x04E0; // TArray<FTransform> (stride 0x30)
+    inline constexpr uintptr_t BatchHiddenFlags = 0x0510; // TArray<uint8_t> (stride 1, !=0 means picked up/hidden)
 }

@@ -256,6 +256,7 @@ enum class ActorKind : uint8_t {
     PLAYER,
     VEHICLE,
     PICKUP,
+    BATCH_PICKUP,
     BOX,
     GRENADE,
 };
@@ -272,8 +273,28 @@ struct CachedWorldObj {
     uint8_t category = 0;
     int32_t itemId = 0;
     bool isBox = false;
+    bool hasFixedPos = false;
+    Vec3 fixedPos{};
     char label[19]{};
 };
+
+static bool IsNonCombatCharacter(const std::string& low) {
+    return low.find("pet") != std::string::npos ||
+           low.find("ghost") != std::string::npos ||
+           low.find("uav") != std::string::npos ||
+           low.find("airplane") != std::string::npos ||
+           low.find("lobby") != std::string::npos ||
+           low.find("simplecharacter") != std::string::npos ||
+           low.find("minitv") != std::string::npos ||
+           low.find("emote") != std::string::npos ||
+           low.find("clone") != std::string::npos ||
+           low.find("dummy") != std::string::npos ||
+           low.find("spectator") != std::string::npos ||
+           low.find("exhibit") != std::string::npos ||
+           low.find("gmcheat") != std::string::npos ||
+           low.find("bearer") != std::string::npos ||
+           low.find("companion") != std::string::npos;
+}
 
 static void FormatVehicleLabel(const std::string& low, const std::string& raw, char outLabel[19]) {
     struct VEntry { const char* key; const char* label; };
@@ -289,6 +310,9 @@ static void FormatVehicleLabel(const std::string& low, const std::string& raw, c
         {"boat", "Boat"}, {"aquarail", "Aquarail"}, {"glider", "Glider"},
         {"bicycle", "Bicycle"}, {"atv", "ATV"}, {"utv", "UTV"},
         {"porter", "Porter"}, {"blanc", "Blanc"}, {"pillar", "Pillar"},
+        {"penguincart", "PenguinCart"}, {"reindeer", "Reindeer"},
+        {"horse", "Horse"}, {"mammoth", "Mammoth"}, {"mecha", "Mecha"},
+        {"helicopter", "Heli"}, {"tank", "Tank"},
     };
     for (const auto& v : kVehicles) {
         if (low.find(v.key) != std::string::npos) {
@@ -328,13 +352,20 @@ static ClassMeta ClassifyClassName(const std::string& nm) {
         meta.kind = ActorKind::CAMERA;
         return meta;
     }
-    if (low.find("playerpawn") != std::string::npos ||
-        low.find("playercharacter") != std::string::npos ||
-        low.find("aiplayer") != std::string::npos ||
-        low.find("stextracharacter") != std::string::npos ||
-        low.find("stextrabasecharacter") != std::string::npos ||
-        low.find("uaecharacter") != std::string::npos) {
+
+    // Real combat players/bots only — strictly exclude pets, ghosts, companions, UAVs, lobby dummies!
+    if ((low.find("playerpawn") != std::string::npos ||
+         low.find("stextraplayercharacter") != std::string::npos ||
+         low.find("playercharacter") != std::string::npos ||
+         low.find("aiplayer") != std::string::npos) &&
+        !IsNonCombatCharacter(low)) {
         meta.kind = ActorKind::PLAYER;
+        return meta;
+    }
+
+    // Batched Classic-Match ground loot container (BatchPickupWrapperActor)
+    if (low.find("batchpickupwrapper") != std::string::npos) {
+        meta.kind = ActorKind::BATCH_PICKUP;
         return meta;
     }
 
@@ -362,6 +393,9 @@ static ClassMeta ClassifyClassName(const std::string& nm) {
 
     // Vehicles (checked BEFORE pickups so PickUp_01/02/03/04 trucks are never stolen as loot!)
     if (low.find("stextravehicle") != std::string::npos || low.find("wheeledvehicle") != std::string::npos ||
+        low.find("biovehicle") != std::string::npos || low.find("penguincart") != std::string::npos ||
+        low.find("reindeer") != std::string::npos || low.find("horsevehicle") != std::string::npos ||
+        low.find("amphibious") != std::string::npos || low.find("trackedvehicle") != std::string::npos ||
         low.find("vh_") != std::string::npos || low.find("vehicle_") != std::string::npos ||
         low.find("mirado") != std::string::npos || low.find("rony_") != std::string::npos ||
         low.find("ladaniva") != std::string::npos || low.find("aquarail") != std::string::npos ||
@@ -374,11 +408,13 @@ static ClassMeta ClassifyClassName(const std::string& nm) {
         low.find("snowmobile") != std::string::npos || low.find("tuk_") != std::string::npos ||
         low.find("glider") != std::string::npos || low.find("bigfoot") != std::string::npos ||
         low.find("monstertruck") != std::string::npos || low.find("porter_") != std::string::npos) {
-        // Exclude AnimInstances, Components, Controllers, and Strategies
         if (low.find("anim") == std::string::npos && low.find("component") == std::string::npos &&
             low.find("controller") == std::string::npos && low.find("strategy") == std::string::npos &&
             low.find("wheel") == std::string::npos && low.find("manager") == std::string::npos &&
-            low.find("spawner") == std::string::npos && low.find("handle") == std::string::npos) {
+            low.find("spawner") == std::string::npos && low.find("handle") == std::string::npos &&
+            low.find("audio") == std::string::npos && low.find("ability") == std::string::npos &&
+            low.find("effect") == std::string::npos && low.find("dust") == std::string::npos &&
+            low.find("proxy") == std::string::npos && low.find("ui") == std::string::npos) {
             meta.kind = ActorKind::VEHICLE;
             meta.category = 4;
             FormatVehicleLabel(low, nm, meta.label);
@@ -413,7 +449,7 @@ static ClassMeta ClassifyClassName(const std::string& nm) {
     return meta;
 }
 
-// Walks UStruct::SuperStruct (0x0030) up to 10 levels so ANY Blueprint vehicle/pickup/player subclass is detected!
+// Walks UStruct::SuperStruct (tries 0x0030, falls back to 0x0040) up to 10 levels
 static ClassMeta ClassifyClassWithSuper(pid_t pid, uintptr_t gNames, uintptr_t cls) {
     ClassMeta meta{};
     if (!gNames || !Memory::IsValidPtr(cls)) return meta;
@@ -427,25 +463,40 @@ static ClassMeta ClassifyClassWithSuper(pid_t pid, uintptr_t gNames, uintptr_t c
     }
 
     std::string leafLow = ToLowerAscii(leafName);
+    if (IsNonCombatCharacter(leafLow)) return meta;
+
     uintptr_t cur = cls;
     for (int depth = 0; depth < 10; ++depth) {
         uintptr_t superCls = 0;
-        if (!Memory::Read(pid, cur + Offsets::UStructSuperStruct, superCls) ||
-            !Memory::IsValidPtr(superCls) || superCls == cur) {
-            break;
+        std::string sName;
+        for (uintptr_t superOff : { Offsets::UStructSuperStruct, static_cast<uintptr_t>(0x0040) }) {
+            uintptr_t cand = 0;
+            int32_t sIdx = 0;
+            if (Memory::Read(pid, cur + superOff, cand) && Memory::IsValidPtr(cand) && cand != cur &&
+                Memory::Read(pid, cand + Offsets::UObjectName, sIdx) && sIdx > 0 && sIdx < 2000000) {
+                std::string nm = GetFName(pid, gNames, sIdx);
+                if (!nm.empty() && std::isalpha(static_cast<unsigned char>(nm[0]))) {
+                    superCls = cand;
+                    sName = std::move(nm);
+                    break;
+                }
+            }
         }
+        if (!superCls || sName.empty()) break;
         cur = superCls;
-        int32_t sIdx = 0;
-        if (!Memory::Read(pid, cur + Offsets::UObjectName, sIdx)) break;
-        std::string sName = GetFName(pid, gNames, sIdx);
-        if (sName.empty()) break;
         if (sName == "Actor" || sName == "Object" || sName == "Pawn") break;
 
         if (sName == "STExtraVehicleBase" || sName == "STExtraWheeledVehicle" ||
-            sName == "STExtraMotorVehicle" || sName == "WheeledVehicle") {
+            sName == "STExtraMotorVehicle" || sName == "WheeledVehicle" ||
+            sName == "BioVehicleBase" || sName == "STExtraFloatingVehicle" ||
+            sName == "STExtraAmphibiousVehicle" || sName == "TrackedVehicle") {
             meta.kind = ActorKind::VEHICLE;
             meta.category = 4;
             FormatVehicleLabel(leafLow, leafName, meta.label);
+            return meta;
+        }
+        if (sName == "BatchPickupWrapperActor") {
+            meta.kind = ActorKind::BATCH_PICKUP;
             return meta;
         }
         if (sName == "AirDropBoxActor" || sName == "AirDropListWrapperActor") {
@@ -460,13 +511,12 @@ static ClassMeta ClassifyClassWithSuper(pid_t pid, uintptr_t gNames, uintptr_t c
             strncpy(meta.label, "Death Box", 18);
             return meta;
         }
-        if (sName == "PickUpWrapperActor" || sName == "BatchPickupWrapperActor" ||
-            sName == "MultiPickUpWrapperActor") {
+        if (sName == "PickUpWrapperActor" || sName == "MultiPickUpWrapperActor") {
             meta.kind = ActorKind::PICKUP;
             LookupItemByClassLower(leafLow, meta.category, meta.label, meta.itemId);
             return meta;
         }
-        if (sName == "STExtraCharacter" || sName == "STExtraBaseCharacter" || sName == "UAECharacter") {
+        if (sName == "STExtraPlayerCharacter") {
             meta.kind = ActorKind::PLAYER;
             return meta;
         }
@@ -482,6 +532,76 @@ static ClassMeta ClassifyClassWithSuper(pid_t pid, uintptr_t gNames, uintptr_t c
         }
     }
     return meta;
+}
+
+// Expands a Classic-Match BatchPickupWrapperActor into individual visible ground loot items!
+static void ExpandBatchPickup(pid_t pid, uintptr_t batchObj, const Vec3& refCamPos, bool hasRefPos,
+                              std::vector<CachedWorldObj>& outItems) {
+    uintptr_t idsPtr = 0, tfPtr = 0, hidPtr = 0;
+    int32_t idsCnt = 0, tfCnt = 0, hidCnt = 0;
+    if (!Memory::Read(pid, batchObj + Offsets::BatchDefineIDs, idsPtr) ||
+        !Memory::Read(pid, batchObj + Offsets::BatchDefineIDs + 8, idsCnt) ||
+        !Memory::Read(pid, batchObj + Offsets::BatchTransforms, tfPtr) ||
+        !Memory::Read(pid, batchObj + Offsets::BatchTransforms + 8, tfCnt)) {
+        return;
+    }
+    if (!Memory::IsValidPtr(idsPtr) || !Memory::IsValidPtr(tfPtr)) return;
+    int32_t n = std::min(idsCnt, tfCnt);
+    if (n <= 0 || n > 256) return;
+
+    Memory::Read(pid, batchObj + Offsets::BatchHiddenFlags, hidPtr);
+    Memory::Read(pid, batchObj + Offsets::BatchHiddenFlags + 8, hidCnt);
+
+    // FItemDefineID stride = 0x18 (24 bytes), TypeSpecificID at +0x04
+    std::vector<uint8_t> idBuf(static_cast<size_t>(n) * 24);
+    std::vector<FTransform> tfBuf(static_cast<size_t>(n));
+    if (!ReadBytes(pid, idsPtr, idBuf.data(), idBuf.size()) ||
+        !ReadBytes(pid, tfPtr, tfBuf.data(), static_cast<size_t>(n) * sizeof(FTransform))) {
+        return;
+    }
+
+    std::vector<uint8_t> hidBuf;
+    if (Memory::IsValidPtr(hidPtr) && hidCnt >= n && hidCnt <= 256) {
+        hidBuf.resize(static_cast<size_t>(n));
+        if (!ReadBytes(pid, hidPtr, hidBuf.data(), hidBuf.size())) hidBuf.clear();
+    }
+
+    // Check whether batch transforms are world-space or local to the BatchPickupWrapperActor root
+    Vec3 actorPos{};
+    bool hasActorPos = ReadActorWorldPos(pid, batchObj, actorPos);
+
+    for (int32_t i = 0; i < n && outItems.size() < 260; ++i) {
+        if (!hidBuf.empty() && hidBuf[i] != 0) continue;
+
+        int32_t typeSpecId = 0;
+        memcpy(&typeSpecId, idBuf.data() + static_cast<size_t>(i) * 24 + 4, sizeof(int32_t));
+        if (typeSpecId <= 0) continue;
+
+        Vec3 pos = tfBuf[i].translation;
+        if (!IsFiniteVec3(pos)) continue;
+        // If translation looks local (small coords < 15000cm) and actor has world pos, add actorPos
+        if (hasActorPos && std::fabs(pos.x) < 15000.0f && std::fabs(pos.y) < 15000.0f &&
+            (std::fabs(actorPos.x) > 15000.0f || std::fabs(actorPos.y) > 15000.0f)) {
+            pos.x += actorPos.x;
+            pos.y += actorPos.y;
+            pos.z += actorPos.z;
+        }
+        if (!IsValidWorldPos(pos)) continue;
+        if (hasRefPos && DistMeters(refCamPos, pos) > 200.0f) continue;
+
+        CachedWorldObj w{};
+        w.addr = batchObj;
+        w.itemId = typeSpecId;
+        w.hasFixedPos = true;
+        w.fixedPos = pos;
+        if (!LookupItemById(typeSpecId, w.category, w.label)) {
+            // Only keep recognizable PUBG item IDs (10xxxx..60xxxx)
+            if (typeSpecId < 100000 || typeSpecId >= 700000) continue;
+            w.category = CategoryFromItemId(typeSpecId);
+            snprintf(w.label, sizeof(w.label), "Item %d", typeSpecId);
+        }
+        outItems.push_back(w);
+    }
 }
 
 struct SharedState {
@@ -514,6 +634,8 @@ static void ScannerThread() {
     uintptr_t gNames = 0;
     uintptr_t lastWorld = 0;
     uintptr_t lockedCam = 0;
+    float lockedCamTs = -1.0f;
+    int camStallCount = 0;
     uint32_t scanTick = 0;
 
     while (gRunning.load()) {
@@ -579,36 +701,43 @@ static void ScannerThread() {
             Memory::Read(pid, pc + Offsets::PlayerCameraManager, directCam);
         }
 
-        // Scan PersistentLevel every 250ms; scan all streaming sub-levels (up to 512 on Erangel!) every 4th cycle (~1.0s)
-        bool scanWorldLoot = ((scanTick % 4) == 0);
+        // Scan ONLY PersistentLevel (+ CurrentLevel if different): all replicated players, vehicles,
+        // PickUpWrapperActors, and BatchPickupWrapperActors live here — zero 200-level static terrain lag!
         scanTick++;
-
         levelList.clear();
         levelList.push_back(pLevel);
-        if (scanWorldLoot) {
-            uintptr_t lvlsPtr = 0;
-            int32_t lvlsCount = 0;
-            if (Memory::Read(pid, uWorld + Offsets::UWorldLevels, lvlsPtr) &&
-                Memory::Read(pid, uWorld + Offsets::UWorldLevels + 8, lvlsCount) &&
-                Memory::IsValidPtr(lvlsPtr) && lvlsCount > 0 && lvlsCount <= 512) {
-                std::vector<uintptr_t> tmpLvls(static_cast<size_t>(lvlsCount));
-                if (ReadBytes(pid, lvlsPtr, tmpLvls.data(), static_cast<size_t>(lvlsCount) * sizeof(uintptr_t))) {
-                    for (uintptr_t lv : tmpLvls) {
-                        if (Memory::IsValidPtr(lv) && lv != pLevel) levelList.push_back(lv);
-                    }
-                }
-            }
+        uintptr_t curLevel = 0;
+        if (Memory::Read(pid, uWorld + Offsets::UWorldCurrentLevel, curLevel) &&
+            Memory::IsValidPtr(curLevel) && curLevel != pLevel) {
+            levelList.push_back(curLevel);
         }
 
-        // Keep lockedCam stable if its POV is still valid (prevents camera-swap blinking!)
+        // Verify lockedCam is still actively ticking (TimeStamp advancing); unlock immediately if frozen!
         if (Memory::IsValidPtr(directCam)) {
             lockedCam = directCam;
+            camStallCount = 0;
         } else if (Memory::IsValidPtr(lockedCam)) {
+            float curTs = 0.0f;
             MinimalViewInfo checkPov{};
-            if (!Memory::Read(pid, lockedCam + Offsets::CameraCachePOV, checkPov) ||
-                !IsValidWorldPos(checkPov.location) || !std::isfinite(checkPov.fov) ||
-                checkPov.fov < 20.0f || checkPov.fov > 140.0f) {
+            bool okCam = Memory::Read(pid, lockedCam + Offsets::CameraCacheTimeStamp, curTs) &&
+                         std::isfinite(curTs) && curTs > 0.1f &&
+                         Memory::Read(pid, lockedCam + Offsets::CameraCachePOV, checkPov) &&
+                         IsValidWorldPos(checkPov.location) && std::isfinite(checkPov.fov) &&
+                         checkPov.fov >= 20.0f && checkPov.fov <= 140.0f;
+            if (!okCam) {
                 lockedCam = 0;
+                lockedCamTs = -1.0f;
+                camStallCount = 0;
+            } else if (std::fabs(curTs - lockedCamTs) < 0.0001f) {
+                camStallCount++;
+                if (camStallCount >= 3) {
+                    lockedCam = 0;
+                    lockedCamTs = -1.0f;
+                    camStallCount = 0;
+                }
+            } else {
+                lockedCamTs = curTs;
+                camStallCount = 0;
             }
         }
 
@@ -622,10 +751,8 @@ static void ScannerThread() {
         std::vector<CachedWorldObj> freshItems;
         std::vector<CachedWorldObj> freshGrenades;
         freshPlayers.reserve(64);
-        if (scanWorldLoot) {
-            freshVehicles.reserve(48);
-            freshItems.reserve(200);
-        }
+        freshVehicles.reserve(48);
+        freshItems.reserve(260);
         freshGrenades.reserve(16);
         seenActors.clear();
 
@@ -635,7 +762,7 @@ static void ScannerThread() {
             int32_t actorsCount = 0;
             if (!Memory::Read(pid, lvl + Offsets::ULevelActors, actorsPtr) ||
                 !Memory::Read(pid, lvl + Offsets::ULevelActors + 8, actorsCount) ||
-                !Memory::IsValidPtr(actorsPtr) || actorsCount <= 0 || actorsCount > 32768) {
+                !Memory::IsValidPtr(actorsPtr) || actorsCount <= 0 || actorsCount > 65536) {
                 continue;
             }
 
@@ -674,14 +801,18 @@ static void ScannerThread() {
                         break;
                     }
                     case ActorKind::PLAYER: {
-                        uint8_t dead = 0;
-                        if (Memory::Read(pid, obj + Offsets::bDead, dead) && ((dead & 1) == 0)) {
+                        uint8_t dead = 0, hidden = 0;
+                        float maxHp = 0.0f;
+                        if (Memory::Read(pid, obj + Offsets::bDead, dead) && ((dead & 1) == 0) &&
+                            Memory::Read(pid, obj + Offsets::ActorHidden, hidden) && ((hidden & 1) == 0) &&
+                            Memory::Read(pid, obj + Offsets::HealthMax, maxHp) &&
+                            std::isfinite(maxHp) && maxHp >= 50.0f && maxHp <= 250.0f) {
                             freshPlayers.push_back(obj);
                         }
                         break;
                     }
                     case ActorKind::VEHICLE: {
-                        if (scanWorldLoot && freshVehicles.size() < 64) {
+                        if (freshVehicles.size() < 64) {
                             if (hasRefPos) {
                                 Vec3 vpos{};
                                 if (!ReadVehicleWorldPos(pid, obj, vpos) || DistMeters(refCamPos, vpos) > 550.0f) break;
@@ -694,8 +825,14 @@ static void ScannerThread() {
                         }
                         break;
                     }
+                    case ActorKind::BATCH_PICKUP: {
+                        if (freshItems.size() < 260) {
+                            ExpandBatchPickup(pid, obj, refCamPos, hasRefPos, freshItems);
+                        }
+                        break;
+                    }
                     case ActorKind::BOX: {
-                        if (scanWorldLoot && freshItems.size() < 220) {
+                        if (freshItems.size() < 260) {
                             if (hasRefPos) {
                                 Vec3 ipos{};
                                 if (!ReadActorWorldPos(pid, obj, ipos) || DistMeters(refCamPos, ipos) > 350.0f) break;
@@ -710,9 +847,8 @@ static void ScannerThread() {
                         break;
                     }
                     case ActorKind::PICKUP: {
-                        if (scanWorldLoot && freshItems.size() < 220) {
+                        if (freshItems.size() < 260) {
                             if (IsItemPickedUp(pid, obj)) break;
-                            // Distance-filter during scan so distant Erangel tiles never starve nearby loot!
                             if (hasRefPos) {
                                 Vec3 ipos{};
                                 if (!ReadActorWorldPos(pid, obj, ipos) || DistMeters(refCamPos, ipos) > 220.0f) break;
@@ -778,8 +914,11 @@ static void ScannerThread() {
         }
 
         if (Memory::IsValidPtr(bestCam)) {
-            lockedCam = bestCam;
-            // Authoritative localPawn via activeCam->PCOwner (works even when LocalPlayers is encrypted!)
+            if (bestCam != lockedCam) {
+                lockedCam = bestCam;
+                lockedCamTs = bestTs;
+                camStallCount = 0;
+            }
             if (!Memory::IsValidPtr(localPawn)) {
                 uintptr_t camPc = 0;
                 if (Memory::Read(pid, bestCam + Offsets::CameraPCOwner, camPc) && Memory::IsValidPtr(camPc)) {
@@ -797,15 +936,13 @@ static void ScannerThread() {
             if (Memory::IsValidPtr(localPawn)) gState.localPawn = localPawn;
             if (Memory::IsValidPtr(bestCam)) gState.activeCam = bestCam;
             if (!freshPlayers.empty() || gState.players.empty()) gState.players = std::move(freshPlayers);
-            if (scanWorldLoot) {
-                gState.vehicles = std::move(freshVehicles);
-                gState.items = std::move(freshItems);
-            }
+            gState.vehicles = std::move(freshVehicles);
+            gState.items = std::move(freshItems);
             gState.grenades = std::move(freshGrenades);
             gState.status = gState.activeCam ? Proto::STATUS_OK : Proto::STATUS_VMATRIX_INVALID;
         }
 
-        usleep(250000);
+        usleep(220000);
     }
 }
 
@@ -817,7 +954,7 @@ int main(int argc, char** argv) {
         screenH = static_cast<float>(atof(argv[2]));
     }
 
-    LogMsg("Cryonex sock64 V1.4 (Unix Domain Socket @cryonex_sock + All Streaming Levels) starting...");
+    LogMsg("Cryonex sock64 V1.4 (PersistentLevel + BatchPickupWrapperActor + Pet/Ghost Filter) starting...");
 
     int srv = socket(AF_UNIX, SOCK_STREAM, 0);
     if (srv < 0) return 1;
@@ -829,7 +966,16 @@ int main(int argc, char** argv) {
     memcpy(addr.sun_path + 1, Proto::UNIX_SOCKET_NAME, nameLen);
     socklen_t addrLen = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + nameLen);
 
-    if (bind(srv, reinterpret_cast<sockaddr*>(&addr), addrLen) < 0 || listen(srv, 2) < 0) {
+    // Retry bind() up to 20 times (2 seconds) in case previous sock64 instance is still exiting
+    bool bound = false;
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        if (bind(srv, reinterpret_cast<sockaddr*>(&addr), addrLen) == 0) {
+            bound = true;
+            break;
+        }
+        usleep(100000);
+    }
+    if (!bound || listen(srv, 4) < 0) {
         close(srv);
         return 1;
     }
@@ -953,7 +1099,7 @@ int main(int argc, char** argv) {
 
             if (Memory::IsValidPtr(localChar)) {
                 int32_t tid = -1;
-                if (Memory::Read(pid, localChar + Offsets::TeamID, tid) && tid >= 0 && tid < 1000) {
+                if (Memory::Read(pid, localChar + Offsets::TeamID, tid) && tid > 0 && tid < 1000) {
                     localTeamID = tid;
                     hasLocalTeam = true;
                 }
@@ -1115,6 +1261,8 @@ int main(int argc, char** argv) {
             for (uintptr_t actor : emitActors) {
                 if (outIdx >= Proto::MAX_PLAYERS) break;
                 const TrackCache& tr = trackMap[actor];
+                // Reject nameless ghost/pet/decoy pawns (every real player & AI bot has a PlayerName)
+                if (tr.name[0] == '\0') continue;
                 if (!IsValidWorldPos(tr.pos)) continue;
 
                 float dist = DistMeters(pov.location, tr.pos);
@@ -1241,12 +1389,16 @@ int main(int argc, char** argv) {
             for (uint32_t i = 0; i < vCnt; ++i) pkt.vehicles[i] = candVehicles[i];
             pkt.vehicleCount = vCnt;
 
-            // 3. Live Loot Items (safe picked-up check, closest 128)
+            // 3. Live Loot Items (individual PickUpWrapperActor + batched BatchPickupWrapperActor, closest 128)
             candItems.clear();
             for (const auto& it : localItems) {
-                if (!it.isBox && IsItemPickedUp(pid, it.addr)) continue;
                 Vec3 pos{};
-                if (!ReadActorWorldPos(pid, it.addr, pos)) continue;
+                if (it.hasFixedPos) {
+                    pos = it.fixedPos;
+                } else {
+                    if (!it.isBox && IsItemPickedUp(pid, it.addr)) continue;
+                    if (!ReadActorWorldPos(pid, it.addr, pos)) continue;
+                }
                 float dist = DistMeters(pov.location, pos);
                 if (dist < 0.8f || dist > 200.0f) continue;
                 Vec2 scr{};

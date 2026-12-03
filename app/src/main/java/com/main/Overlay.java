@@ -68,11 +68,8 @@ public class Overlay extends Service {
             }
             params.gravity = Gravity.TOP | Gravity.START;
             windowManager.addView(overlayView, params);
-            try {
-                getReady(1);
-            } catch (Throwable ignored) {}
 
-            // Launch Cryonex C++ sock64 daemon with current screen width & height
+            // Launch Cryonex C++ sock64 daemon cleanly (kill old instance synchronously first so OFF->ON never races!)
             DisplayMetrics dm = new DisplayMetrics();
             windowManager.getDefaultDisplay().getRealMetrics(dm);
             final int w = Math.max(dm.widthPixels, dm.heightPixels);
@@ -94,12 +91,18 @@ public class Overlay extends Service {
                         String execBin = new File(nativeBin).exists() ? nativeBin : daemonPath;
                         Runtime.getRuntime().exec(new String[]{ execBin, String.valueOf(w), String.valueOf(h) });
                     } else {
+                        Process pKill = Runtime.getRuntime().exec(new String[]{
+                                "su", "-c", "pkill -9 -f sock64 2>/dev/null; killall -9 sock64 libsock64.so 2>/dev/null; true"
+                        });
+                        pKill.waitFor();
                         Runtime.getRuntime().exec(new String[]{
                                 "su", "-c",
-                                "killall sock64 libsock64.so 2>/dev/null; chmod 755 " + daemonPath + " && " + daemonPath + " " + w + " " + h + " >/dev/null 2>&1 &"
+                                "chmod 755 " + daemonPath + " && " + daemonPath + " " + w + " " + h + " >/dev/null 2>&1 &"
                         });
                     }
-                } catch (Exception e) {
+                    Thread.sleep(150L);
+                    getReady(1);
+                } catch (Throwable e) {
                     e.printStackTrace();
                 }
             }).start();
@@ -124,7 +127,10 @@ public class Overlay extends Service {
         }
         new Thread(() -> {
             try {
-                Runtime.getRuntime().exec(new String[]{"su", "-c", "killall sock64 2>/dev/null"});
+                Process p = Runtime.getRuntime().exec(new String[]{
+                        "su", "-c", "pkill -9 -f sock64 2>/dev/null; killall -9 sock64 libsock64.so 2>/dev/null; true"
+                });
+                p.waitFor();
             } catch (Exception ignored) {}
         }).start();
     }
