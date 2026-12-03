@@ -1,8 +1,9 @@
 #pragma once
 #include <cstdint>
 
-// Cryonex V1.3 binary frame sent over localhost TCP (127.0.0.1:27015)
+// Cryonex V1.4 binary frame sent over abstract Unix Domain Socket (@cryonex_sock)
 namespace Proto {
+    inline constexpr const char* UNIX_SOCKET_NAME = "cryonex_sock";
     inline constexpr uint16_t PORT = 27015;
     inline constexpr uint32_t MAGIC = 0x43583132; // "CX12"
     inline constexpr int MAX_PLAYERS  = 48;

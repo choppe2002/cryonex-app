@@ -10,8 +10,10 @@ import java.util.HashMap;
 public final class ItemIconCache {
     private static final HashMap<Integer, String> ID_TO_FILE = new HashMap<>();
     private static final HashMap<String, String> LABEL_TO_FILE = new HashMap<>();
+    private static final HashMap<String, String> LOWER_LABEL_TO_FILE = new HashMap<>();
+    private static final HashMap<String, Integer> VEHICLE_DRAWABLES = new HashMap<>();
     private static final HashMap<String, Bitmap> BITMAPS = new HashMap<>();
-    private static final int ICON_PX = 36;
+    private static final int ICON_PX = 42;
 
     static {
         ID_TO_FILE.put(101001, "BP_Rifle_AKM_Wrapper_C.png");
@@ -245,13 +247,28 @@ public final class ItemIconCache {
         LABEL_TO_FILE.put("Vest Lv3", "PickUp_BP_Armor_Lv3_C.png");
         LABEL_TO_FILE.put("Vz61", "BP_Pistol_Vz61_Wrapper_C.png");
         LABEL_TO_FILE.put("Win94", "BP_Sniper_Win94_Wrapper_C.png");
+        LABEL_TO_FILE.put("Molotov", "BP_Grenade_Burn_Weapon_Wrapper_C.png");
+        LABEL_TO_FILE.put("Frag Grenade", "BP_Grenade_Shoulei_Weapon_Wrapper_C.png");
+        LABEL_TO_FILE.put("MedKit", "FirstAidbox_Pickup_C.png");
+        LABEL_TO_FILE.put("UZI", "BP_MachineGun_Uzi_Wrapper_C.png");
+        LABEL_TO_FILE.put("DP-28", "BP_Other_DP28_Wrapper_C.png");
+        LABEL_TO_FILE.put("Thompson", "BP_MachineGun_TommyGun_Wrapper_C.png");
+
+        for (java.util.Map.Entry<String, String> e : LABEL_TO_FILE.entrySet()) {
+            LOWER_LABEL_TO_FILE.put(e.getKey().toLowerCase(java.util.Locale.US), e.getValue());
+        }
     }
 
     private ItemIconCache() {}
 
-    public static Bitmap getIcon(Context ctx, int itemId, String label) {
+    public static synchronized Bitmap getIcon(Context ctx, int itemId, String label) {
         String file = (itemId > 0) ? ID_TO_FILE.get(itemId) : null;
-        if (file == null && label != null) file = LABEL_TO_FILE.get(label);
+        if (file == null && label != null) {
+            file = LABEL_TO_FILE.get(label);
+            if (file == null) {
+                file = LOWER_LABEL_TO_FILE.get(label.toLowerCase(java.util.Locale.US));
+            }
+        }
         if (file == null) return null;
         Bitmap cached = BITMAPS.get(file);
         if (cached != null) return cached;
@@ -269,6 +286,50 @@ public final class ItemIconCache {
             }
         } catch (Exception ignored) {}
         BITMAPS.put(file, null);
+        return null;
+    }
+
+    public static synchronized Bitmap getVehicleIcon(Context ctx, String label) {
+        if (label == null || label.isEmpty()) return null;
+        String key = "veh:" + label.toLowerCase(java.util.Locale.US);
+        Bitmap cached = BITMAPS.get(key);
+        if (cached != null) return cached;
+        if (BITMAPS.containsKey(key)) return null;
+
+        String low = label.toLowerCase(java.util.Locale.US);
+        String resName = null;
+        if (low.contains("uaz")) resName = "uaz";
+        else if (low.contains("dacia")) resName = "dacia";
+        else if (low.contains("buggy")) resName = "buggy";
+        else if (low.contains("mirado")) resName = "mirado";
+        else if (low.contains("rony")) resName = "rony";
+        else if (low.contains("pickup")) resName = "pickup";
+        else if (low.contains("sidecar")) resName = "motocycle_cart";
+        else if (low.contains("bike")) resName = "motocycle";
+        else if (low.contains("scooter")) resName = "scooter";
+        else if (low.contains("tuk")) resName = "tuktuk";
+        else if (low.contains("snowbike")) resName = "snowbike";
+        else if (low.contains("snowmobile")) resName = "snow_mobile";
+        else if (low.contains("boat")) resName = "boat";
+        else if (low.contains("brdm")) resName = "brdm";
+        else if (low.contains("minibus")) resName = "minibus";
+        else if (low.contains("glider") || low.contains("plane")) resName = "plane";
+
+        if (resName != null) {
+            try {
+                int resId = ctx.getResources().getIdentifier(resName, "drawable", ctx.getPackageName());
+                if (resId != 0) {
+                    Bitmap raw = BitmapFactory.decodeResource(ctx.getResources(), resId);
+                    if (raw != null) {
+                        Bitmap scaled = Bitmap.createScaledBitmap(raw, ICON_PX, ICON_PX, true);
+                        if (scaled != raw) raw.recycle();
+                        BITMAPS.put(key, scaled);
+                        return scaled;
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        BITMAPS.put(key, null);
         return null;
     }
 }

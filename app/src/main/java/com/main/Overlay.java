@@ -2,6 +2,7 @@ package com.main;
 
 import android.app.Service;
 import android.content.Intent;
+import android.graphics.Canvas;
 import android.graphics.PixelFormat;
 import android.os.Build;
 import android.os.IBinder;
@@ -14,6 +15,16 @@ import com.esp.ESPView;
 import java.io.File;
 
 public class Overlay extends Service {
+    static {
+        try {
+            System.loadLibrary("cryonex");
+        } catch (UnsatisfiedLinkError ignored) {}
+    }
+
+    public static native boolean getReady(int typeofgame);
+    public static native void DrawOn(ESPView espView, Canvas canvas);
+    public static native void Close();
+
     private ESPView overlayView;
     private WindowManager windowManager;
 
@@ -57,6 +68,9 @@ public class Overlay extends Service {
             }
             params.gravity = Gravity.TOP | Gravity.START;
             windowManager.addView(overlayView, params);
+            try {
+                getReady(1);
+            } catch (Throwable ignored) {}
 
             // Launch Cryonex C++ sock64 daemon with current screen width & height
             DisplayMetrics dm = new DisplayMetrics();
@@ -98,6 +112,9 @@ public class Overlay extends Service {
     @Override
     public void onDestroy() {
         super.onDestroy();
+        try {
+            Close();
+        } catch (Throwable ignored) {}
         if (overlayView != null) {
             overlayView.shutdown();
             if (windowManager != null) {

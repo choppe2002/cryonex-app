@@ -14,16 +14,18 @@ namespace Offsets {
     inline constexpr uintptr_t GObjects     = 0x0F9AE670; // TUObjectArray (Objects @ +0x10, NumElements @ +0x1C, Stride 0x18)
     inline constexpr uintptr_t GNames       = 0x0F6CA2D0; // Manager -> +0x110 (272) -> *GNamesPtr -> Chunks[idx/0x4000][idx%0x4000] + 0x0C
 
-    // UObject
-    inline constexpr uintptr_t UObjectClass = 0x0010;
-    inline constexpr uintptr_t UObjectName  = 0x0018;
-    inline constexpr uintptr_t UObjectOuter = 0x0020;
+    // UObject / UStruct (UE 4.18.1, verified from GObjects-Dump-WithProperties.txt)
+    inline constexpr uintptr_t UObjectClass       = 0x0010;
+    inline constexpr uintptr_t UObjectName        = 0x0018;
+    inline constexpr uintptr_t UObjectOuter       = 0x0020;
+    inline constexpr uintptr_t UStructSuperStruct = 0x0030; // UStruct::SuperStruct (UField size 0x30)
 
     // GEngine -> GameViewport -> World -> PersistentLevel / LocalPlayer
     inline constexpr uintptr_t GameViewport        = 0x0810; // UEngine::GameViewport
     inline constexpr uintptr_t ViewportWorld       = 0x0078; // UGameViewportClient::World
     inline constexpr uintptr_t ViewportGameInst    = 0x0080; // UGameViewportClient::GameInstance
     inline constexpr uintptr_t PersistentLevel     = 0x0030; // UWorld::PersistentLevel
+    inline constexpr uintptr_t UWorldLevels        = 0x0440; // UWorld::Levels (TArray<ULevel*>)
     inline constexpr uintptr_t ULevelActors        = 0x00A0; // ULevel::Actors (TArray<AActor*>)
     inline constexpr uintptr_t LocalPlayers        = 0x0048; // UGameInstance::LocalPlayers
     inline constexpr uintptr_t PlayerController    = 0x0030; // UPlayer::PlayerController
@@ -34,20 +36,22 @@ namespace Offsets {
     inline constexpr uintptr_t CameraCacheTimeStamp = 0x0520; // FCameraCacheEntry::TimeStamp (float)
     inline constexpr uintptr_t CameraCachePOV       = 0x0530; // FCameraCacheEntry::POV (FMinimalViewInfo)
 
-    // AActor / USceneComponent / ACharacter
+    // AActor / USceneComponent / ACharacter (verified from GObjects-Dump-WithProperties.txt)
     inline constexpr uintptr_t RootComponent     = 0x0208; // AActor::RootComponent
+    inline constexpr uintptr_t AttachParent      = 0x0188; // USceneComponent::AttachParent
     inline constexpr uintptr_t RelativeLocation  = 0x01E4; // USceneComponent::RelativeLocation (FVector)
     inline constexpr uintptr_t CapsuleComponent  = 0x0520; // ACharacter::CapsuleComponent
     inline constexpr uintptr_t CapsuleHalfHeight = 0x09F8; // UCapsuleComponent::CapsuleHalfHeight (float)
 
-    // AUAECharacter / ASTExtraCharacter (verified from Gameplay_classes.hpp & ShadowTrackerExtra_classes.hpp)
-    inline constexpr uintptr_t PlayerName = 0x0960; // AUAECharacter::PlayerName (FString: TArray<wchar_t>)
-    inline constexpr uintptr_t TeamID     = 0x09A8; // AUAECharacter::TeamID (int32)
-    inline constexpr uintptr_t bIsAI     = 0x0A50; // AUAECharacter::bIsAI (bool)
-    inline constexpr uintptr_t bEnsure   = 0x0A69; // AUAECharacter::bEnsure (bool)
-    inline constexpr uintptr_t Health    = 0x0E70; // ASTExtraCharacter::Health (float)
-    inline constexpr uintptr_t HealthMax = 0x0E74; // ASTExtraCharacter::HealthMax (float)
-    inline constexpr uintptr_t bDead     = 0x0E8C; // ASTExtraCharacter::bDead (bit 0)
+    // AUAECharacter / ASTExtraCharacter (verified from GObjects-Dump-WithProperties.txt)
+    inline constexpr uintptr_t PlayerName     = 0x0960; // AUAECharacter::PlayerName (FString: TArray<wchar_t>)
+    inline constexpr uintptr_t TeamID         = 0x09A8; // AUAECharacter::TeamID (int32)
+    inline constexpr uintptr_t bIsAI          = 0x0A50; // AUAECharacter::bIsAI (bool)
+    inline constexpr uintptr_t bEnsure        = 0x0A69; // AUAECharacter::bEnsure (bool)
+    inline constexpr uintptr_t Health         = 0x0E70; // ASTExtraCharacter::Health (float)
+    inline constexpr uintptr_t HealthMax      = 0x0E74; // ASTExtraCharacter::HealthMax (float)
+    inline constexpr uintptr_t bDead          = 0x0E8C; // ASTExtraCharacter::bDead (bit 0)
+    inline constexpr uintptr_t CurrentVehicle = 0x0EC0; // ASTExtraCharacter::CurrentVehicle (ASTExtraVehicleBase*)
 
     // Skeleton / Mesh (com.tencent.ig v4.7.0 dump + live scan)
     inline constexpr uintptr_t Mesh                    = 0x0510; // ACharacter::Mesh (USkeletalMeshComponent*)
@@ -59,7 +63,8 @@ namespace Offsets {
     inline constexpr uintptr_t CurrentWeaponReplicated = 0x05E8; // UWeaponManagerComponent::CurrentWeaponReplicated
     inline constexpr uintptr_t CurrentWeaponSimulate   = 0x05F8; // UWeaponManagerComponent::CurrentWeaponSimulate
 
-    // Vehicle Health / Fuel / Seats & DeathBox / PickUpWrapper (com.tencent.ig v4.7.0 dump)
+    // Vehicle Health / Fuel / Seats & DeathBox / PickUpWrapper (verified from GObjects-Dump-WithProperties.txt)
+    inline constexpr uintptr_t VehicleMesh      = 0x0BE8; // ASTExtraVehicleBase::Mesh
     inline constexpr uintptr_t VehicleSeats     = 0x0BF0; // ASTExtraVehicleBase::VehicleSeats
     inline constexpr uintptr_t SeatList         = 0x0268; // UVehicleSeatComponent::Seats
     inline constexpr uintptr_t SeatOccupiers    = 0x0288; // UVehicleSeatComponent::SeatOccupiers

@@ -11,7 +11,6 @@
     </queries>
 
     <application
-        android:name="com.main.CryonexApplication"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="Cryonex"
@@ -20,7 +19,7 @@
         android:theme="@style/Theme.Cryonex">
 
         <activity
-            android:name="com.main.MainActivity"
+            android:name="com.main.SplashActivity"
             android:exported="true"
             android:screenOrientation="portrait">
             <intent-filter>
@@ -29,6 +28,16 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name="com.main.LoaderActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+
+        <activity
+            android:name="com.main.MainActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+
         <service
             android:name="com.main.Overlay"
             android:enabled="true"
@@ -36,6 +45,11 @@
 
         <service
             android:name="com.main.FloatLogo"
+            android:enabled="true"
+            android:exported="false" />
+
+        <service
+            android:name="com.main.FloatAimbot"
             android:enabled="true"
             android:exported="false" />
     </application>

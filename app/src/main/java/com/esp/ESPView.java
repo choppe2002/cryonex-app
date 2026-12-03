@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RectF;
 import android.os.SystemClock;
 import android.view.View;
@@ -29,7 +30,6 @@ public class ESPView extends View {
     private static final int PACKET_BYTES = 24 + (MAX_PLAYERS * PLAYER_BYTES)
             + (MAX_VEHICLES * OBJ_BYTES) + (MAX_ITEMS * OBJ_BYTES) + (MAX_GRENADES * OBJ_BYTES);
 
-    // 0:head, 1:neck, 2:chest, 3:pelvis, 4-6:L_arm, 7-9:R_arm, 10-12:L_leg, 13-14:R_leg
     private static final int[][] BONE_LINKS = {
             {0, 1}, {1, 2}, {2, 3},
             {1, 4}, {4, 5}, {5, 6},
@@ -83,7 +83,7 @@ public class ESPView extends View {
         }
     }
 
-    // Triple-buffering eliminates concurrent overwrite flicker when multiple enemies are drawn.
+    // Triple-buffering eliminates concurrent overwrite flicker on multi-enemy frames.
     private FrameBuffer frontBuf = new FrameBuffer();
     private FrameBuffer spareBuf = new FrameBuffer();
     private FrameBuffer backBuf  = new FrameBuffer();
@@ -101,10 +101,14 @@ public class ESPView extends View {
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint itemPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint iconPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint hudPlyPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint hudBotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint hudBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint hudBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint hudTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint crossPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF pillRect = new RectF();
+    private final Path clipPath = new Path();
 
     private int mFps = 0;
     private int mFpsCounter = 0;
@@ -120,7 +124,7 @@ public class ESPView extends View {
         headPaint.setStyle(Paint.Style.STROKE);
 
         healthBgPaint.setStyle(Paint.Style.FILL);
-        healthBgPaint.setColor(Color.parseColor("#AA0D0D0F"));
+        healthBgPaint.setColor(Color.parseColor("#B40D0D0F"));
         healthPaint.setStyle(Paint.Style.FILL);
 
         textPaint.setFakeBoldText(true);
@@ -129,19 +133,23 @@ public class ESPView extends View {
         itemPaint.setFakeBoldText(true);
         itemPaint.setShadowLayer(3f, 0f, 0f, Color.BLACK);
 
+        hudPlyPaint.setStyle(Paint.Style.FILL);
+        hudBotPaint.setStyle(Paint.Style.FILL);
+        hudBorderPaint.setStyle(Paint.Style.STROKE);
+        hudBorderPaint.setStrokeWidth(1.5f);
+        hudBorderPaint.setColor(Color.parseColor("#44FFFFFF"));
+
         hudBgPaint.setStyle(Paint.Style.FILL);
-        hudBgPaint.setColor(Color.parseColor("#B8111217"));
+        hudBgPaint.setColor(Color.parseColor("#CC111217"));
 
         hudTextPaint.setColor(Color.WHITE);
-        hudTextPaint.setTextSize(24f);
+        hudTextPaint.setTextSize(22f);
         hudTextPaint.setFakeBoldText(true);
-        hudTextPaint.setShadowLayer(3f, 0f, 0f, Color.BLACK);
+        hudTextPaint.setShadowLayer(2f, 0f, 0f, Color.BLACK);
 
         crossPaint.setStyle(Paint.Style.STROKE);
         crossPaint.setStrokeWidth(2.4f);
         crossPaint.setColor(Color.WHITE);
-
-        startSocketReader();
     }
 
     private static String readCStr(ByteBuffer bb, int len) {
@@ -257,14 +265,34 @@ public class ESPView extends View {
         running = false;
     }
 
-    private void drawHudPill(Canvas canvas, String text, float cx, float topY, int textColor) {
-        hudTextPaint.setColor(textColor);
-        float tw = hudTextPaint.measureText(text);
-        float padX = 18f;
-        float h = 38f;
-        pillRect.set(cx - tw * 0.5f - padX, topY, cx + tw * 0.5f + padX, topY + h);
-        canvas.drawRoundRect(pillRect, 10f, 10f, hudBgPaint);
-        canvas.drawText(text, cx - tw * 0.5f, topY + 27f, hudTextPaint);
+    // V1.4 Split Green/Slate Top HUD Pill (matches cryonex_v14_design.json)
+    private void drawSplitTopHud(Canvas canvas, float cx, float topY, String leftTxt, String rightTxt) {
+        hudTextPaint.setTextSize(22f);
+        float lw = hudTextPaint.measureText(leftTxt) + 34f;
+        float rw = hudTextPaint.measureText(rightTxt) + 34f;
+        float totalW = lw + rw;
+        float pillH = 42f;
+        float leftX = cx - totalW * 0.5f;
+
+        pillRect.set(leftX, topY, leftX + totalW, topY + pillH);
+        canvas.save();
+        clipPath.reset();
+        clipPath.addRoundRect(pillRect, 12f, 12f, Path.Direction.CW);
+        canvas.clipPath(clipPath);
+
+        hudPlyPaint.setColor(CryonexConfig.colorHudPly);
+        canvas.drawRect(leftX, topY, leftX + lw, topY + pillH, hudPlyPaint);
+
+        hudBotPaint.setColor(CryonexConfig.colorHudBot);
+        canvas.drawRect(leftX + lw, topY, leftX + totalW, topY + pillH, hudBotPaint);
+        canvas.restore();
+
+        canvas.drawRoundRect(pillRect, 12f, 12f, hudBorderPaint);
+
+        hudTextPaint.setColor(Color.WHITE);
+        canvas.drawText(leftTxt, leftX + 17f, topY + 29f, hudTextPaint);
+        hudTextPaint.setColor(Color.parseColor("#FFE2E8F0"));
+        canvas.drawText(rightTxt, leftX + lw + 17f, topY + 29f, hudTextPaint);
     }
 
     @Override
@@ -277,6 +305,16 @@ public class ESPView extends View {
             mFpsCounter = 0;
         } else {
             mFpsCounter++;
+        }
+
+        if (!CryonexConfig.demoMode) {
+            try {
+                com.main.Overlay.DrawOn(this, canvas);
+            } catch (Throwable ignored) {}
+            if (running) {
+                postInvalidateOnAnimation();
+            }
+            return;
         }
 
         synchronized (bufLock) {
@@ -298,42 +336,35 @@ public class ESPView extends View {
         int botCount = CryonexConfig.demoMode ? 1 : snap.botCount;
         int liveCount = Math.max(0, totalCount - botCount);
 
-        // --- TOP HUD ---
+        // --- V1.4 SPLIT TOP HUD ---
+        float hudTopY = Math.max(20f, h * 0.051f);
         if (CryonexConfig.showHudTop) {
             String leftTxt;
-            int leftCol = Color.WHITE;
             if (CryonexConfig.demoMode) {
-                leftTxt = "DEMO • LIVE: " + liveCount;
-                leftCol = CryonexConfig.colorBot;
+                leftTxt = "PLY " + liveCount;
             } else if (snap.status == 0) {
-                leftTxt = "LIVE: " + liveCount;
+                leftTxt = "PLY " + liveCount;
             } else if (snap.status == 2) {
                 leftTxt = "WAITING PUBG";
-                leftCol = Color.parseColor("#FFC0C5CE");
             } else if (snap.status == 4) {
                 leftTxt = "SYNCING CAM";
-                leftCol = Color.parseColor("#FFFACC15");
             } else {
                 leftTxt = "CONNECTING";
-                leftCol = Color.parseColor("#FFC0C5CE");
             }
-            drawHudPill(canvas, leftTxt, 140f, 22f, leftCol);
-            drawHudPill(canvas, "TOTAL: " + totalCount, cx, 22f, Color.WHITE);
-            drawHudPill(canvas, "BOTS: " + botCount, w - 140f, 22f, CryonexConfig.colorBot);
+            drawSplitTopHud(canvas, cx, hudTopY, leftTxt, "BOT " + botCount);
         }
 
-        // --- BOTTOM LEFT BRAND & FPS ---
-        if (CryonexConfig.showBrandFooter || CryonexConfig.showFps) {
-            StringBuilder sb = new StringBuilder();
-            if (CryonexConfig.showBrandFooter) sb.append("CX V1.3");
-            if (CryonexConfig.showBrandFooter && CryonexConfig.showFps) sb.append("  •  ");
-            if (CryonexConfig.showFps) sb.append(mFps).append(" FPS");
-            String footer = sb.toString();
+        // --- BOTTOM LEFT FPS BADGE ---
+        if (CryonexConfig.showFps) {
+            String footer = "CX V1.4  •  " + mFps + " FPS";
+            hudTextPaint.setTextSize(20f);
             hudTextPaint.setColor(Color.parseColor("#FFE2E6EE"));
             float tw = hudTextPaint.measureText(footer);
-            pillRect.set(24f, h - 62f, 24f + tw + 32f, h - 24f);
+            float fx = Math.max(18f, w * 0.018f);
+            float fy = Math.min(h - 54f, h * 0.926f);
+            pillRect.set(fx, fy, fx + tw + 28f, fy + 36f);
             canvas.drawRoundRect(pillRect, 10f, 10f, hudBgPaint);
-            canvas.drawText(footer, 40f, h - 35f, hudTextPaint);
+            canvas.drawText(footer, fx + 14f, fy + 25f, hudTextPaint);
         }
 
         // --- CUSTOM CROSSHAIR ---
@@ -350,7 +381,7 @@ public class ESPView extends View {
         }
 
         if (CryonexConfig.demoMode) {
-            drawDemoScene(canvas, w, h);
+            drawDemoScene(canvas, w, h, hudTopY + 46f);
             postInvalidateOnAnimation();
             return;
         }
@@ -368,7 +399,7 @@ public class ESPView extends View {
         // --- LIVE VEHICLES ---
         if (CryonexConfig.showVehicles) {
             itemPaint.setTextSize(17f);
-            itemPaint.setColor(Color.parseColor("#FF38BDF8"));
+            itemPaint.setColor(CryonexConfig.colorVehicle);
             for (int i = 0; i < snap.vehicleCount; i++) {
                 WorldObj v = snap.vehicles[i];
                 if (v.dist > CryonexConfig.vehicleMaxDistance) continue;
@@ -400,7 +431,9 @@ public class ESPView extends View {
                         : (it.category == 3) ? Color.WHITE : CryonexConfig.colorItem;
                 itemPaint.setColor(col);
 
-                Bitmap icon = ItemIconCache.getIcon(getContext(), it.itemId, it.label);
+                Bitmap icon = CryonexConfig.showItemIcons
+                        ? ItemIconCache.getIcon(getContext(), it.itemId, it.label)
+                        : null;
                 float textX = it.x - 24f;
                 if (icon != null) {
                     canvas.drawBitmap(icon, it.x - icon.getWidth() - 4f, it.y - icon.getHeight() * 0.75f, iconPaint);
@@ -412,7 +445,7 @@ public class ESPView extends View {
 
         // --- LIVE PLAYERS ---
         float lineOriginX = cx;
-        float lineOriginY = CryonexConfig.lineFromBottom ? h : 0f;
+        float lineOriginY = CryonexConfig.lineFromBottom ? h : (hudTopY + 46f);
 
         for (int i = 0; i < snap.count; i++) {
             Player p = snap.players[i];
@@ -426,8 +459,8 @@ public class ESPView extends View {
     private void drawPlayerEntity(Canvas canvas, float x, float y, float h, float health, float dist,
                                   boolean isBot, boolean isKnocked, String name, float lineOriginX, float lineOriginY) {
         float distFactor = Math.max(0.55f, Math.min(1.0f, 1.0f - (dist / 450f) * 0.45f));
-        float textSize = Math.max(15f, Math.min(23f, 23f * distFactor));
-        float strokeW = Math.max(1.6f, 2.8f * distFactor);
+        float textSize = Math.max(15f, Math.min(22f, 22f * distFactor));
+        float strokeW = Math.max(1.6f, 2.6f * distFactor);
 
         float boxW = h * 0.5f;
         float left = x - boxW * 0.5f;
@@ -503,48 +536,62 @@ public class ESPView extends View {
         }
         if (CryonexConfig.showHealth) {
             float hpRatio = Math.max(0f, Math.min(1f, health / 100f));
-            float barLeft = left - 10f;
-            float barRight = left - 4f;
-            canvas.drawRect(barLeft, top, barRight, bottom, healthBgPaint);
             healthPaint.setColor(hpRatio > 0.5f ? CryonexConfig.colorBot
                     : (hpRatio > 0.25f ? Color.parseColor("#FFFACC15") : CryonexConfig.colorAlert));
-            canvas.drawRect(barLeft, bottom - (h * hpRatio), barRight, bottom, healthPaint);
-        }
-        if (CryonexConfig.showPlayerName) {
-            String topLabel = isKnocked ? "[KNOCKED] " + name : (isBot ? "[BOT] " + name : name);
-            if (!topLabel.trim().isEmpty()) {
-                textPaint.setColor(isKnocked ? CryonexConfig.colorAlert : CryonexConfig.colorText);
-                textPaint.setTextSize(textSize * 0.9f);
-                float tw = textPaint.measureText(topLabel);
-                canvas.drawText(topLabel, x - tw * 0.5f, top - 8f, textPaint);
+            if (CryonexConfig.hpBarTop) {
+                float barH = 6f;
+                float barBot = top - 6f;
+                float barTop = barBot - barH;
+                canvas.drawRect(left, barTop, right, barBot, healthBgPaint);
+                canvas.drawRect(left, barTop, left + (boxW * hpRatio), barBot, healthPaint);
+            } else {
+                float barLeft = left - 10f;
+                float barRight = left - 4f;
+                canvas.drawRect(barLeft, top, barRight, bottom, healthBgPaint);
+                canvas.drawRect(barLeft, bottom - (h * hpRatio), barRight, bottom, healthPaint);
             }
         }
-
-        float bottomTextY = bottom + textSize + 4f;
+        if (CryonexConfig.showPlayerName) {
+            String baseName = isBot ? "Bot" : name;
+            boolean inVeh = (currentDrawPlayer != null && currentDrawPlayer.pose == 3);
+            String topLabel = isKnocked ? "[KNOCKED] " + baseName
+                    : (inVeh ? "[VEH] " + baseName : baseName);
+            if (!topLabel.trim().isEmpty()) {
+                textPaint.setTextAlign(Paint.Align.LEFT);
+                textPaint.setColor(isKnocked ? CryonexConfig.colorAlert
+                        : (inVeh ? CryonexConfig.colorVehicle : CryonexConfig.colorText));
+                textPaint.setTextSize(textSize * 0.9f);
+                float tw = textPaint.measureText(topLabel);
+                float nameY = (CryonexConfig.showHealth && CryonexConfig.hpBarTop) ? (top - 16f) : (top - 8f);
+                canvas.drawText(topLabel, x - tw * 0.5f, nameY, textPaint);
+            }
+        }
         if (CryonexConfig.showDistance && dist > 0f) {
+            textPaint.setTextAlign(Paint.Align.LEFT);
             textPaint.setColor(CryonexConfig.colorText);
             textPaint.setTextSize(textSize);
             String dTxt = Math.round(dist) + "m";
-            if (currentDrawPlayer != null && currentDrawPlayer.weapon != null && !currentDrawPlayer.weapon.isEmpty()) {
+            if (CryonexConfig.showEnemyWeapon && currentDrawPlayer != null
+                    && currentDrawPlayer.weapon != null && !currentDrawPlayer.weapon.isEmpty()) {
                 dTxt = currentDrawPlayer.weapon + " • " + dTxt;
             }
             float tw = textPaint.measureText(dTxt);
-            canvas.drawText(dTxt, x - tw * 0.5f, bottomTextY, textPaint);
+            canvas.drawText(dTxt, x - tw * 0.5f, bottom + textSize + 4f, textPaint);
         }
     }
 
-    private void drawDemoScene(Canvas canvas, float w, float h) {
+    private void drawDemoScene(Canvas canvas, float w, float h, float topLineY) {
         float lineOriginX = w * 0.5f;
-        float lineOriginY = CryonexConfig.lineFromBottom ? h : 0f;
+        float lineOriginY = CryonexConfig.lineFromBottom ? h : topLineY;
         drawPlayerEntity(canvas, w * 0.30f, h * 0.38f, h * 0.24f, 92f, 38f, false, false, "PlayerOne", lineOriginX, lineOriginY);
-        drawPlayerEntity(canvas, w * 0.52f, h * 0.42f, h * 0.16f, 65f, 84f, true, false, "Bot_04", lineOriginX, lineOriginY);
+        drawPlayerEntity(canvas, w * 0.52f, h * 0.42f, h * 0.16f, 65f, 84f, true, false, "Bot", lineOriginX, lineOriginY);
         drawPlayerEntity(canvas, w * 0.72f, h * 0.45f, h * 0.11f, 0f, 165f, false, true, "SniperX", lineOriginX, lineOriginY);
 
         if (CryonexConfig.showItems) {
             itemPaint.setTextSize(17f);
             if (CryonexConfig.showRareItems) {
                 itemPaint.setColor(CryonexConfig.colorRare);
-                canvas.drawText("AWM [Rare] • 24m", w * 0.24f, h * 0.72f, itemPaint);
+                canvas.drawText("AWM • 24m", w * 0.24f, h * 0.72f, itemPaint);
             }
             if (CryonexConfig.showWeapons) {
                 itemPaint.setColor(CryonexConfig.colorItem);
@@ -552,17 +599,192 @@ public class ESPView extends View {
             }
             if (CryonexConfig.showMeds) {
                 itemPaint.setColor(CryonexConfig.colorBot);
-                canvas.drawText("Medkit • 19m", w * 0.58f, h * 0.73f, itemPaint);
+                canvas.drawText("First Aid • 19m", w * 0.58f, h * 0.73f, itemPaint);
             }
             if (CryonexConfig.showArmor) {
                 itemPaint.setColor(Color.WHITE);
-                canvas.drawText("Helmet Lv.3 • 42m", w * 0.70f, h * 0.77f, itemPaint);
+                canvas.drawText("Helmet Lv3 • 42m", w * 0.70f, h * 0.77f, itemPaint);
             }
         }
         if (CryonexConfig.showVehicles) {
             itemPaint.setTextSize(18f);
-            itemPaint.setColor(Color.parseColor("#FF38BDF8"));
-            canvas.drawText("UAZ • 112m [2/4] HP:95%", w * 0.62f, h * 0.30f, itemPaint);
+            itemPaint.setColor(CryonexConfig.colorVehicle);
+            canvas.drawText("UAZ • 112m [2/4] HP:95% F:80%", w * 0.62f, h * 0.30f, itemPaint);
         }
+    }
+
+    // --- JNI-callable V1.4 Canvas rendering callbacks (invoked by libcryonex.so DrawESP) ---
+    private final Player jniTempPlayer = new Player();
+
+    public void DrawHud(Canvas canvas, int status, int realPlayers, int bots) {
+        float w = getWidth();
+        float h = getHeight();
+        float cx = w * 0.5f;
+        float cy = h * 0.5f;
+        float hudTopY = Math.max(20f, h * 0.051f);
+
+        if (CryonexConfig.showHudTop) {
+            String leftTxt;
+            if (status == 0) {
+                leftTxt = "PLY " + realPlayers;
+            } else if (status == 2) {
+                leftTxt = "WAITING PUBG";
+            } else if (status == 4) {
+                leftTxt = "SYNCING CAM";
+            } else {
+                leftTxt = "CONNECTING";
+            }
+            drawSplitTopHud(canvas, cx, hudTopY, leftTxt, "BOT " + bots);
+        }
+
+        if (CryonexConfig.showFps) {
+            String footer = "CX V1.4  •  " + mFps + " FPS";
+            hudTextPaint.setTextSize(20f);
+            hudTextPaint.setColor(Color.parseColor("#FFE2E6EE"));
+            float tw = hudTextPaint.measureText(footer);
+            float fx = Math.max(18f, w * 0.018f);
+            float fy = Math.min(h - 54f, h * 0.926f);
+            pillRect.set(fx, fy, fx + tw + 28f, fy + 36f);
+            canvas.drawRoundRect(pillRect, 10f, 10f, hudBgPaint);
+            canvas.drawText(footer, fx + 14f, fy + 25f, hudTextPaint);
+        }
+
+        if (CryonexConfig.showCrosshair) {
+            float sz = CryonexConfig.crosshairSize;
+            if (CryonexConfig.crosshairCross) {
+                canvas.drawLine(cx - sz, cy, cx + sz, cy, crossPaint);
+                canvas.drawLine(cx, cy - sz, cx, cy + sz, crossPaint);
+            } else {
+                crossPaint.setStyle(Paint.Style.FILL);
+                canvas.drawCircle(cx, cy, Math.max(3f, sz * 0.4f), crossPaint);
+                crossPaint.setStyle(Paint.Style.STROKE);
+            }
+        }
+    }
+
+    public void DrawPlayer(Canvas canvas, float x, float y, float h, float health, float dist,
+                           int team, boolean isBot, boolean isKnocked, int pose,
+                           String name, String weapon, float[] boneX, float[] boneY, int boneMask) {
+        if (dist > CryonexConfig.maxDistance) return;
+        float w = getWidth();
+        float sh = getHeight();
+        float hudTopY = Math.max(20f, sh * 0.051f);
+        float lineOriginX = w * 0.5f;
+        float lineOriginY = CryonexConfig.lineFromBottom ? sh : (hudTopY + 46f);
+
+        jniTempPlayer.x = x;
+        jniTempPlayer.y = y;
+        jniTempPlayer.h = h;
+        jniTempPlayer.health = health;
+        jniTempPlayer.dist = dist;
+        jniTempPlayer.team = team;
+        jniTempPlayer.isBot = isBot;
+        jniTempPlayer.isKnocked = isKnocked;
+        jniTempPlayer.pose = pose;
+        jniTempPlayer.name = (name != null) ? name : "";
+        jniTempPlayer.weapon = (weapon != null) ? weapon : "";
+        jniTempPlayer.hasBones = (boneMask != 0 && boneX != null && boneY != null);
+        jniTempPlayer.boneMask = boneMask;
+        if (jniTempPlayer.hasBones) {
+            int n = Math.min(BONE_COUNT, Math.min(boneX.length, boneY.length));
+            System.arraycopy(boneX, 0, jniTempPlayer.boneX, 0, n);
+            System.arraycopy(boneY, 0, jniTempPlayer.boneY, 0, n);
+        }
+
+        currentDrawPlayer = jniTempPlayer;
+        drawPlayerEntity(canvas, x, y, h, health, dist, isBot, isKnocked,
+                jniTempPlayer.name, lineOriginX, lineOriginY);
+        currentDrawPlayer = null;
+    }
+
+    public void DrawVehicle(Canvas canvas, String label, float dist, float x, float y,
+                            float hp, float fuel, int passengers, int maxSeats) {
+        if (!CryonexConfig.showVehicles || dist > CryonexConfig.vehicleMaxDistance) return;
+        itemPaint.setTextAlign(Paint.Align.LEFT);
+        itemPaint.setTextSize(17f);
+        itemPaint.setColor(CryonexConfig.colorVehicle);
+
+        StringBuilder vs = new StringBuilder(label != null ? label : "Vehicle")
+                .append(" • ").append(Math.round(dist)).append("m");
+        if (CryonexConfig.showPassengerCount && maxSeats > 0) {
+            vs.append(" [").append(passengers).append("/").append(maxSeats).append("]");
+        }
+        if (CryonexConfig.showVehicleStatus && hp >= 0f) {
+            vs.append(" HP:").append(Math.round(hp)).append("%");
+            if (fuel >= 0f) vs.append(" F:").append(Math.round(fuel)).append("%");
+        }
+
+        Bitmap icon = CryonexConfig.showItemIcons ? ItemIconCache.getVehicleIcon(getContext(), label) : null;
+        float textX = x - 36f;
+        if (icon != null) {
+            canvas.drawBitmap(icon, x - icon.getWidth() - 4f, y - icon.getHeight() * 0.72f, iconPaint);
+            textX = x + 4f;
+        }
+        canvas.drawText(vs.toString(), textX, y, itemPaint);
+    }
+
+    public void DrawItem(Canvas canvas, String label, int itemId, int category, float dist, float x, float y) {
+        if (!CryonexConfig.showItems || dist > CryonexConfig.itemMaxDistance) return;
+        if (category == 0 && !CryonexConfig.showWeapons) return;
+        if (category == 1 && !CryonexConfig.showRareItems) return;
+        if (category == 2 && !CryonexConfig.showMeds) return;
+        if (category == 3 && !CryonexConfig.showArmor) return;
+
+        int col = (category == 1) ? CryonexConfig.colorRare
+                : (category == 2) ? CryonexConfig.colorBot
+                : (category == 3) ? Color.WHITE : CryonexConfig.colorItem;
+        itemPaint.setTextAlign(Paint.Align.LEFT);
+        itemPaint.setTextSize(15f);
+        itemPaint.setColor(col);
+
+        Bitmap icon = CryonexConfig.showItemIcons
+                ? ItemIconCache.getIcon(getContext(), itemId, label)
+                : null;
+        float textX = x - 24f;
+        if (icon != null) {
+            canvas.drawBitmap(icon, x - icon.getWidth() - 4f, y - icon.getHeight() * 0.72f, iconPaint);
+            textX = x + 4f;
+        }
+        canvas.drawText((label != null ? label : "Item") + " • " + Math.round(dist) + "m", textX, y, itemPaint);
+    }
+
+    public void DrawGrenade(Canvas canvas, String label, float dist, float x, float y) {
+        itemPaint.setTextAlign(Paint.Align.LEFT);
+        itemPaint.setTextSize(19f);
+        itemPaint.setColor(Color.parseColor("#FFEF4444"));
+        String txt = "! " + (label != null ? label : "GRENADE") + " " + Math.round(dist) + "m !";
+        float tw = itemPaint.measureText(txt);
+        canvas.drawText(txt, x - tw * 0.5f, y, itemPaint);
+    }
+
+    public void DrawLine(Canvas cvs, int a, int r, int g, int b, float thickness, float x1, float y1, float x2, float y2) {
+        linePaint.setARGB(a, r, g, b);
+        linePaint.setStrokeWidth(thickness);
+        cvs.drawLine(x1, y1, x2, y2, linePaint);
+    }
+
+    public void DrawRect(Canvas cvs, int a, int r, int g, int b, float thickness, float x, float y, float w, float h) {
+        boxPaint.setARGB(a, r, g, b);
+        boxPaint.setStrokeWidth(thickness);
+        cvs.drawRect(x, y, x + w, y + h, boxPaint);
+    }
+
+    public void DrawFilledRect(Canvas cvs, int a, int r, int g, int b, float x, float y, float w, float h) {
+        healthPaint.setARGB(a, r, g, b);
+        cvs.drawRect(x, y, x + w, y + h, healthPaint);
+    }
+
+    public void DrawText(Canvas cvs, int a, int r, int g, int b, String txt, float x, float y, float size) {
+        textPaint.setARGB(a, r, g, b);
+        textPaint.setTextSize(size);
+        textPaint.setTextAlign(Paint.Align.CENTER);
+        cvs.drawText(txt, x, y, textPaint);
+        textPaint.setTextAlign(Paint.Align.LEFT);
+    }
+
+    public void DrawCircle(Canvas cvs, int a, int r, int g, int b, float stroke, float cx, float cy, float radius) {
+        headPaint.setARGB(a, r, g, b);
+        headPaint.setStrokeWidth(stroke);
+        cvs.drawCircle(cx, cy, radius, headPaint);
     }
 }

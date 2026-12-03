@@ -5,10 +5,10 @@ import android.content.SharedPreferences;
 import android.graphics.Color;
 
 /**
- * Cryonex V1.1 central configuration — cleanly separated from UI and rendering logic.
+ * Cryonex V1.4 central configuration — synchronized with cryonex_v14_design.json.
  */
 public final class CryonexConfig {
-    private static final String PREFS = "cryonex_v11_cfg";
+    private static final String PREFS = "cryonex_v14_cfg";
 
     // 1. Visual Settings
     public static volatile boolean showBox = true;
@@ -18,23 +18,31 @@ public final class CryonexConfig {
     public static volatile boolean lineFromBottom = false;
     public static volatile boolean showHead = true;
     public static volatile boolean showHealth = true;
+    public static volatile boolean hpBarTop = true;
     public static volatile boolean showDistance = true;
     public static volatile boolean showPlayerName = true;
+    public static volatile boolean showEnemyWeapon = true;
     public static volatile float maxDistance = 400f;
 
-    // 2. Color Settings (defaults: White standard, Green bots, Red alert, Purple rare)
+    // 2. Color Settings (from cryonex_v14_design.json)
+    public static volatile int colorAccent   = Color.parseColor("#FF38BDF8");
+    public static volatile int colorMenuBg   = Color.parseColor("#F212141C");
+    public static volatile int colorHudPly   = Color.parseColor("#E61CBA3C");
+    public static volatile int colorHudBot   = Color.parseColor("#E61E293B");
     public static volatile int colorBox      = Color.WHITE;
     public static volatile int colorBot      = Color.parseColor("#FF4ADE80");
     public static volatile int colorAlert    = Color.parseColor("#FFF87171");
-    public static volatile int colorRare     = Color.parseColor("#FFC084FC");
-    public static volatile int colorLine     = Color.parseColor("#B0C0C5CE");
+    public static volatile int colorRare     = Color.parseColor("#FFFF3838");
+    public static volatile int colorLine     = Color.parseColor("#FF4ADE80");
     public static volatile int colorHead     = Color.WHITE;
     public static volatile int colorSkeleton = Color.parseColor("#FFE2E6EE");
     public static volatile int colorText     = Color.WHITE;
-    public static volatile int colorItem     = Color.parseColor("#FFC084FC");
+    public static volatile int colorItem     = Color.parseColor("#FFC48AFF");
+    public static volatile int colorVehicle  = Color.parseColor("#FF38BDF8");
 
     // 3. Item Settings
     public static volatile boolean showItems = true;
+    public static volatile boolean showItemIcons = true;
     public static volatile boolean showWeapons = true;
     public static volatile boolean showRareItems = true;
     public static volatile boolean showMeds = true;
@@ -55,19 +63,17 @@ public final class CryonexConfig {
 
     // 6. UI Settings
     public static volatile boolean showHudTop = true;
-    public static volatile boolean showBrandFooter = true;
     public static volatile boolean showFps = true;
     public static volatile boolean showCrosshair = false;
     public static volatile boolean crosshairCross = true;
     public static volatile float crosshairSize = 10f;
     public static volatile int menuOpacity = 95;
 
-    // Curated color palette for the Color Picker
     public static final int[] PALETTE = {
             Color.WHITE,
             Color.parseColor("#FF4ADE80"), // Green
-            Color.parseColor("#FFF87171"), // Red
-            Color.parseColor("#FFC084FC"), // Purple
+            Color.parseColor("#FFFF3838"), // Red
+            Color.parseColor("#FFC48AFF"), // Purple
             Color.parseColor("#FF38BDF8"), // Cyan
             Color.parseColor("#FFFACC15"), // Yellow
             Color.parseColor("#FFFB923C"), // Orange
@@ -85,18 +91,24 @@ public final class CryonexConfig {
         lineFromBottom = p.getBoolean("lineFromBottom", false);
         showHead = p.getBoolean("showHead", true);
         showHealth = p.getBoolean("showHealth", true);
+        hpBarTop = p.getBoolean("hpBarTop", true);
         showDistance = p.getBoolean("showDistance", true);
+        showPlayerName = p.getBoolean("showPlayerName", true);
+        showEnemyWeapon = p.getBoolean("showEnemyWeapon", true);
         maxDistance = p.getFloat("maxDistance", 400f);
 
         colorBox = p.getInt("colorBox", Color.WHITE);
         colorBot = p.getInt("colorBot", Color.parseColor("#FF4ADE80"));
-        colorLine = p.getInt("colorLine", Color.parseColor("#B0C0C5CE"));
+        colorLine = p.getInt("colorLine", Color.parseColor("#FF4ADE80"));
         colorHead = p.getInt("colorHead", Color.WHITE);
         colorSkeleton = p.getInt("colorSkeleton", Color.parseColor("#FFE2E6EE"));
         colorText = p.getInt("colorText", Color.WHITE);
-        colorItem = p.getInt("colorItem", Color.parseColor("#FFC084FC"));
+        colorItem = p.getInt("colorItem", Color.parseColor("#FFC48AFF"));
+        colorRare = p.getInt("colorRare", Color.parseColor("#FFFF3838"));
+        colorVehicle = p.getInt("colorVehicle", Color.parseColor("#FF38BDF8"));
 
         showItems = p.getBoolean("showItems", true);
+        showItemIcons = p.getBoolean("showItemIcons", true);
         showWeapons = p.getBoolean("showWeapons", true);
         showRareItems = p.getBoolean("showRareItems", true);
         showMeds = p.getBoolean("showMeds", true);
@@ -114,7 +126,6 @@ public final class CryonexConfig {
         demoMode = p.getBoolean("demoMode", false);
 
         showHudTop = p.getBoolean("showHudTop", true);
-        showBrandFooter = p.getBoolean("showBrandFooter", true);
         showFps = p.getBoolean("showFps", true);
         showCrosshair = p.getBoolean("showCrosshair", false);
         crosshairCross = p.getBoolean("crosshairCross", true);
@@ -131,7 +142,10 @@ public final class CryonexConfig {
                 .putBoolean("lineFromBottom", lineFromBottom)
                 .putBoolean("showHead", showHead)
                 .putBoolean("showHealth", showHealth)
+                .putBoolean("hpBarTop", hpBarTop)
                 .putBoolean("showDistance", showDistance)
+                .putBoolean("showPlayerName", showPlayerName)
+                .putBoolean("showEnemyWeapon", showEnemyWeapon)
                 .putFloat("maxDistance", maxDistance)
                 .putInt("colorBox", colorBox)
                 .putInt("colorBot", colorBot)
@@ -140,7 +154,10 @@ public final class CryonexConfig {
                 .putInt("colorSkeleton", colorSkeleton)
                 .putInt("colorText", colorText)
                 .putInt("colorItem", colorItem)
+                .putInt("colorRare", colorRare)
+                .putInt("colorVehicle", colorVehicle)
                 .putBoolean("showItems", showItems)
+                .putBoolean("showItemIcons", showItemIcons)
                 .putBoolean("showWeapons", showWeapons)
                 .putBoolean("showRareItems", showRareItems)
                 .putBoolean("showMeds", showMeds)
@@ -155,7 +172,6 @@ public final class CryonexConfig {
                 .putBoolean("smoothTracking", smoothTracking)
                 .putBoolean("demoMode", demoMode)
                 .putBoolean("showHudTop", showHudTop)
-                .putBoolean("showBrandFooter", showBrandFooter)
                 .putBoolean("showFps", showFps)
                 .putBoolean("showCrosshair", showCrosshair)
                 .putBoolean("crosshairCross", crosshairCross)

@@ -1,6 +1,7 @@
 package com.main;
 
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -9,6 +10,7 @@ import android.os.Bundle;
 import android.provider.Settings;
 import android.widget.Button;
 import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -17,11 +19,8 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 
 import com.cryonex.app.R;
-import top.niunaijun.blackbox.BlackBoxCore;
 
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.InputStream;
 
 public class MainActivity extends AppCompatActivity {
     public static final String PUBG_GLOBAL_PKG = "com.tencent.ig";
@@ -32,38 +31,55 @@ public class MainActivity extends AppCompatActivity {
     private boolean selectedNonRoot = false;
     private RadioButton rb64;
     private RadioButton rb32;
+    private TextView txtRoot;
+    private TextView txtDaemon;
+    private Button btnStart;
+    private Button btnUpdateDaemon;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
-        TextView txtRoot = findViewById(R.id.txtRootStatus);
+        txtRoot = findViewById(R.id.txtRootStatus);
         TextView txtPubg = findViewById(R.id.txtPubgStatus);
         TextView txtAbi = findViewById(R.id.txtAbiStatus);
+        txtDaemon = findViewById(R.id.txtDaemonStatus);
+        RadioGroup radioMode = findViewById(R.id.radioMode);
+        RadioButton rbRootMode = findViewById(R.id.rbRootMode);
+        RadioButton rbNonRootMode = findViewById(R.id.rbNonRootMode);
         rb64 = findViewById(R.id.rb64);
         rb32 = findViewById(R.id.rb32);
-        Button btnStart = findViewById(R.id.btnStart);
+        btnStart = findViewById(R.id.btnStart);
         Button btnStop = findViewById(R.id.btnStop);
+        btnUpdateDaemon = findViewById(R.id.btnUpdateDaemon);
+        Button btnTelegram = findViewById(R.id.btnTelegram);
 
-        // 1. Ask user to choose Root vs Non-Root mode on launch
-        new AlertDialog.Builder(this)
-                .setTitle("Select Cryonex Mode")
-                .setCancelable(false)
-                .setItems(new String[]{"Root Mode (Standard Floating Menu)", "Non-Root Mode (Virtual Space + Start Game)"}, (d, which) -> {
-                    selectedNonRoot = (which == 1);
-                    if (selectedNonRoot) {
-                        btnStart.setText("START GAME (NON-ROOT)");
-                        txtRoot.setText("Non-Root Virtual");
-                        txtRoot.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
-                    } else {
-                        btnStart.setText("START ESP (ROOT)");
-                        refreshRootStatus(txtRoot, true);
-                    }
-                })
-                .show();
+        SharedPreferences prefs = getSharedPreferences("cryonex_prefs", MODE_PRIVATE);
+        if (daemonPath == null || daemonPath.isEmpty()) {
+            daemonPath = prefs.getString("daemonPath", "");
+        }
+        String daemonSrc = prefs.getString("daemonSource", "Ready");
+        txtDaemon.setText(daemonSrc);
+        txtDaemon.setTextColor(ContextCompat.getColor(this,
+                "Missing".equals(daemonSrc) ? R.color.cx_err : R.color.cx_ok));
 
-        // 2. Auto-detect PUBG Mobile Global (com.tencent.ig) version & ABI
+        selectedNonRoot = prefs.getBoolean("nonRootMode", false);
+        if (selectedNonRoot) {
+            rbNonRootMode.setChecked(true);
+            applyModeUi(true, false);
+        } else {
+            rbRootMode.setChecked(true);
+            applyModeUi(false, false);
+        }
+
+        radioMode.setOnCheckedChangeListener((group, checkedId) -> {
+            selectedNonRoot = (checkedId == R.id.rbNonRootMode);
+            prefs.edit().putBoolean("nonRootMode", selectedNonRoot).apply();
+            applyModeUi(selectedNonRoot, !selectedNonRoot);
+        });
+
+        // Auto-detect PUBG Mobile Global (com.tencent.ig) version & ABI
         try {
             PackageInfo info = getPackageManager().getPackageInfo(PUBG_GLOBAL_PKG, 0);
             hasPubg = true;
@@ -80,7 +96,8 @@ public class MainActivity extends AppCompatActivity {
             hasPubg = false;
             txtPubg.setText("Not Installed");
             txtPubg.setTextColor(ContextCompat.getColor(this, R.color.cx_err));
-            txtAbi.setText("—");
+            txtAbi.setText(Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0
+                    ? Build.SUPPORTED_ABIS[0] : "—");
         }
 
         btnStart.setOnClickListener(v -> {
@@ -97,21 +114,28 @@ public class MainActivity extends AppCompatActivity {
             }
 
             String assetName = rb64.isChecked() ? "sock64" : "sock";
-            File out = extractAsset(assetName);
-            if (out == null) {
-                Toast.makeText(this, "Failed to extract " + assetName, Toast.LENGTH_SHORT).show();
+            File daemonFile = new File(getFilesDir(), assetName);
+            if (!daemonFile.exists() || daemonFile.length() < 1024) {
+                try {
+                    daemonFile = ArchiveExtractor.extractAssetExecutable(this, assetName, assetName);
+                } catch (Exception e) {
+                    Toast.makeText(this, "Daemon missing! Tap UPDATE DAEMON first.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+            } else {
+                //noinspection ResultOfMethodCallIgnored
+                daemonFile.setExecutable(true, false);
+            }
+
+            daemonPath = daemonFile.getAbsolutePath();
+            if (!selectedNonRoot && !hasRoot) {
+                showRootDialog();
                 return;
             }
-            daemonPath = out.getAbsolutePath();
-            boolean nonRootMode = selectedNonRoot;
-            if (!nonRootMode && !hasRoot) {
-                Toast.makeText(this, "Root access required for Root Mode!", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
-                    .edit()
+
+            prefs.edit()
                     .putString("daemonPath", daemonPath)
-                    .putBoolean("nonRootMode", nonRootMode)
+                    .putBoolean("nonRootMode", selectedNonRoot)
                     .apply();
 
             Intent floatIntent = new Intent(this, FloatLogo.class);
@@ -121,32 +145,82 @@ public class MainActivity extends AppCompatActivity {
                 startService(floatIntent);
             }
 
-            if (nonRootMode) {
+            if (selectedNonRoot) {
                 startService(new Intent(this, Overlay.class));
-                Toast.makeText(this, "Launching PUBG in Non-Root Virtual Space...", Toast.LENGTH_SHORT).show();
-                new Thread(() -> {
-                    try {
-                        if (!BlackBoxCore.get().isInstalled(PUBG_GLOBAL_PKG, 0)) {
-                            BlackBoxCore.get().installPackageAsUser(PUBG_GLOBAL_PKG, 0);
-                        }
-                        BlackBoxCore.get().launchApk(PUBG_GLOBAL_PKG, 0);
-                    } catch (Throwable t) {
-                        runOnUiThread(() -> Toast.makeText(this, "Virtual launch error: " + t.getMessage(), Toast.LENGTH_LONG).show());
-                    }
-                }).start();
+                Toast.makeText(this, "Cryonex V1.4 started (Non-Root)", Toast.LENGTH_SHORT).show();
             } else {
-                Toast.makeText(this, "Cryonex floating menu started (Root)", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Cryonex V1.4 floating menu started", Toast.LENGTH_SHORT).show();
             }
         });
 
         btnStop.setOnClickListener(v -> {
             stopService(new Intent(this, FloatLogo.class));
+            stopService(new Intent(this, FloatAimbot.class));
             stopService(new Intent(this, Overlay.class));
             Toast.makeText(this, "Cryonex overlay stopped", Toast.LENGTH_SHORT).show();
         });
+
+        btnUpdateDaemon.setOnClickListener(v -> downloadDaemonFromServer());
+
+        btnTelegram.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(SplashActivity.safeTelegramUrl())));
+            } catch (Exception e) {
+                Toast.makeText(this, "Telegram: https://t.me/CryonexPubg", Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
-    private void refreshRootStatus(TextView txtRoot, boolean showPopupIfDenied) {
+    private void applyModeUi(boolean nonRoot, boolean showPopupIfDenied) {
+        if (nonRoot) {
+            btnStart.setText("START CRYONEX (NON-ROOT)");
+            txtRoot.setText("Virtual Mode");
+            txtRoot.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
+        } else {
+            btnStart.setText("START CRYONEX ESP");
+            refreshRootStatus(showPopupIfDenied);
+        }
+    }
+
+    private void downloadDaemonFromServer() {
+        String assetName = rb64.isChecked() ? "sock64" : "sock";
+        String url = SplashActivity.safeDaemonBaseUrl() + assetName;
+        btnUpdateDaemon.setEnabled(false);
+        btnUpdateDaemon.setText("DOWNLOADING...");
+        txtDaemon.setText("Syncing...");
+        txtDaemon.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
+
+        new Thread(() -> {
+            try {
+                File f = ArchiveExtractor.downloadExecutable(this, url, assetName,
+                        (pct, dl, total) -> runOnUiThread(() -> {
+                            if (pct >= 0) btnUpdateDaemon.setText(pct + "%");
+                        }));
+                daemonPath = f.getAbsolutePath();
+                getSharedPreferences("cryonex_prefs", MODE_PRIVATE).edit()
+                        .putString("daemonPath", daemonPath)
+                        .putString("daemonSource", "Remote (GitHub)")
+                        .apply();
+                runOnUiThread(() -> {
+                    btnUpdateDaemon.setEnabled(true);
+                    btnUpdateDaemon.setText("UPDATE DAEMON");
+                    txtDaemon.setText("Remote (GitHub)");
+                    txtDaemon.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
+                    Toast.makeText(this, "Downloaded " + assetName + " successfully!", Toast.LENGTH_SHORT).show();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    btnUpdateDaemon.setEnabled(true);
+                    btnUpdateDaemon.setText("UPDATE DAEMON");
+                    txtDaemon.setText("Bundled / Offline");
+                    txtDaemon.setTextColor(ContextCompat.getColor(this, R.color.cx_silver));
+                    Toast.makeText(this, "Server download failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                });
+            }
+        }).start();
+    }
+
+    private void refreshRootStatus(boolean showPopupIfDenied) {
         txtRoot.setText("Checking...");
         txtRoot.setTextColor(ContextCompat.getColor(this, R.color.cx_silver));
         new Thread(() -> {
@@ -160,21 +234,21 @@ public class MainActivity extends AppCompatActivity {
                     txtRoot.setText("DENIED");
                     txtRoot.setTextColor(ContextCompat.getColor(this, R.color.cx_err));
                     if (showPopupIfDenied) {
-                        showRootDialog(txtRoot);
+                        showRootDialog();
                     }
                 }
             });
         }).start();
     }
 
-    private void showRootDialog(TextView txtRoot) {
+    private void showRootDialog() {
         new AlertDialog.Builder(this)
                 .setTitle("Root Access Required")
-                .setMessage("Cryonex requires Root (su) permission to run.\n\n" +
+                .setMessage("Cryonex requires Root (su) permission in Root Mode.\n\n" +
                         "• Magisk / APatch: Tap 'Grant Access' to trigger the superuser prompt.\n" +
-                        "• KernelSU / KernelSU Next: Enable Cryonex in KernelSU Manager, then tap 'Grant Access'.")
+                        "• KernelSU: Enable Cryonex in KernelSU Manager, then tap 'Grant Access'.")
                 .setCancelable(false)
-                .setPositiveButton("Grant Access", (d, w) -> refreshRootStatus(txtRoot, true))
+                .setPositiveButton("Grant Access", (d, w) -> refreshRootStatus(true))
                 .setNegativeButton("Later", (d, w) -> d.dismiss())
                 .show();
     }
@@ -189,23 +263,6 @@ public class MainActivity extends AppCompatActivity {
             return false;
         } finally {
             if (p != null) p.destroy();
-        }
-    }
-
-    private File extractAsset(String name) {
-        File outFile = new File(getFilesDir(), name);
-        try (InputStream in = getAssets().open(name);
-             FileOutputStream out = new FileOutputStream(outFile)) {
-            byte[] buf = new byte[8192];
-            int len;
-            while ((len = in.read(buf)) != -1) {
-                out.write(buf, 0, len);
-            }
-            outFile.setExecutable(true, false);
-            return outFile;
-        } catch (Exception e) {
-            e.printStackTrace();
-            return null;
         }
     }
 }

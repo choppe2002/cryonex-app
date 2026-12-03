@@ -8,10 +8,12 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -20,6 +22,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 static void LogMsg(const char* msg) {
@@ -89,25 +92,160 @@ static void ReadFString(pid_t pid, uintptr_t fstrAddr, char* out, size_t maxLen)
     out[pos] = '\0';
 }
 
-// World-space position via ComponentToWorld (works even inside vehicles); falls back to RelativeLocation.
-static bool ReadActorWorldPos(pid_t pid, uintptr_t actor, Vec3& outPos) {
-    uintptr_t root = 0;
-    if (!Memory::Read(pid, actor + Offsets::RootComponent, root) || !Memory::IsValidPtr(root)) return false;
+static bool IsValidWorldPos(const Vec3& v) {
+    if (!IsFiniteVec3(v)) return false;
+    if (std::fabs(v.x) > 2000000.0f || std::fabs(v.y) > 2000000.0f || std::fabs(v.z) > 2000000.0f) return false;
+    return (std::fabs(v.x) > 1.0f || std::fabs(v.y) > 1.0f);
+}
+
+static bool IsValidTransform(const FTransform& t) {
+    if (!IsValidWorldPos(t.translation)) return false;
+    if (!std::isfinite(t.rotation.x) || !std::isfinite(t.rotation.y) ||
+        !std::isfinite(t.rotation.z) || !std::isfinite(t.rotation.w)) return false;
+    float qLenSq = t.rotation.x * t.rotation.x + t.rotation.y * t.rotation.y
+                 + t.rotation.z * t.rotation.z + t.rotation.w * t.rotation.w;
+    if (qLenSq < 0.70f || qLenSq > 1.35f) return false;
+    if (!IsFiniteVec3(t.scale3d)) return false;
+    if (t.scale3d.x < 0.01f || t.scale3d.x > 100.0f ||
+        t.scale3d.y < 0.01f || t.scale3d.y > 100.0f ||
+        t.scale3d.z < 0.01f || t.scale3d.z > 100.0f) return false;
+    return true;
+}
+
+static bool ReadCompWorldPos(pid_t pid, uintptr_t comp, Vec3& outPos) {
+    if (!Memory::IsValidPtr(comp)) return false;
+
+    // Check AttachParent (0x0188): unattached world actors have exact world position in RelativeLocation (0x01E4).
+    uintptr_t parent = 0;
+    bool hasParent = Memory::Read(pid, comp + Offsets::AttachParent, parent) && Memory::IsValidPtr(parent);
+
+    if (!hasParent) {
+        Vec3 rel{};
+        if (Memory::Read(pid, comp + Offsets::RelativeLocation, rel) && IsValidWorldPos(rel)) {
+            outPos = rel;
+            return true;
+        }
+    }
 
     if (Offsets::ComponentToWorld != 0) {
         FTransform ctw{};
-        if (Memory::Read(pid, root + Offsets::ComponentToWorld, ctw)
-            && IsFiniteVec3(ctw.translation)
-            && (std::fabs(ctw.translation.x) > 1.0f || std::fabs(ctw.translation.y) > 1.0f)
-            && std::fabs(ctw.scale3d.x) > 0.01f && std::fabs(ctw.scale3d.x) < 100.0f) {
+        if (Memory::Read(pid, comp + Offsets::ComponentToWorld, ctw) && IsValidTransform(ctw)) {
             outPos = ctw.translation;
             return true;
         }
     }
-    if (Memory::Read(pid, root + Offsets::RelativeLocation, outPos)
-        && IsFiniteVec3(outPos)
-        && (std::fabs(outPos.x) > 1.0f || std::fabs(outPos.y) > 1.0f)) {
+
+    // If attached and ComponentToWorld wasn't readable, walk up AttachParent chain to root world pos
+    uintptr_t cur = parent;
+    for (int hop = 0; hop < 4 && Memory::IsValidPtr(cur); ++hop) {
+        uintptr_t nextP = 0;
+        bool hasNext = Memory::Read(pid, cur + Offsets::AttachParent, nextP) && Memory::IsValidPtr(nextP);
+        if (!hasNext) {
+            Vec3 rel{};
+            if (Memory::Read(pid, cur + Offsets::RelativeLocation, rel) && IsValidWorldPos(rel)) {
+                outPos = rel;
+                return true;
+            }
+        }
+        FTransform ctw{};
+        if (Offsets::ComponentToWorld != 0 &&
+            Memory::Read(pid, cur + Offsets::ComponentToWorld, ctw) && IsValidTransform(ctw)) {
+            outPos = ctw.translation;
+            return true;
+        }
+        if (nextP == cur) break;
+        cur = nextP;
+    }
+
+    Vec3 rel{};
+    if (Memory::Read(pid, comp + Offsets::RelativeLocation, rel) && IsValidWorldPos(rel)) {
+        outPos = rel;
         return true;
+    }
+    return false;
+}
+
+static bool ReadActorWorldPos(pid_t pid, uintptr_t actor, Vec3& outPos) {
+    uintptr_t root = 0;
+    if (Memory::Read(pid, actor + Offsets::RootComponent, root) && ReadCompWorldPos(pid, root, outPos)) {
+        return true;
+    }
+    return false;
+}
+
+static bool ReadVehicleWorldPos(pid_t pid, uintptr_t veh, Vec3& outPos) {
+    if (ReadActorWorldPos(pid, veh, outPos)) return true;
+    uintptr_t vMesh = 0;
+    if (Offsets::VehicleMesh != 0 && Memory::Read(pid, veh + Offsets::VehicleMesh, vMesh) &&
+        ReadCompWorldPos(pid, vMesh, outPos)) {
+        return true;
+    }
+    return false;
+}
+
+// Consistent player world position (on-foot AND seated/driving inside vehicles) without Z-jump jitter.
+static bool ReadPlayerWorldPos(pid_t pid, uintptr_t actor, float halfH, Vec3& outPos, bool& outInVehicle) {
+    outInVehicle = false;
+    uintptr_t curVeh = 0;
+    if (Offsets::CurrentVehicle != 0 &&
+        Memory::Read(pid, actor + Offsets::CurrentVehicle, curVeh) &&
+        Memory::IsValidPtr(curVeh)) {
+        outInVehicle = true;
+        Vec3 vehPos{};
+        bool hasVehPos = ReadVehicleWorldPos(pid, curVeh, vehPos);
+
+        // Prefer player Mesh ComponentToWorld if valid and near the vehicle (exact seat position)
+        uintptr_t mesh = 0;
+        if (Offsets::Mesh != 0 && Memory::Read(pid, actor + Offsets::Mesh, mesh) && Memory::IsValidPtr(mesh)) {
+            FTransform ctw{};
+            if (Memory::Read(pid, mesh + Offsets::ComponentToWorld, ctw) && IsValidTransform(ctw)) {
+                Vec3 seatPos = { ctw.translation.x, ctw.translation.y, ctw.translation.z + halfH };
+                if (!hasVehPos || DistMeters(seatPos, vehPos) < 12.0f) {
+                    outPos = seatPos;
+                    return true;
+                }
+            }
+        }
+        // Fallback: vehicle world position (works even when distant player Mesh is LOD-culled!)
+        if (hasVehPos) {
+            outPos = { vehPos.x, vehPos.y, vehPos.z + 95.0f };
+            return true;
+        }
+    }
+
+    // On-foot: RootComponent RelativeLocation is already at capsule center (zero Z-jump!)
+    uintptr_t root = 0;
+    if (Memory::Read(pid, actor + Offsets::RootComponent, root) && Memory::IsValidPtr(root)) {
+        uintptr_t parent = 0;
+        bool attached = Memory::Read(pid, root + Offsets::AttachParent, parent) && Memory::IsValidPtr(parent);
+        if (!attached) {
+            Vec3 rel{};
+            if (Memory::Read(pid, root + Offsets::RelativeLocation, rel) && IsValidWorldPos(rel)) {
+                outPos = rel;
+                return true;
+            }
+        }
+    }
+
+    // Fallback: Mesh ComponentToWorld shifted by +halfH
+    uintptr_t mesh = 0;
+    if (Offsets::Mesh != 0 && Memory::Read(pid, actor + Offsets::Mesh, mesh) && Memory::IsValidPtr(mesh)) {
+        FTransform ctw{};
+        if (Memory::Read(pid, mesh + Offsets::ComponentToWorld, ctw) && IsValidTransform(ctw)) {
+            outPos = { ctw.translation.x, ctw.translation.y, ctw.translation.z + halfH };
+            return true;
+        }
+    }
+
+    return ReadActorWorldPos(pid, actor, outPos);
+}
+
+// Safe check for PickUpWrapperActor::bCanBePickUp (0x614) & bHasBeenPickedUp (0x615)
+static bool IsItemPickedUp(pid_t pid, uintptr_t actor) {
+    uint8_t canPick = 1, pickedUp = 0;
+    if (Memory::Read(pid, actor + Offsets::bCanBePickUp, canPick) &&
+        Memory::Read(pid, actor + Offsets::bHasBeenPickedUp, pickedUp)) {
+        return (canPick == 0 && pickedUp == 1);
     }
     return false;
 }
@@ -137,6 +275,50 @@ struct CachedWorldObj {
     char label[19]{};
 };
 
+static void FormatVehicleLabel(const std::string& low, const std::string& raw, char outLabel[19]) {
+    struct VEntry { const char* key; const char* label; };
+    static constexpr VEntry kVehicles[] = {
+        {"uaz", "UAZ"}, {"dacia", "Dacia"}, {"buggy", "Buggy"},
+        {"motorcyclecart", "Sidecar"}, {"motocyclecart", "Sidecar"},
+        {"motorcycle", "Bike"}, {"motocycle", "Bike"}, {"bike", "Bike"},
+        {"brdm", "BRDM"}, {"coupe", "Coupe"}, {"mirado", "Mirado"},
+        {"rony", "Rony"}, {"ladaniva", "Niva"}, {"minibus", "MiniBus"},
+        {"pickup_0", "Pickup"}, {"pickup", "Pickup"}, {"tuk", "Tukshai"},
+        {"monster", "Monster"}, {"bigfoot", "Monster"}, {"snowmobile", "Snowmobile"},
+        {"snowbike", "Snowbike"}, {"scooter", "Scooter"}, {"pg117", "Boat"},
+        {"boat", "Boat"}, {"aquarail", "Aquarail"}, {"glider", "Glider"},
+        {"bicycle", "Bicycle"}, {"atv", "ATV"}, {"utv", "UTV"},
+        {"porter", "Porter"}, {"blanc", "Blanc"}, {"pillar", "Pillar"},
+    };
+    for (const auto& v : kVehicles) {
+        if (low.find(v.key) != std::string::npos) {
+            strncpy(outLabel, v.label, 18);
+            outLabel[18] = '\0';
+            return;
+        }
+    }
+    // Clean Blueprint class name fallback (e.g. BP_VH_Foo_C -> Foo)
+    std::string s = raw;
+    if (s.rfind("BP_", 0) == 0) s = s.substr(3);
+    if (s.rfind("VH_", 0) == 0) s = s.substr(3);
+    if (s.rfind("Vehicle_", 0) == 0) s = s.substr(8);
+    size_t cut = s.rfind("_C");
+    if (cut != std::string::npos && cut > 0) s = s.substr(0, cut);
+    if (s.empty()) s = "Vehicle";
+    strncpy(outLabel, s.c_str(), 18);
+    outLabel[18] = '\0';
+}
+
+static uint8_t CategoryFromItemId(int32_t id) {
+    if (id >= 100000 && id < 200000) return 0; // Weapons
+    if (id >= 200000 && id < 300000) return 3; // Attachments / Scopes
+    if (id >= 300000 && id < 400000) return 0; // Ammo
+    if (id >= 400000 && id < 500000) return 1; // Outfits / Ghillie
+    if (id >= 500000 && id < 600000) return 3; // Bags / Helmets / Vests
+    if (id >= 600000 && id < 700000) return 2; // Meds / Boosts
+    return 0;
+}
+
 static ClassMeta ClassifyClassName(const std::string& nm) {
     ClassMeta meta{};
     if (nm.empty() || nm.rfind("Default__", 0) == 0) return meta;
@@ -148,7 +330,10 @@ static ClassMeta ClassifyClassName(const std::string& nm) {
     }
     if (low.find("playerpawn") != std::string::npos ||
         low.find("playercharacter") != std::string::npos ||
-        low.find("aiplayer") != std::string::npos) {
+        low.find("aiplayer") != std::string::npos ||
+        low.find("stextracharacter") != std::string::npos ||
+        low.find("stextrabasecharacter") != std::string::npos ||
+        low.find("uaecharacter") != std::string::npos) {
         meta.kind = ActorKind::PLAYER;
         return meta;
     }
@@ -175,30 +360,30 @@ static ClassMeta ClassifyClassName(const std::string& nm) {
         strncpy(meta.label, "STUN", 18); return meta;
     }
 
-    // Vehicles
-    if (low.find("vh_") != std::string::npos || low.find("vehicle_") != std::string::npos ||
-        low.find("mirado_") != std::string::npos || low.find("rony_") != std::string::npos ||
-        low.find("ladaniva_") != std::string::npos || low.find("aquarail_") != std::string::npos ||
-        low.find("pickup_02") != std::string::npos) {
-        meta.kind = ActorKind::VEHICLE;
-        meta.category = 4;
-        struct VEntry { const char* key; const char* label; };
-        static constexpr VEntry kVehicles[] = {
-            {"uaz", "UAZ"}, {"dacia", "Dacia"}, {"buggy", "Buggy"},
-            {"motorcyclecart", "Sidecar"}, {"motorcycle", "Bike"}, {"bike", "Bike"},
-            {"brdm", "BRDM"}, {"coupe", "Coupe"}, {"mirado", "Mirado"},
-            {"rony", "Rony"}, {"ladaniva", "Niva"}, {"minibus", "MiniBus"},
-            {"pickup_02", "Pickup"}, {"tuk", "Tukshai"}, {"monster", "Monster"},
-            {"snowmobile", "Snowmobile"}, {"snowbike", "Snowbike"}, {"scooter", "Scooter"},
-            {"pg117", "Boat"}, {"aquarail", "Aquarail"}, {"glider", "Glider"},
-        };
-        const char* chosen = "Vehicle";
-        for (const auto& v : kVehicles) {
-            if (low.find(v.key) != std::string::npos) { chosen = v.label; break; }
+    // Vehicles (checked BEFORE pickups so PickUp_01/02/03/04 trucks are never stolen as loot!)
+    if (low.find("stextravehicle") != std::string::npos || low.find("wheeledvehicle") != std::string::npos ||
+        low.find("vh_") != std::string::npos || low.find("vehicle_") != std::string::npos ||
+        low.find("mirado") != std::string::npos || low.find("rony_") != std::string::npos ||
+        low.find("ladaniva") != std::string::npos || low.find("aquarail") != std::string::npos ||
+        low.find("pickup_0") != std::string::npos || low.find("buggy") != std::string::npos ||
+        low.find("dacia") != std::string::npos || low.find("uaz") != std::string::npos ||
+        low.find("couperb") != std::string::npos || low.find("brdm") != std::string::npos ||
+        low.find("scooter") != std::string::npos || low.find("motocycle") != std::string::npos ||
+        low.find("motorcycle") != std::string::npos || low.find("minibus") != std::string::npos ||
+        low.find("pg117") != std::string::npos || low.find("snowbike") != std::string::npos ||
+        low.find("snowmobile") != std::string::npos || low.find("tuk_") != std::string::npos ||
+        low.find("glider") != std::string::npos || low.find("bigfoot") != std::string::npos ||
+        low.find("monstertruck") != std::string::npos || low.find("porter_") != std::string::npos) {
+        // Exclude AnimInstances, Components, Controllers, and Strategies
+        if (low.find("anim") == std::string::npos && low.find("component") == std::string::npos &&
+            low.find("controller") == std::string::npos && low.find("strategy") == std::string::npos &&
+            low.find("wheel") == std::string::npos && low.find("manager") == std::string::npos &&
+            low.find("spawner") == std::string::npos && low.find("handle") == std::string::npos) {
+            meta.kind = ActorKind::VEHICLE;
+            meta.category = 4;
+            FormatVehicleLabel(low, nm, meta.label);
+            return meta;
         }
-        strncpy(meta.label, chosen, 18);
-        meta.label[18] = '\0';
-        return meta;
     }
 
     // DeathBox / AirDrop / Crate
@@ -212,12 +397,90 @@ static ClassMeta ClassifyClassName(const std::string& nm) {
     }
 
     // Loot / Ground weapons / PickUpWrapperActor
-    if (low.find("pickup") != std::string::npos || low.find("_wrapper_c") != std::string::npos) {
-        meta.kind = ActorKind::PICKUP;
-        LookupItemByClassLower(low, meta.category, meta.label, meta.itemId);
-        return meta;
+    if (low.find("pickupwrapperactor") != std::string::npos || low.find("pickup") != std::string::npos ||
+        low.find("_wrapper_c") != std::string::npos || low.find("bp_ammo_") != std::string::npos ||
+        low.find("bp_mzj_") != std::string::npos || low.find("bp_qk_") != std::string::npos ||
+        low.find("bp_qt_") != std::string::npos || low.find("bp_dj_") != std::string::npos ||
+        low.find("bp_wb_") != std::string::npos) {
+        if (low.find("component") == std::string::npos && low.find("proxy") == std::string::npos &&
+            low.find("manager") == std::string::npos && low.find("area") == std::string::npos) {
+            meta.kind = ActorKind::PICKUP;
+            LookupItemByClassLower(low, meta.category, meta.label, meta.itemId);
+            return meta;
+        }
     }
 
+    return meta;
+}
+
+// Walks UStruct::SuperStruct (0x0030) up to 10 levels so ANY Blueprint vehicle/pickup/player subclass is detected!
+static ClassMeta ClassifyClassWithSuper(pid_t pid, uintptr_t gNames, uintptr_t cls) {
+    ClassMeta meta{};
+    if (!gNames || !Memory::IsValidPtr(cls)) return meta;
+
+    int32_t clsNameIdx = 0;
+    std::string leafName;
+    if (Memory::Read(pid, cls + Offsets::UObjectName, clsNameIdx)) {
+        leafName = GetFName(pid, gNames, clsNameIdx);
+        meta = ClassifyClassName(leafName);
+        if (meta.kind != ActorKind::IGNORE) return meta;
+    }
+
+    std::string leafLow = ToLowerAscii(leafName);
+    uintptr_t cur = cls;
+    for (int depth = 0; depth < 10; ++depth) {
+        uintptr_t superCls = 0;
+        if (!Memory::Read(pid, cur + Offsets::UStructSuperStruct, superCls) ||
+            !Memory::IsValidPtr(superCls) || superCls == cur) {
+            break;
+        }
+        cur = superCls;
+        int32_t sIdx = 0;
+        if (!Memory::Read(pid, cur + Offsets::UObjectName, sIdx)) break;
+        std::string sName = GetFName(pid, gNames, sIdx);
+        if (sName.empty()) break;
+        if (sName == "Actor" || sName == "Object" || sName == "Pawn") break;
+
+        if (sName == "STExtraVehicleBase" || sName == "STExtraWheeledVehicle" ||
+            sName == "STExtraMotorVehicle" || sName == "WheeledVehicle") {
+            meta.kind = ActorKind::VEHICLE;
+            meta.category = 4;
+            FormatVehicleLabel(leafLow, leafName, meta.label);
+            return meta;
+        }
+        if (sName == "AirDropBoxActor" || sName == "AirDropListWrapperActor") {
+            meta.kind = ActorKind::BOX;
+            meta.category = 1;
+            strncpy(meta.label, "AirDrop", 18);
+            return meta;
+        }
+        if (sName == "PickUpListWrapperActor") {
+            meta.kind = ActorKind::BOX;
+            meta.category = 1;
+            strncpy(meta.label, "Death Box", 18);
+            return meta;
+        }
+        if (sName == "PickUpWrapperActor" || sName == "BatchPickupWrapperActor" ||
+            sName == "MultiPickUpWrapperActor") {
+            meta.kind = ActorKind::PICKUP;
+            LookupItemByClassLower(leafLow, meta.category, meta.label, meta.itemId);
+            return meta;
+        }
+        if (sName == "STExtraCharacter" || sName == "STExtraBaseCharacter" || sName == "UAECharacter") {
+            meta.kind = ActorKind::PLAYER;
+            return meta;
+        }
+        if (sName == "PlayerCameraManager" || sName == "STExtraPlayerCameraManager") {
+            meta.kind = ActorKind::CAMERA;
+            return meta;
+        }
+        if (sName == "EliteProjectile" || sName == "STExtraProjectileBase") {
+            meta.kind = ActorKind::GRENADE;
+            meta.category = 5;
+            strncpy(meta.label, "GRENADE", 18);
+            return meta;
+        }
+    }
     return meta;
 }
 
@@ -240,7 +503,9 @@ static std::atomic<bool> gRunning{true};
 
 static void ScannerThread() {
     std::unordered_map<uintptr_t, ClassMeta> classCache;
+    std::vector<uintptr_t> levelList;
     std::vector<uintptr_t> actorsBuf;
+    std::unordered_set<uintptr_t> seenActors;
     pid_t pid = -1;
     uintptr_t ue4 = 0;
     uintptr_t gNames = 0;
@@ -294,7 +559,7 @@ static void ScannerThread() {
             gState.grenades.clear();
         }
 
-        // Resolve exact localPawn & PlayerCameraManager via GameInstance -> LocalPlayers[0] -> PlayerController
+        // Direct localPawn & PlayerCameraManager via GameInstance -> LocalPlayers[0] -> PlayerController
         uintptr_t localPawn = 0, directCam = 0, gameInst = 0, lpArr = 0, lp0 = 0, pc = 0;
         if (Memory::Read(pid, viewport + Offsets::ViewportGameInst, gameInst) && Memory::IsValidPtr(gameInst) &&
             Memory::Read(pid, gameInst + Offsets::LocalPlayers, lpArr) && Memory::Read(pid, lpArr, lp0) &&
@@ -304,20 +569,20 @@ static void ScannerThread() {
             Memory::Read(pid, pc + Offsets::PlayerCameraManager, directCam);
         }
 
-        // Read ULevel::Actors (0xA0) directly — fast (<2ms) and contains ONLY live actors in the current world
-        uintptr_t actorsPtr = 0;
-        int32_t actorsCount = 0;
-        if (!Memory::Read(pid, pLevel + Offsets::ULevelActors, actorsPtr) ||
-            !Memory::Read(pid, pLevel + Offsets::ULevelActors + 8, actorsCount) ||
-            !Memory::IsValidPtr(actorsPtr) || actorsCount <= 0 || actorsCount > 8192) {
-            usleep(200000);
-            continue;
-        }
-
-        actorsBuf.resize(static_cast<size_t>(actorsCount));
-        if (!ReadBytes(pid, actorsPtr, actorsBuf.data(), static_cast<size_t>(actorsCount) * sizeof(uintptr_t))) {
-            usleep(150000);
-            continue;
+        // Collect PersistentLevel + all Streaming Sub-Levels from UWorld::Levels (0x0440)
+        levelList.clear();
+        levelList.push_back(pLevel);
+        uintptr_t lvlsPtr = 0;
+        int32_t lvlsCount = 0;
+        if (Memory::Read(pid, uWorld + Offsets::UWorldLevels, lvlsPtr) &&
+            Memory::Read(pid, uWorld + Offsets::UWorldLevels + 8, lvlsCount) &&
+            Memory::IsValidPtr(lvlsPtr) && lvlsCount > 0 && lvlsCount <= 128) {
+            std::vector<uintptr_t> tmpLvls(static_cast<size_t>(lvlsCount));
+            if (ReadBytes(pid, lvlsPtr, tmpLvls.data(), static_cast<size_t>(lvlsCount) * sizeof(uintptr_t))) {
+                for (uintptr_t lv : tmpLvls) {
+                    if (Memory::IsValidPtr(lv) && lv != pLevel) levelList.push_back(lv);
+                }
+            }
         }
 
         uintptr_t bestCam = Memory::IsValidPtr(directCam) ? directCam : 0;
@@ -327,83 +592,92 @@ static void ScannerThread() {
         std::vector<CachedWorldObj> freshItems;
         std::vector<CachedWorldObj> freshGrenades;
         freshPlayers.reserve(64);
-        freshVehicles.reserve(48);
-        freshItems.reserve(256);
-        freshGrenades.reserve(16);
+        freshVehicles.reserve(64);
+        freshItems.reserve(512);
+        freshGrenades.reserve(32);
+        seenActors.clear();
 
-        for (int32_t i = 0; i < actorsCount; ++i) {
-            uintptr_t obj = actorsBuf[i];
-            if (!Memory::IsValidPtr(obj)) continue;
-            uintptr_t cls = 0;
-            if (!Memory::Read(pid, obj + Offsets::UObjectClass, cls) || !Memory::IsValidPtr(cls)) continue;
-
-            auto it = classCache.find(cls);
-            if (it == classCache.end()) {
-                ClassMeta meta{};
-                int32_t clsNameIdx = 0;
-                if (gNames && Memory::Read(pid, cls + Offsets::UObjectName, clsNameIdx)) {
-                    meta = ClassifyClassName(GetFName(pid, gNames, clsNameIdx));
-                }
-                it = classCache.emplace(cls, meta).first;
+        for (uintptr_t lvl : levelList) {
+            uintptr_t actorsPtr = 0;
+            int32_t actorsCount = 0;
+            if (!Memory::Read(pid, lvl + Offsets::ULevelActors, actorsPtr) ||
+                !Memory::Read(pid, lvl + Offsets::ULevelActors + 8, actorsCount) ||
+                !Memory::IsValidPtr(actorsPtr) || actorsCount <= 0 || actorsCount > 16384) {
+                continue;
             }
 
-            const ClassMeta& meta = it->second;
-            switch (meta.kind) {
-                case ActorKind::CAMERA: {
-                    if (!Memory::IsValidPtr(directCam)) {
-                        float ts = 0.0f;
-                        MinimalViewInfo tmp{};
-                        if (Memory::Read(pid, obj + Offsets::CameraCacheTimeStamp, ts) &&
-                            std::isfinite(ts) && ts > bestTs && ts > 0.1f &&
-                            Memory::Read(pid, obj + Offsets::CameraCachePOV, tmp) &&
-                            IsFiniteVec3(tmp.location) && std::isfinite(tmp.fov) &&
-                            tmp.fov >= 20.0f && tmp.fov <= 140.0f) {
-                            bestTs = ts;
-                            bestCam = obj;
-                        }
-                    }
-                    break;
-                }
-                case ActorKind::PLAYER: {
-                    uint8_t dead = 0;
-                    if (Memory::Read(pid, obj + Offsets::bDead, dead) && ((dead & 1) == 0)) {
-                        freshPlayers.push_back(obj);
-                    }
-                    break;
-                }
-                case ActorKind::VEHICLE: {
-                    if (freshVehicles.size() < 64) {
-                        CachedWorldObj w{};
-                        w.addr = obj;
-                        w.category = 4;
-                        memcpy(w.label, meta.label, sizeof(w.label));
-                        freshVehicles.push_back(w);
-                    }
-                    break;
-                }
-                case ActorKind::BOX: {
-                    if (freshItems.size() < 512) {
-                        CachedWorldObj w{};
-                        w.addr = obj;
-                        w.category = meta.category;
-                        w.isBox = true;
-                        memcpy(w.label, meta.label, sizeof(w.label));
-                        freshItems.push_back(w);
-                    }
-                    break;
-                }
-                case ActorKind::PICKUP: {
-                    if (freshItems.size() < 512) {
-                        uint8_t pickedUp = 0;
-                        if (Memory::Read(pid, obj + Offsets::bHasBeenPickedUp, pickedUp) && pickedUp != 0) break;
-                        CachedWorldObj w{};
-                        w.addr = obj;
-                        w.category = meta.category;
-                        w.itemId = meta.itemId;
-                        memcpy(w.label, meta.label, sizeof(w.label));
+            actorsBuf.resize(static_cast<size_t>(actorsCount));
+            if (!ReadBytes(pid, actorsPtr, actorsBuf.data(), static_cast<size_t>(actorsCount) * sizeof(uintptr_t))) {
+                continue;
+            }
 
-                        // Resolve via DefineID.TypeSpecificID (0x05FC) or ItemId (0x0758) when class name is generic
-                        if (w.label[0] == '\0' || w.itemId == 0) {
+            for (int32_t i = 0; i < actorsCount; ++i) {
+                uintptr_t obj = actorsBuf[i];
+                if (!Memory::IsValidPtr(obj) || !seenActors.insert(obj).second) continue;
+                uintptr_t cls = 0;
+                if (!Memory::Read(pid, obj + Offsets::UObjectClass, cls) || !Memory::IsValidPtr(cls)) continue;
+
+                auto it = classCache.find(cls);
+                if (it == classCache.end()) {
+                    ClassMeta meta = ClassifyClassWithSuper(pid, gNames, cls);
+                    it = classCache.emplace(cls, meta).first;
+                }
+
+                const ClassMeta& meta = it->second;
+                switch (meta.kind) {
+                    case ActorKind::CAMERA: {
+                        if (!Memory::IsValidPtr(directCam)) {
+                            float ts = 0.0f;
+                            MinimalViewInfo tmp{};
+                            if (Memory::Read(pid, obj + Offsets::CameraCacheTimeStamp, ts) &&
+                                std::isfinite(ts) && ts > bestTs && ts > 0.1f &&
+                                Memory::Read(pid, obj + Offsets::CameraCachePOV, tmp) &&
+                                IsFiniteVec3(tmp.location) && std::isfinite(tmp.fov) &&
+                                tmp.fov >= 20.0f && tmp.fov <= 140.0f) {
+                                bestTs = ts;
+                                bestCam = obj;
+                            }
+                        }
+                        break;
+                    }
+                    case ActorKind::PLAYER: {
+                        uint8_t dead = 0;
+                        if (Memory::Read(pid, obj + Offsets::bDead, dead) && ((dead & 1) == 0)) {
+                            freshPlayers.push_back(obj);
+                        }
+                        break;
+                    }
+                    case ActorKind::VEHICLE: {
+                        if (freshVehicles.size() < 96) {
+                            CachedWorldObj w{};
+                            w.addr = obj;
+                            w.category = 4;
+                            memcpy(w.label, meta.label, sizeof(w.label));
+                            freshVehicles.push_back(w);
+                        }
+                        break;
+                    }
+                    case ActorKind::BOX: {
+                        if (freshItems.size() < 600) {
+                            CachedWorldObj w{};
+                            w.addr = obj;
+                            w.category = meta.category;
+                            w.isBox = true;
+                            memcpy(w.label, meta.label, sizeof(w.label));
+                            freshItems.push_back(w);
+                        }
+                        break;
+                    }
+                    case ActorKind::PICKUP: {
+                        if (freshItems.size() < 600) {
+                            if (IsItemPickedUp(pid, obj)) break;
+                            CachedWorldObj w{};
+                            w.addr = obj;
+                            w.category = meta.category;
+                            w.itemId = meta.itemId;
+                            memcpy(w.label, meta.label, sizeof(w.label));
+
+                            // Always read PUBG TypeSpecificID / ItemId so ItemIconCache gets exact icon ID
                             int32_t defId = 0;
                             if (!Memory::Read(pid, obj + Offsets::PickUpDefineID + 4, defId) || defId <= 0) {
                                 Memory::Read(pid, obj + Offsets::PickUpItemId, defId);
@@ -414,25 +688,103 @@ static void ScannerThread() {
                                     LookupItemById(defId, w.category, w.label);
                                 }
                             }
+                            // Fallback: check the actor's own FName (e.g. BP_Rifle_M416_Wrapper_C_123)
+                            if (w.label[0] == '\0' && gNames) {
+                                int32_t objNameIdx = 0;
+                                if (Memory::Read(pid, obj + Offsets::UObjectName, objNameIdx)) {
+                                    std::string objNm = GetFName(pid, gNames, objNameIdx);
+                                    if (!objNm.empty()) {
+                                        int32_t tmpId = 0;
+                                        LookupItemByClassLower(ToLowerAscii(objNm), w.category, w.label, tmpId);
+                                        if (w.itemId == 0 && tmpId > 0) w.itemId = tmpId;
+                                        if (w.label[0] == '\0' && defId > 0) {
+                                            w.category = CategoryFromItemId(defId);
+                                            char tmpWpn[20]{};
+                                            CleanWeaponName(objNm, tmpWpn);
+                                            strncpy(w.label, tmpWpn, 18);
+                                            w.label[18] = '\0';
+                                        }
+                                    }
+                                }
+                            }
+                            if (w.label[0] == '\0' && defId > 0) {
+                                w.category = CategoryFromItemId(defId);
+                                snprintf(w.label, sizeof(w.label), "Item %d", defId);
+                            }
+                            if (w.label[0] != '\0') {
+                                freshItems.push_back(w);
+                            }
                         }
-                        if (w.label[0] != '\0') {
-                            freshItems.push_back(w);
+                        break;
+                    }
+                    case ActorKind::GRENADE: {
+                        if (freshGrenades.size() < 32) {
+                            CachedWorldObj w{};
+                            w.addr = obj;
+                            w.category = 5;
+                            memcpy(w.label, meta.label, sizeof(w.label));
+                            freshGrenades.push_back(w);
+                        }
+                        break;
+                    }
+                    default:
+                        break;
+                }
+            }
+        }
+
+        // GObjects fallback if streaming levels yielded 0 vehicles and 0 items in an active match
+        if (freshVehicles.empty() && freshItems.empty() && !freshPlayers.empty() && gNames) {
+            uintptr_t gObjPtr = 0;
+            int32_t gObjNum = 0;
+            if (Memory::Read(pid, ue4 + Offsets::GObjects + 0x10, gObjPtr) &&
+                Memory::Read(pid, ue4 + Offsets::GObjects + 0x1C, gObjNum) &&
+                Memory::IsValidPtr(gObjPtr) && gObjNum > 0 && gObjNum < 600000) {
+                std::vector<uint8_t> chunkBuf(4096 * 24);
+                for (int32_t base = 0; base < gObjNum; base += 4096) {
+                    int32_t n = (gObjNum - base < 4096) ? (gObjNum - base) : 4096;
+                    if (!ReadBytes(pid, gObjPtr + static_cast<uintptr_t>(base) * 24, chunkBuf.data(), static_cast<size_t>(n) * 24)) continue;
+                    for (int32_t i = 0; i < n; ++i) {
+                        uintptr_t obj = 0;
+                        memcpy(&obj, chunkBuf.data() + static_cast<size_t>(i) * 24, sizeof(uintptr_t));
+                        if (!Memory::IsValidPtr(obj) || seenActors.count(obj)) continue;
+                        uintptr_t cls = 0;
+                        if (!Memory::Read(pid, obj + Offsets::UObjectClass, cls) || !Memory::IsValidPtr(cls)) continue;
+                        auto it = classCache.find(cls);
+                        if (it == classCache.end()) {
+                            it = classCache.emplace(cls, ClassifyClassWithSuper(pid, gNames, cls)).first;
+                        }
+                        const ClassMeta& meta = it->second;
+                        if (meta.kind == ActorKind::VEHICLE && freshVehicles.size() < 96) {
+                            Vec3 testPos{};
+                            if (ReadVehicleWorldPos(pid, obj, testPos)) {
+                                CachedWorldObj w{};
+                                w.addr = obj; w.category = 4;
+                                memcpy(w.label, meta.label, sizeof(w.label));
+                                freshVehicles.push_back(w);
+                            }
+                        } else if ((meta.kind == ActorKind::PICKUP || meta.kind == ActorKind::BOX) && freshItems.size() < 600) {
+                            if (meta.kind == ActorKind::PICKUP && IsItemPickedUp(pid, obj)) continue;
+                            Vec3 testPos{};
+                            if (ReadActorWorldPos(pid, obj, testPos)) {
+                                CachedWorldObj w{};
+                                w.addr = obj; w.category = meta.category; w.itemId = meta.itemId;
+                                w.isBox = (meta.kind == ActorKind::BOX);
+                                memcpy(w.label, meta.label, sizeof(w.label));
+                                if (w.itemId == 0 && !w.isBox) {
+                                    int32_t defId = 0;
+                                    if (!Memory::Read(pid, obj + Offsets::PickUpDefineID + 4, defId) || defId <= 0)
+                                        Memory::Read(pid, obj + Offsets::PickUpItemId, defId);
+                                    if (defId > 0) {
+                                        w.itemId = defId;
+                                        if (w.label[0] == '\0') LookupItemById(defId, w.category, w.label);
+                                    }
+                                }
+                                if (w.label[0] != '\0') freshItems.push_back(w);
+                            }
                         }
                     }
-                    break;
                 }
-                case ActorKind::GRENADE: {
-                    if (freshGrenades.size() < 32) {
-                        CachedWorldObj w{};
-                        w.addr = obj;
-                        w.category = 5;
-                        memcpy(w.label, meta.label, sizeof(w.label));
-                        freshGrenades.push_back(w);
-                    }
-                    break;
-                }
-                default:
-                    break;
             }
         }
 
@@ -442,14 +794,15 @@ static void ScannerThread() {
             gState.ue4 = ue4;
             gState.localPawn = Memory::IsValidPtr(localPawn) ? localPawn : 0;
             if (Memory::IsValidPtr(bestCam)) gState.activeCam = bestCam;
-            gState.players = std::move(freshPlayers);
-            gState.vehicles = std::move(freshVehicles);
-            gState.items = std::move(freshItems);
+            // Guard against transient empty reads wiping live lists inside the same match
+            if (!freshPlayers.empty() || gState.players.empty()) gState.players = std::move(freshPlayers);
+            if (!freshVehicles.empty() || gState.vehicles.empty()) gState.vehicles = std::move(freshVehicles);
+            if (!freshItems.empty() || gState.items.empty()) gState.items = std::move(freshItems);
             gState.grenades = std::move(freshGrenades);
             gState.status = gState.activeCam ? Proto::STATUS_OK : Proto::STATUS_VMATRIX_INVALID;
         }
 
-        usleep(150000);
+        usleep(80000);
     }
 }
 
@@ -461,19 +814,19 @@ int main(int argc, char** argv) {
         screenH = static_cast<float>(atof(argv[2]));
     }
 
-    LogMsg("Cryonex sock64 V1.3 (ULevel::Actors + ComponentToWorld + All Items/Icons) starting...");
+    LogMsg("Cryonex sock64 V1.4 (Unix Domain Socket @cryonex_sock + All Streaming Levels) starting...");
 
-    int srv = socket(AF_INET, SOCK_STREAM, 0);
+    int srv = socket(AF_UNIX, SOCK_STREAM, 0);
     if (srv < 0) return 1;
-    int opt = 1;
-    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
 
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = htons(Proto::PORT);
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    addr.sun_path[0] = '\0';
+    size_t nameLen = strlen(Proto::UNIX_SOCKET_NAME);
+    memcpy(addr.sun_path + 1, Proto::UNIX_SOCKET_NAME, nameLen);
+    socklen_t addrLen = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + nameLen);
 
-    if (bind(srv, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0 || listen(srv, 2) < 0) {
+    if (bind(srv, reinterpret_cast<sockaddr*>(&addr), addrLen) < 0 || listen(srv, 2) < 0) {
         close(srv);
         return 1;
     }
@@ -484,8 +837,6 @@ int main(int argc, char** argv) {
     while (true) {
         int client = accept(srv, nullptr, nullptr);
         if (client < 0) continue;
-        int nodelay = 1;
-        setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
 
         struct TrackCache {
             Vec3 pos{};
@@ -494,9 +845,12 @@ int main(int argc, char** argv) {
             int32_t team = -1;
             uint8_t isBot = 0;
             uint8_t isKnocked = 0;
+            uint8_t pose = 0;
             bool nameLoaded = false;
             char name[22]{};
-            int missCount = 0;
+            char weapon[20]{};
+            int missFrames = 0;
+            bool seenThisFrame = false;
         };
         std::unordered_map<uintptr_t, TrackCache> trackMap;
 
@@ -555,7 +909,7 @@ int main(int argc, char** argv) {
                          pov.fov >= 20.0f && pov.fov <= 140.0f &&
                          (std::fabs(pov.location.x) > 1.0f || std::fabs(pov.location.y) > 1.0f);
             if (!okPov) {
-                if (povFailStreak < 5 && lastValidPov.fov >= 20.0f) {
+                if (povFailStreak < 6 && lastValidPov.fov >= 20.0f) {
                     pov = lastValidPov;
                     povFailStreak++;
                 } else {
@@ -569,17 +923,21 @@ int main(int argc, char** argv) {
                 povFailStreak = 0;
             }
 
-            // Identify localTeamID directly from localPawn (or nearest pawn fallback)
             if (localPawn) {
+                // Only read TeamID from localPawn when it is a character (not a vehicle!)
+                float maxHp = 0.0f;
                 int32_t tid = -1;
-                if (Memory::Read(pid, localPawn + Offsets::TeamID, tid) && tid > 0 && tid < 1000) {
+                if (Memory::Read(pid, localPawn + Offsets::HealthMax, maxHp) &&
+                    std::isfinite(maxHp) && maxHp >= 50.0f && maxHp <= 250.0f &&
+                    Memory::Read(pid, localPawn + Offsets::TeamID, tid) && tid > 0 && tid < 1000) {
                     localTeamID = tid;
                 }
             } else if (localTeamID <= 0) {
                 float bestSelfD = 6.0f;
                 for (uintptr_t actor : localPlayers) {
                     Vec3 pos{};
-                    if (!ReadActorWorldPos(pid, actor, pos)) continue;
+                    bool inVeh = false;
+                    if (!ReadPlayerWorldPos(pid, actor, 88.0f, pos, inVeh)) continue;
                     float d = DistMeters(pov.location, pos);
                     if (d < bestSelfD) {
                         int32_t tid = -1;
@@ -591,88 +949,76 @@ int main(int argc, char** argv) {
                 }
             }
 
-            // 1. Live Players
-            uint32_t outIdx = 0;
             if (ue4 != cachedUe4 || !cachedGNames) {
                 cachedUe4 = ue4;
                 cachedGNames = ResolveGNames(pid, ue4);
             }
             uintptr_t gNames = cachedGNames;
-            for (uintptr_t actor : localPlayers) {
-                if (outIdx >= Proto::MAX_PLAYERS) break;
-                if (localPawn && actor == localPawn) continue;
 
-                auto& tr = trackMap[actor];
+            // Mark all cached players unseen before updating live actors
+            for (auto& kv : trackMap) kv.second.seenThisFrame = false;
+
+            for (uintptr_t actor : localPlayers) {
+                if (localPawn && actor == localPawn) continue;
                 uint8_t dead = 0;
                 if (Memory::Read(pid, actor + Offsets::bDead, dead) && ((dead & 1) != 0)) {
-                    tr.missCount = 10;
+                    trackMap.erase(actor);
                     continue;
                 }
 
-                float hp = 0.0f;
+                auto existing = trackMap.find(actor);
+                float prevHalfH = (existing != trackMap.end()) ? existing->second.halfH : 88.0f;
+
+                float hp = (existing != trackMap.end()) ? existing->second.hp : 100.0f;
                 bool okHp = Memory::Read(pid, actor + Offsets::Health, hp) && std::isfinite(hp) && hp >= 0.0f && hp <= 200.0f;
                 Vec3 pos{};
-                bool okPos = ReadActorWorldPos(pid, actor, pos);
+                bool inVeh = false;
+                bool okPos = ReadPlayerWorldPos(pid, actor, prevHalfH, pos, inVeh);
 
-                if (okHp && okPos) {
+                if (!okPos) continue;
+                if (!okHp && existing == trackMap.end()) continue;
+
+                auto& tr = trackMap[actor];
+                bool hadPos = IsValidWorldPos(tr.pos);
+                if (hadPos && DistMeters(tr.pos, pos) < 6.0f) {
+                    // World-space EMA smoothing removes micro-jitter without lag on fast vehicles
+                    tr.pos.x = tr.pos.x * 0.28f + pos.x * 0.72f;
+                    tr.pos.y = tr.pos.y * 0.28f + pos.y * 0.72f;
+                    tr.pos.z = tr.pos.z * 0.28f + pos.z * 0.72f;
+                } else {
                     tr.pos = pos;
+                }
+                if (okHp) {
                     tr.hp = hp;
                     tr.isKnocked = (hp <= 0.1f) ? 1 : 0;
-                    tr.missCount = 0;
-                    int32_t team = -1;
-                    if (Memory::Read(pid, actor + Offsets::TeamID, team)) tr.team = team;
-                    uint8_t isBot = 0;
-                    if (Memory::Read(pid, actor + Offsets::bIsAI, isBot)) tr.isBot = isBot;
-                    if (!tr.nameLoaded) {
-                        ReadFString(pid, actor + Offsets::PlayerName, tr.name, sizeof(tr.name));
-                        tr.nameLoaded = true;
-                    }
-                    uintptr_t capsule = 0;
-                    float capH = 0.0f;
-                    if (Memory::Read(pid, actor + Offsets::CapsuleComponent, capsule) &&
-                        Memory::Read(pid, capsule + Offsets::CapsuleHalfHeight, capH) &&
-                        std::isfinite(capH) && capH >= 25.0f && capH <= 110.0f) {
-                        tr.halfH = capH;
-                    }
+                }
+                tr.missFrames = 0;
+                tr.seenThisFrame = true;
+
+                int32_t team = -1;
+                if (Memory::Read(pid, actor + Offsets::TeamID, team) && team >= 0 && team < 1000) tr.team = team;
+                uint8_t isBot = 0;
+                if (Memory::Read(pid, actor + Offsets::bIsAI, isBot)) tr.isBot = isBot;
+                if (inVeh) {
+                    tr.pose = 3; // Vehicle passenger / driver
                 } else {
-                    tr.missCount++;
-                    if (tr.missCount > 3 || !IsFiniteVec3(tr.pos)) continue;
-                    pos = tr.pos;
-                    hp = tr.hp;
+                    uint8_t poseByte = 0;
+                    if (Offsets::PoseState != 0 && Memory::Read(pid, actor + Offsets::PoseState, poseByte)) {
+                        tr.pose = poseByte;
+                    }
                 }
-
-                if (localTeamID > 0 && tr.team == localTeamID) continue;
-
-                float dist = DistMeters(pov.location, pos);
-                if (dist < 1.5f || dist > 500.0f) continue;
-
-                Vec2 headScr{}, footScr{};
-                Vec3 headPos = { pos.x, pos.y, pos.z + tr.halfH };
-                Vec3 footPos = { pos.x, pos.y, pos.z - tr.halfH };
-                if (!WorldToScreenPOV(headPos, pov, screenW, screenH, headScr)) continue;
-                if (!WorldToScreenPOV(footPos, pov, screenW, screenH, footScr)) continue;
-
-                float boxH = footScr.y - headScr.y;
-                if (boxH < 6.0f || boxH > screenH * 1.4f) continue;
-
-                Proto::PlayerData& p = pkt.players[outIdx++];
-                p.x = headScr.x;
-                p.y = headScr.y;
-                p.h = boxH;
-                p.health = hp;
-                p.dist = dist;
-                p.team = tr.team;
-                p.isBot = tr.isBot;
-                p.isKnocked = tr.isKnocked;
-                memcpy(p.name, tr.name, sizeof(p.name));
-
-                uint8_t poseByte = 0;
-                if (Offsets::PoseState != 0 && Memory::Read(pid, actor + Offsets::PoseState, poseByte)) {
-                    p.pose = poseByte;
+                if (!tr.nameLoaded) {
+                    ReadFString(pid, actor + Offsets::PlayerName, tr.name, sizeof(tr.name));
+                    tr.nameLoaded = true;
                 }
-
-                // Held weapon (cleaned display name)
-                p.weapon[0] = '\0';
+                uintptr_t capsule = 0;
+                float capH = 0.0f;
+                if (Memory::Read(pid, actor + Offsets::CapsuleComponent, capsule) &&
+                    Memory::Read(pid, capsule + Offsets::CapsuleHalfHeight, capH) &&
+                    std::isfinite(capH) && capH >= 25.0f && capH <= 110.0f) {
+                    tr.halfH = capH;
+                }
+                // Update held weapon name
                 uintptr_t wpnMgr = 0, curWpn = 0;
                 if (gNames && Offsets::WeaponManagerComponent != 0 && Offsets::CurrentWeaponReplicated != 0
                     && Memory::Read(pid, actor + Offsets::WeaponManagerComponent, wpnMgr) && Memory::IsValidPtr(wpnMgr)
@@ -680,11 +1026,74 @@ int main(int argc, char** argv) {
                     int32_t wpnNameIdx = 0;
                     if (Memory::Read(pid, curWpn + Offsets::UObjectName, wpnNameIdx)) {
                         std::string wpnNm = GetFName(pid, gNames, wpnNameIdx);
-                        if (!wpnNm.empty()) CleanWeaponName(wpnNm, p.weapon);
+                        if (!wpnNm.empty()) CleanWeaponName(wpnNm, tr.weapon);
                     }
                 }
+            }
 
-                // Batch-read up to 65 bones in one syscall with per-bone validity mask
+            // Collect and deterministically sort active + anti-flicker held (<=22 frames, ~330ms) enemies
+            std::vector<uintptr_t> emitActors;
+            emitActors.reserve(trackMap.size());
+            for (auto it = trackMap.begin(); it != trackMap.end(); ) {
+                uintptr_t actor = it->first;
+                TrackCache& tr = it->second;
+                if (!tr.seenThisFrame) {
+                    tr.missFrames++;
+                    uint8_t dead = 0;
+                    if (tr.missFrames > 22 || (Memory::Read(pid, actor + Offsets::bDead, dead) && ((dead & 1) != 0))) {
+                        it = trackMap.erase(it);
+                        continue;
+                    }
+                }
+                emitActors.push_back(actor);
+                ++it;
+            }
+            std::sort(emitActors.begin(), emitActors.end());
+
+            constexpr float kDeg2Rad = 3.14159265358979323846f / 180.0f;
+            float fovTan = std::tan(pov.fov * 0.5f * kDeg2Rad);
+            uint32_t outIdx = 0;
+            for (uintptr_t actor : emitActors) {
+                if (outIdx >= Proto::MAX_PLAYERS) break;
+                const TrackCache& tr = trackMap[actor];
+                if (localTeamID > 0 && tr.team == localTeamID) continue;
+                if (!IsValidWorldPos(tr.pos)) continue;
+
+                float dist = DistMeters(pov.location, tr.pos);
+                if (dist < 1.2f || dist > 500.0f) continue;
+
+                Vec2 headScr{}, footScr{};
+                Vec3 headPos = { tr.pos.x, tr.pos.y, tr.pos.z + tr.halfH };
+                Vec3 footPos = { tr.pos.x, tr.pos.y, tr.pos.z - tr.halfH };
+                bool okHead = WorldToScreenPOV(headPos, pov, screenW, screenH, headScr);
+                bool okFoot = WorldToScreenPOV(footPos, pov, screenW, screenH, footScr);
+
+                float boxH = 0.0f;
+                if (okHead && okFoot) {
+                    boxH = footScr.y - headScr.y;
+                } else if (okHead && fovTan > 0.001f) {
+                    // Feet clipped behind camera at close range: estimate height from distance + FOV
+                    boxH = ((tr.halfH * 2.0f) * (screenW * 0.5f / fovTan)) / (dist * 100.0f);
+                } else {
+                    continue;
+                }
+                if (boxH < 3.0f || boxH > screenH * 1.8f) continue;
+                if (boxH < 8.0f) boxH = 8.0f;
+
+                Proto::PlayerData& p = pkt.players[outIdx++];
+                p.x = headScr.x;
+                p.y = headScr.y;
+                p.h = boxH;
+                p.health = tr.hp;
+                p.dist = dist;
+                p.team = tr.team;
+                p.isBot = tr.isBot;
+                p.isKnocked = tr.isKnocked;
+                p.pose = tr.pose;
+                memcpy(p.name, tr.name, sizeof(p.name));
+                memcpy(p.weapon, tr.weapon, sizeof(p.weapon));
+
+                // Batch-read 65 bones with per-bone validity mask
                 p.hasBones = 0;
                 p.boneMask = 0;
                 if (Offsets::Mesh != 0 && Offsets::ComponentToWorld != 0 && Offsets::BoneArray != 0) {
@@ -692,7 +1101,7 @@ int main(int argc, char** argv) {
                     int32_t boneCount = 0;
                     FTransform ctw{};
                     if (Memory::Read(pid, actor + Offsets::Mesh, mesh) && Memory::IsValidPtr(mesh)
-                        && Memory::Read(pid, mesh + Offsets::ComponentToWorld, ctw)
+                        && Memory::Read(pid, mesh + Offsets::ComponentToWorld, ctw) && IsValidTransform(ctw)
                         && Memory::Read(pid, mesh + Offsets::BoneArray, boneArr) && Memory::IsValidPtr(boneArr)
                         && Memory::Read(pid, mesh + Offsets::BoneArray + 8, boneCount) && boneCount > 58) {
                         FTransform bonesBuf[65]{};
@@ -720,11 +1129,11 @@ int main(int argc, char** argv) {
             }
             pkt.playerCount = outIdx;
 
-            // 2. Live Vehicles (closest 24 with HP%, Fuel%, and passenger count)
+            // 2. Live Vehicles (closest 24 with HP%, Fuel%, and seats)
             candVehicles.clear();
             for (const auto& v : localVehicles) {
                 Vec3 pos{};
-                if (!ReadActorWorldPos(pid, v.addr, pos)) continue;
+                if (!ReadVehicleWorldPos(pid, v.addr, pos)) continue;
                 float dist = DistMeters(pov.location, pos);
                 if (dist < 2.0f || dist > 500.0f) continue;
                 Vec2 scr{};
@@ -768,13 +1177,10 @@ int main(int argc, char** argv) {
             for (uint32_t i = 0; i < vCnt; ++i) pkt.vehicles[i] = candVehicles[i];
             pkt.vehicleCount = vCnt;
 
-            // 3. Live Loot Items (filter picked-up live, sort closest 128)
+            // 3. Live Loot Items (safe picked-up check, closest 128)
             candItems.clear();
             for (const auto& it : localItems) {
-                if (!it.isBox) {
-                    uint8_t pickedUp = 0;
-                    if (Memory::Read(pid, it.addr + Offsets::bHasBeenPickedUp, pickedUp) && pickedUp != 0) continue;
-                }
+                if (!it.isBox && IsItemPickedUp(pid, it.addr)) continue;
                 Vec3 pos{};
                 if (!ReadActorWorldPos(pid, it.addr, pos)) continue;
                 float dist = DistMeters(pov.location, pos);
