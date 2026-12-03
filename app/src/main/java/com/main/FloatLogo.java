@@ -242,24 +242,90 @@ public class FloatLogo extends Service {
         addToggle(tabs[0], "Distance Labels", CryonexConfig.showDistance, c -> { CryonexConfig.showDistance = c; save(); });
         addSlider(tabs[0], "Max Distance", 100, 500, (int) CryonexConfig.maxDistance, "m", v -> { CryonexConfig.maxDistance = v; save(); });
 
-        // TAB 1: AIMBOT / FOV OVERLAY
-        addHeader(tabs[1], "FOV Overlay");
-        addToggle(tabs[1], "Show FOV Circle", false, c -> {
-            try { SettingValue(12, c); } catch (Throwable ignored) {}
+        // TAB 1: TARGET FOV OVERLAY (Visual Only)
+        addHeader(tabs[1], "Target FOV Overlay");
+        addToggle(tabs[1], "Enable Target Overlay", CryonexConfig.aimVisualEnabled, c -> {
+            CryonexConfig.aimVisualEnabled = c;
+            save();
         });
-        addToggle(tabs[1], "Floating FOV Panel", false, c -> {
-            if (c) startService(new Intent(this, FloatAimbot.class));
-            else stopService(new Intent(this, FloatAimbot.class));
+        addToggle(tabs[1], "Show FOV Circle", CryonexConfig.aimShowFov, c -> {
+            CryonexConfig.aimShowFov = c;
+            save();
         });
-        addSlider(tabs[1], "FOV Radius", 40, 400, 120, "px", v -> {
+        addToggle(tabs[1], "FOV Target Line", CryonexConfig.aimShowLine, c -> {
+            CryonexConfig.aimShowLine = c;
+            save();
+        });
+        addToggle(tabs[1], "Ignore Knocked", CryonexConfig.aimIgnoreKnocked, c -> {
+            CryonexConfig.aimIgnoreKnocked = c;
+            save();
+        });
+        addToggle(tabs[1], "Ignore Bots", CryonexConfig.aimIgnoreBots, c -> {
+            CryonexConfig.aimIgnoreBots = c;
+            save();
+        });
+
+        // Target Bone Selector Row: Head / Chest / Knee
+        TextView boneLbl = new TextView(this);
+        boneLbl.setText("Target Bone");
+        boneLbl.setTextColor(Color.parseColor("#FFC8D1E0"));
+        boneLbl.setTextSize(12f);
+        boneLbl.setPadding(0, dp(6), 0, dp(4));
+        tabs[1].addView(boneLbl);
+
+        LinearLayout boneRow = new LinearLayout(this);
+        boneRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[] boneNames = { "HEAD", "CHEST", "KNEE" };
+        TextView[] boneBtns = new TextView[3];
+        Runnable refreshBones = () -> {
+            for (int bi = 0; bi < 3; bi++) {
+                boolean sel = (CryonexConfig.aimTargetBone == bi);
+                boneBtns[bi].setTextColor(sel ? Color.parseColor("#FF0B0D12") : Color.parseColor("#FFC8D1E0"));
+                GradientDrawable bg = new GradientDrawable();
+                bg.setColor(sel ? Color.parseColor("#FF38BDF8") : Color.parseColor("#FF191E2D"));
+                bg.setCornerRadius(dp(6));
+                boneBtns[bi].setBackground(bg);
+            }
+        };
+        for (int bi = 0; bi < 3; bi++) {
+            final int bIdx = bi;
+            TextView btn = new TextView(this);
+            btn.setText(boneNames[bi]);
+            btn.setTextSize(11f);
+            btn.setTypeface(null, android.graphics.Typeface.BOLD);
+            btn.setGravity(Gravity.CENTER);
+            btn.setPadding(dp(8), dp(7), dp(8), dp(7));
+            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            if (bi < 2) bLp.rightMargin = dp(5);
+            btn.setLayoutParams(bLp);
+            btn.setOnClickListener(v -> {
+                CryonexConfig.aimTargetBone = bIdx;
+                try { Target(bIdx); } catch (Throwable ignored) {}
+                refreshBones.run();
+                save();
+            });
+            boneBtns[bi] = btn;
+            boneRow.addView(btn);
+        }
+        refreshBones.run();
+        tabs[1].addView(boneRow);
+
+        addSlider(tabs[1], "FOV Radius", 40, 400, (int) CryonexConfig.aimFovRadius, "px", v -> {
+            CryonexConfig.aimFovRadius = v;
             try { FloatAimbot.AimbotPOV(v); } catch (Throwable ignored) {}
+            save();
         });
+        addSlider(tabs[1], "Max Target Dist", 50, 400, (int) CryonexConfig.aimMaxDist, "m", v -> {
+            CryonexConfig.aimMaxDist = v;
+            try { Range(v); } catch (Throwable ignored) {}
+            save();
+        });
+
         TextView aimNotice = new TextView(this);
-        aimNotice.setText("Visual FOV overlay only (live aimbot input injection is disabled).");
+        aimNotice.setText("Visual FOV & bone-lock line only (touch injection disabled).");
         aimNotice.setTextColor(Color.parseColor("#FF7D899E"));
-        aimNotice.setTextSize(11f);
-        aimNotice.setPadding(dp(8), dp(8), dp(8), dp(8));
-        aimNotice.setBackgroundColor(Color.parseColor("#FF191B24"));
+        aimNotice.setTextSize(10.5f);
+        aimNotice.setPadding(dp(6), dp(8), dp(6), dp(4));
         tabs[1].addView(aimNotice);
 
         // TAB 2: COLOR SETTINGS

@@ -70,6 +70,16 @@ public final class CryonexConfig {
     public static volatile float crosshairSize = 10f;
     public static volatile int menuOpacity = 95;
 
+    // 7. FOV Target Overlay Settings (visual only, no input injection)
+    public static volatile boolean aimVisualEnabled = false;
+    public static volatile boolean aimShowFov = true;
+    public static volatile boolean aimShowLine = true;
+    public static volatile int aimTargetBone = 0; // 0=Head, 1=Chest, 2=Knee
+    public static volatile float aimFovRadius = 140f;
+    public static volatile float aimMaxDist = 250f;
+    public static volatile boolean aimIgnoreKnocked = true;
+    public static volatile boolean aimIgnoreBots = false;
+
     public static final int[] PALETTE = {
             Color.WHITE,
             Color.parseColor("#FF4ADE80"), // Green
@@ -133,6 +143,15 @@ public final class CryonexConfig {
         crosshairCross = p.getBoolean("crosshairCross", true);
         crosshairSize = p.getFloat("crosshairSize", 10f);
         menuOpacity = p.getInt("menuOpacity", 95);
+
+        aimVisualEnabled = p.getBoolean("aimVisualEnabled", false);
+        aimShowFov = p.getBoolean("aimShowFov", true);
+        aimShowLine = p.getBoolean("aimShowLine", true);
+        aimTargetBone = p.getInt("aimTargetBone", 0);
+        aimFovRadius = p.getFloat("aimFovRadius", 140f);
+        aimMaxDist = p.getFloat("aimMaxDist", 250f);
+        aimIgnoreKnocked = p.getBoolean("aimIgnoreKnocked", true);
+        aimIgnoreBots = p.getBoolean("aimIgnoreBots", false);
     }
 
     public static void save(Context ctx) {
@@ -180,6 +199,14 @@ public final class CryonexConfig {
                 .putBoolean("crosshairCross", crosshairCross)
                 .putFloat("crosshairSize", crosshairSize)
                 .putInt("menuOpacity", menuOpacity)
+                .putBoolean("aimVisualEnabled", aimVisualEnabled)
+                .putBoolean("aimShowFov", aimShowFov)
+                .putBoolean("aimShowLine", aimShowLine)
+                .putInt("aimTargetBone", aimTargetBone)
+                .putFloat("aimFovRadius", aimFovRadius)
+                .putFloat("aimMaxDist", aimMaxDist)
+                .putBoolean("aimIgnoreKnocked", aimIgnoreKnocked)
+                .putBoolean("aimIgnoreBots", aimIgnoreBots)
                 .apply();
     }
 

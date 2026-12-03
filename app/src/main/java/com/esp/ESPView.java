@@ -307,9 +307,12 @@ public class ESPView extends View {
         }
 
         if (!CryonexConfig.demoMode) {
+            hasFovTarget = false;
+            bestFovDistSq = Float.MAX_VALUE;
             try {
                 com.main.Overlay.DrawOn(this, canvas);
             } catch (Throwable ignored) {}
+            drawFovTargetOverlay(canvas);
             if (running) {
                 postInvalidateOnAnimation();
             }
@@ -615,6 +618,84 @@ public class ESPView extends View {
 
     // --- JNI-callable V1.4 Canvas rendering callbacks (invoked by libcryonex.so DrawESP) ---
     private final Player jniTempPlayer = new Player();
+    private boolean hasFovTarget = false;
+    private float bestFovDistSq = Float.MAX_VALUE;
+    private float bestTargetX = 0f;
+    private float bestTargetY = 0f;
+
+    private void trackFovCandidate(float x, float y, float h, float dist, boolean isBot, boolean isKnocked,
+                                   float[] boneX, float[] boneY, int boneMask) {
+        if (!CryonexConfig.aimVisualEnabled) return;
+        if (dist > CryonexConfig.aimMaxDist) return;
+        if (CryonexConfig.aimIgnoreKnocked && isKnocked) return;
+        if (CryonexConfig.aimIgnoreBots && isBot) return;
+
+        float tx = x;
+        float ty;
+        int mode = CryonexConfig.aimTargetBone;
+        if (mode == 0) { // HEAD (bone 0)
+            if (boneX != null && boneY != null && (boneMask & 1) != 0) {
+                tx = boneX[0];
+                ty = boneY[0];
+            } else {
+                ty = y + h * 0.10f;
+            }
+        } else if (mode == 1) { // CHEST (bone 2 = spine/chest)
+            if (boneX != null && boneY != null && (boneMask & (1 << 2)) != 0) {
+                tx = boneX[2];
+                ty = boneY[2];
+            } else {
+                ty = y + h * 0.28f;
+            }
+        } else { // KNEE (bone 11 = left knee, fallback bone 14 = right knee)
+            if (boneX != null && boneY != null && (boneMask & (1 << 11)) != 0) {
+                tx = boneX[11];
+                ty = boneY[11];
+            } else if (boneX != null && boneY != null && (boneMask & (1 << 14)) != 0) {
+                tx = boneX[14];
+                ty = boneY[14];
+            } else {
+                ty = y + h * 0.77f;
+            }
+        }
+
+        float cx = getWidth() * 0.5f;
+        float cy = getHeight() * 0.5f;
+        float dx = tx - cx;
+        float dy = ty - cy;
+        float d2 = dx * dx + dy * dy;
+        float r = CryonexConfig.aimFovRadius;
+        if (d2 <= r * r && d2 < bestFovDistSq) {
+            bestFovDistSq = d2;
+            bestTargetX = tx;
+            bestTargetY = ty;
+            hasFovTarget = true;
+        }
+    }
+
+    private void drawFovTargetOverlay(Canvas canvas) {
+        if (!CryonexConfig.aimVisualEnabled) return;
+        float cx = getWidth() * 0.5f;
+        float cy = getHeight() * 0.5f;
+
+        if (CryonexConfig.aimShowFov) {
+            headPaint.setColor(hasFovTarget ? Color.parseColor("#CCF87171") : Color.parseColor("#9938BDF8"));
+            headPaint.setStrokeWidth(2.2f);
+            canvas.drawCircle(cx, cy, CryonexConfig.aimFovRadius, headPaint);
+        }
+
+        if (hasFovTarget && CryonexConfig.aimShowLine) {
+            linePaint.setColor(Color.parseColor("#FFF87171"));
+            linePaint.setStrokeWidth(2.4f);
+            canvas.drawLine(cx, cy, bestTargetX, bestTargetY, linePaint);
+
+            healthPaint.setColor(Color.parseColor("#FFF87171"));
+            canvas.drawCircle(bestTargetX, bestTargetY, 6f, healthPaint);
+            headPaint.setColor(Color.WHITE);
+            headPaint.setStrokeWidth(1.8f);
+            canvas.drawCircle(bestTargetX, bestTargetY, 9f, headPaint);
+        }
+    }
 
     public void DrawHud(Canvas canvas, int status, int realPlayers, int bots) {
         float w = getWidth();
@@ -695,6 +776,7 @@ public class ESPView extends View {
         drawPlayerEntity(canvas, x, y, h, health, dist, isBot, isKnocked,
                 jniTempPlayer.name, lineOriginX, lineOriginY);
         currentDrawPlayer = null;
+        trackFovCandidate(x, y, h, dist, isBot, isKnocked, boneX, boneY, boneMask);
     }
 
     // Fast zero-blur shadow text (replaces expensive GPU setShadowLayer blur shaders)
