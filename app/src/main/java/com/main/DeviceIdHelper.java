@@ -10,8 +10,10 @@ import java.security.MessageDigest;
 import java.util.UUID;
 
 /**
- * Hardware-bound persistent Device ID generator (survives app uninstall / data clear).
- * Prevents multi-account 7-day free trial abuse on the same physical device.
+ * Persistent hardware & build-bound Device ID generator.
+ * - Uses permanent Cryonex signing key + Build Number (DISPLAY) + Build Fingerprint + Widevine DRM + SSAID
+ * - Stays 100% identical across uninstalls, reinstalls, and future Cryonex APK updates on the same device
+ * - Remains unique per physical device even across identical phone models
  */
 public final class DeviceIdHelper {
     private static final UUID WIDEVINE_UUID = new UUID(0xEDEF8BA979D64ACEL, 0xA3C827DCD51D21EDL);
@@ -21,30 +23,33 @@ public final class DeviceIdHelper {
 
     public static String getDeviceId(Context ctx) {
         if (cachedId != null && !cachedId.isEmpty()) return cachedId;
-        StringBuilder raw = new StringBuilder(160);
+        StringBuilder raw = new StringBuilder(256);
 
-        // 1. Hardware-backed Widevine DRM Unique ID (survives uninstall & most resets)
-        String drmHex = readWidevineId();
-        if (drmHex != null && !drmHex.isEmpty()) {
-            raw.append("drm:").append(drmHex).append('|');
-        }
-
-        // 2. Android SSAID (persists across reinstalls for same signing key)
-        try {
-            String androidId = Settings.Secure.getString(ctx.getContentResolver(), Settings.Secure.ANDROID_ID);
-            if (androidId != null && !androidId.isEmpty() && !"9774d56d682e549c".equals(androidId)) {
-                raw.append("aid:").append(androidId).append('|');
-            }
-        } catch (Throwable ignored) {}
-
-        // 3. Hardware Build attributes
-        raw.append("hw:")
+        // 1. Device Build Number & ROM/Hardware Identity (independent of app install)
+        raw.append("bld:")
+           .append(safe(Build.DISPLAY)).append('|')
+           .append(safe(Build.ID)).append('|')
+           .append(safe(Build.FINGERPRINT)).append('|')
            .append(safe(Build.BOARD)).append('/')
            .append(safe(Build.BRAND)).append('/')
            .append(safe(Build.DEVICE)).append('/')
            .append(safe(Build.HARDWARE)).append('/')
            .append(safe(Build.MANUFACTURER)).append('/')
-           .append(safe(Build.MODEL));
+           .append(safe(Build.MODEL)).append('|');
+
+        // 2. Hardware-backed Widevine DRM Unique ID (stable with fixed Cryonex signing key)
+        String drmHex = readWidevineId();
+        if (drmHex != null && !drmHex.isEmpty()) {
+            raw.append("drm:").append(drmHex).append('|');
+        }
+
+        // 3. Android SSAID (stable across uninstall/reinstall/updates with fixed Cryonex signing key)
+        try {
+            String androidId = Settings.Secure.getString(ctx.getContentResolver(), Settings.Secure.ANDROID_ID);
+            if (androidId != null && !androidId.isEmpty() && !"9774d56d682e549c".equals(androidId)) {
+                raw.append("aid:").append(androidId);
+            }
+        } catch (Throwable ignored) {}
 
         String hashed = sha256Hex(raw.toString());
         cachedId = (hashed.length() >= 32) ? hashed.substring(0, 32) : hashed;

@@ -89,7 +89,7 @@ public class ESPView extends View {
     private final Paint healthPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint itemPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint iconPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint iconPaint = new Paint();
     private final Paint hudPlyPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint hudBotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint hudBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -107,6 +107,7 @@ public class ESPView extends View {
     private int mFpsCounter = 0;
     private long mFpsTime = 0L;
     private int currentFrameFlags = 0;
+    private int itemsDrawnThisFrame = 0;
 
     // 2D Tactical Mini-Radar per-frame dot buffer
     private int radarCount = 0;
@@ -203,15 +204,16 @@ public class ESPView extends View {
         rightAlertCnt = 0;
         hasDangerGrenade = false;
         nearestGrenadeDist = 999f;
+        itemsDrawnThisFrame = 0;
     }
 
     private void scheduleNextFrame() {
         if (!running) return;
         int fps = CryonexConfig.targetFps;
         if (fps <= 35) {
-            postInvalidateDelayed(32L);
+            postInvalidateDelayed(33L);
         } else if (fps <= 65) {
-            postInvalidateOnAnimation();
+            postInvalidateDelayed(18L);
         } else {
             postInvalidateOnAnimation();
         }
@@ -962,31 +964,34 @@ public class ESPView extends View {
 
     public void DrawItem(Canvas canvas, String label, int itemId, int category, float dist, float x, float y) {
         if (CryonexConfig.fightMode || !CryonexConfig.showItems || dist > CryonexConfig.itemMaxDistance) return;
+        if (itemsDrawnThisFrame >= 40) return;
         if (!CryonexConfig.showItemIcons && !CryonexConfig.showItemNames) return;
         if (category == 0 && !CryonexConfig.showWeapons) return;
         if (category == 1 && !CryonexConfig.showRareItems) return;
         if (category == 2 && !CryonexConfig.showMeds) return;
         if (category == 3 && !CryonexConfig.showArmor) return;
+        if (x < -24f || x > getWidth() + 24f || y < -24f || y > getHeight() + 24f) return;
+        itemsDrawnThisFrame++;
 
         int col = (category == 1) ? CryonexConfig.colorRare
                 : (category == 2) ? CryonexConfig.colorBot
                 : (category == 3) ? Color.WHITE : CryonexConfig.colorItem;
         itemPaint.setTextAlign(Paint.Align.LEFT);
-        itemPaint.setTextSize(15f);
+        itemPaint.setTextSize(14.5f);
         itemPaint.setColor(col);
 
         Bitmap icon = CryonexConfig.showItemIcons
                 ? ItemIconCache.getIcon(getContext(), itemId, label)
                 : null;
         if (CryonexConfig.showItemNames) {
-            float textX = x - 24f;
+            float textX = x - 20f;
             if (icon != null) {
-                canvas.drawBitmap(icon, x - icon.getWidth() - 4f, y - icon.getHeight() * 0.72f, iconPaint);
-                textX = x + 4f;
+                canvas.drawBitmap(icon, x - icon.getWidth() - 3f, y - icon.getHeight() * 0.72f, iconPaint);
+                textX = x + 3f;
             }
             sb.setLength(0);
-            sb.append(label != null ? label : "Item").append(" • ").append(Math.round(dist)).append('m');
-            drawCrispText(canvas, sb.toString(), textX, y, itemPaint);
+            sb.append(label != null ? label : "Item").append(' ').append(Math.round(dist)).append('m');
+            canvas.drawText(sb.toString(), textX, y, itemPaint);
         } else if (icon != null) {
             float ix = x - icon.getWidth() * 0.5f;
             float iy = y - icon.getHeight() * 0.5f;
@@ -995,7 +1000,7 @@ public class ESPView extends View {
             sb.append(Math.round(dist)).append('m');
             String dTxt = sb.toString();
             float tw = itemPaint.measureText(dTxt);
-            drawCrispText(canvas, dTxt, x - tw * 0.5f, iy + icon.getHeight() + 14f, itemPaint);
+            canvas.drawText(dTxt, x - tw * 0.5f, iy + icon.getHeight() + 13f, itemPaint);
         }
     }
 

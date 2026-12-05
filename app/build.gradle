@@ -23,9 +23,22 @@ android {
         buildConfig true
     }
 
+    signingConfigs {
+        cryonex {
+            storeFile file('cryonex.jks')
+            storePassword 'cryonex2026'
+            keyAlias 'cryonex'
+            keyPassword 'cryonex2026'
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig signingConfigs.cryonex
+        }
         release {
             minifyEnabled false
+            signingConfig signingConfigs.cryonex
         }
     }
 

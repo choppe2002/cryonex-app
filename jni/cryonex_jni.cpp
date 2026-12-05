@@ -47,7 +47,7 @@ struct EspSettings {
     std::atomic<bool> smoothTracking{true};
 
     // Overlay targeting state (read-only external telemetry; no live game memory writes or touch injection)
-    std::atomic<int> aimbotFov{140};
+    std::atomic<int> aimbotFov{150};
     std::atomic<int> aimRange{250};
     std::atomic<int> aimTarget{0};
     std::atomic<int> aimWhen{0};
@@ -129,6 +129,9 @@ void SendClientRequest(int fd, int screenW, int screenH) {
     uint8_t traceFlags = 0x80u; // non-zero sentinel indicating valid bitflags
     if (gSettings.smoothTracking.load()) traceFlags |= 0x01u;
     if (gSettings.antiFlickerHold.load()) traceFlags |= 0x02u;
+    if (gSettings.espItems.load()) traceFlags |= 0x04u;
+    if (gSettings.espVehicle.load()) traceFlags |= 0x08u;
+    if (gSettings.fightMode.load()) traceFlags |= 0x10u;
     req.options.tracingStatus = traceFlags;
     req.options.priority = gSettings.aimBy.load();
     req.options.aimingRange = gSettings.aimbotFov.load();
@@ -461,9 +464,10 @@ void DrawESP(JNIEnv* env, jobject espView, jobject canvas) {
         }
     }
 
-    // 3. Loot Items (hidden in Fight Mode)
+    // 3. Loot Items (hidden in Fight Mode, capped to 48 closest to keep UI thread smooth)
     if (!fightMode && gSettings.espItems.load() && gJni.drawItem) {
         uint32_t iCount = pkt.itemCount <= Proto::MAX_ITEMS ? pkt.itemCount : Proto::MAX_ITEMS;
+        if (iCount > 48u) iCount = 48u;
         if (iCount > 0 && env->PushLocalFrame(64) == 0) {
             for (uint32_t i = 0; i < iCount; ++i) {
                 const auto& it = pkt.items[i];
@@ -629,13 +633,13 @@ Java_com_main_FloatLogo_SettingValue(JNIEnv*, jclass, jint code, jboolean value)
         case 5: gSettings.espName.store(v); break;
         case 6: gSettings.espDistance.store(v); break;
         case 7: gSettings.espWeapon.store(v); break;
-        case 8: gSettings.espVehicle.store(v); break;
-        case 9: gSettings.espItems.store(v); break;
+        case 8: gSettings.espVehicle.store(v); NotifySettingsChanged(); break;
+        case 9: gSettings.espItems.store(v); NotifySettingsChanged(); break;
         case 10: gSettings.espGrenadeWarning.store(v); break;
         case 11: gSettings.espEnemyCount.store(v); break;
         case 12: gSettings.espFovCircle.store(v); NotifySettingsChanged(); break;
         case 13: gSettings.espAlert360.store(v); break;
-        case 14: gSettings.fightMode.store(v); break;
+        case 14: gSettings.fightMode.store(v); NotifySettingsChanged(); break;
         case 15: gSettings.antiFlickerHold.store(v); NotifySettingsChanged(); break;
         case 16: gSettings.smoothTracking.store(v); NotifySettingsChanged(); break;
         default: break;

@@ -27,12 +27,47 @@ public class FloatAimbot extends Service {
 
     public static native void AimbotPOV(int fov);
     public static volatile boolean isRunning = false;
+    private static volatile FloatAimbot instance = null;
 
     private static final String[] BONE_NAMES = { "HEAD", "CHEST", "PELVIS", "KNEE" };
 
     private WindowManager windowManager;
     private View floatingView;
     private WindowManager.LayoutParams params;
+    private Switch swFov;
+    private Switch swLead;
+    private TextView boneBtn;
+    private TextView txtFov;
+    private SeekBar sbFov;
+    private TextView txtSm;
+    private SeekBar sbSm;
+    private boolean syncingUi = false;
+
+    public static void syncFromConfig() {
+        FloatAimbot inst = instance;
+        if (inst != null && inst.floatingView != null) {
+            inst.floatingView.post(inst::applyConfigToViews);
+        }
+    }
+
+    private void applyConfigToViews() {
+        if (syncingUi) return;
+        syncingUi = true;
+        try {
+            if (swFov != null) swFov.setChecked(CryonexConfig.aimVisualEnabled);
+            if (swLead != null) swLead.setChecked(CryonexConfig.aimShowLead);
+            int curBone = Math.max(0, Math.min(3, CryonexConfig.aimTargetBone));
+            if (boneBtn != null) boneBtn.setText("BONE: " + BONE_NAMES[curBone] + "  ↻");
+            int fov = Math.max(40, Math.min(400, (int) CryonexConfig.aimFovRadius));
+            if (txtFov != null) txtFov.setText("FOV Radius: " + fov + "px");
+            if (sbFov != null) sbFov.setProgress(fov - 40);
+            int sm = Math.max(1, Math.min(20, CryonexConfig.aimSmoothness));
+            if (txtSm != null) txtSm.setText("Smoothness: " + sm);
+            if (sbSm != null) sbSm.setProgress(sm - 1);
+        } finally {
+            syncingUi = false;
+        }
+    }
 
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
@@ -94,32 +129,36 @@ public class FloatAimbot extends Service {
             container.addView(headerRow);
 
             // Master Toggle
-            Switch swFov = new Switch(this);
+            swFov = new Switch(this);
             swFov.setText("Target Lock Active");
             swFov.setTextColor(Color.parseColor("#FFE2E8F0"));
             swFov.setTextSize(11.5f);
             swFov.setChecked(CryonexConfig.aimVisualEnabled);
             swFov.setOnCheckedChangeListener((b, checked) -> {
+                if (syncingUi) return;
                 CryonexConfig.aimVisualEnabled = checked;
                 CryonexConfig.save(this);
                 try { FloatLogo.SettingValue(12, checked); } catch (Throwable ignored) {}
+                FloatLogo.syncAimFromConfig();
             });
             container.addView(swFov);
 
             // Lead Prediction Toggle
-            Switch swLead = new Switch(this);
+            swLead = new Switch(this);
             swLead.setText("Velocity Lead");
             swLead.setTextColor(Color.parseColor("#FFCBD5E1"));
             swLead.setTextSize(11f);
             swLead.setChecked(CryonexConfig.aimShowLead);
             swLead.setOnCheckedChangeListener((b, checked) -> {
+                if (syncingUi) return;
                 CryonexConfig.aimShowLead = checked;
                 CryonexConfig.save(this);
+                FloatLogo.syncAimFromConfig();
             });
             container.addView(swLead);
 
             // Quick Bone Cycle Pill
-            TextView boneBtn = new TextView(this);
+            boneBtn = new TextView(this);
             int curBone = Math.max(0, Math.min(3, CryonexConfig.aimTargetBone));
             boneBtn.setText("BONE: " + BONE_NAMES[curBone] + "  ↻");
             boneBtn.setTextColor(Color.parseColor("#FF080A10"));
@@ -141,18 +180,19 @@ public class FloatAimbot extends Service {
                 boneBtn.setText("BONE: " + BONE_NAMES[CryonexConfig.aimTargetBone] + "  ↻");
                 CryonexConfig.save(this);
                 try { FloatLogo.Target(CryonexConfig.aimTargetBone); } catch (Throwable ignored) {}
+                FloatLogo.syncAimFromConfig();
             });
             container.addView(boneBtn);
 
-            // FOV Radius Slider
+            // Synchronized FOV Radius Slider (shared live with Menu Aiming Tab!)
             int initFov = Math.max(40, Math.min(400, (int) CryonexConfig.aimFovRadius));
-            TextView txtFov = new TextView(this);
+            txtFov = new TextView(this);
             txtFov.setText("FOV Radius: " + initFov + "px");
             txtFov.setTextColor(Color.parseColor("#FF94A3B8"));
             txtFov.setTextSize(10.5f);
             container.addView(txtFov);
 
-            SeekBar sbFov = new SeekBar(this);
+            sbFov = new SeekBar(this);
             sbFov.setMax(360);
             sbFov.setProgress(initFov - 40);
             tintSeekBar(sbFov);
@@ -161,25 +201,29 @@ public class FloatAimbot extends Service {
                 public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                     int val = 40 + progress;
                     txtFov.setText("FOV Radius: " + val + "px");
+                    if (syncingUi || !fromUser) return;
                     CryonexConfig.aimFovRadius = val;
-                    CryonexConfig.save(FloatAimbot.this);
                     try { AimbotPOV(val); } catch (Throwable ignored) {}
+                    FloatLogo.syncAimFromConfig();
                 }
                 @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-                @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+                @Override
+                public void onStopTrackingTouch(SeekBar seekBar) {
+                    CryonexConfig.save(FloatAimbot.this);
+                }
             });
             container.addView(sbFov);
 
-            // Smoothness Slider
+            // Synchronized Smoothness Slider
             int initSm = Math.max(1, Math.min(20, CryonexConfig.aimSmoothness));
-            TextView txtSm = new TextView(this);
+            txtSm = new TextView(this);
             txtSm.setText("Smoothness: " + initSm);
             txtSm.setTextColor(Color.parseColor("#FF94A3B8"));
             txtSm.setTextSize(10.5f);
             txtSm.setPadding(0, dp(4), 0, 0);
             container.addView(txtSm);
 
-            SeekBar sbSm = new SeekBar(this);
+            sbSm = new SeekBar(this);
             sbSm.setMax(19);
             sbSm.setProgress(initSm - 1);
             tintSeekBar(sbSm);
@@ -188,11 +232,15 @@ public class FloatAimbot extends Service {
                 public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                     int val = 1 + progress;
                     txtSm.setText("Smoothness: " + val);
+                    if (syncingUi || !fromUser) return;
                     CryonexConfig.aimSmoothness = val;
-                    CryonexConfig.save(FloatAimbot.this);
+                    FloatLogo.syncAimFromConfig();
                 }
                 @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-                @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+                @Override
+                public void onStopTrackingTouch(SeekBar seekBar) {
+                    CryonexConfig.save(FloatAimbot.this);
+                }
             });
             container.addView(sbSm);
 
@@ -238,6 +286,7 @@ public class FloatAimbot extends Service {
 
             floatingView = container;
             windowManager.addView(floatingView, params);
+            instance = this;
             isRunning = true;
         } catch (Throwable t) {
             stopSelf();
@@ -256,6 +305,7 @@ public class FloatAimbot extends Service {
     public void onDestroy() {
         super.onDestroy();
         isRunning = false;
+        if (instance == this) instance = null;
         if (floatingView != null && windowManager != null) {
             try {
                 windowManager.removeView(floatingView);

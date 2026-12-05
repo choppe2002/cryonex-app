@@ -6,14 +6,25 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import java.io.InputStream;
 import java.util.HashMap;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class ItemIconCache {
     private static final HashMap<Integer, String> ID_TO_FILE = new HashMap<>();
     private static final HashMap<String, String> LABEL_TO_FILE = new HashMap<>();
     private static final HashMap<String, String> LOWER_LABEL_TO_FILE = new HashMap<>();
-    private static final HashMap<String, Integer> VEHICLE_DRAWABLES = new HashMap<>();
-    private static final HashMap<String, Bitmap> BITMAPS = new HashMap<>();
-    private static final int ICON_PX = 42;
+    private static final ConcurrentHashMap<String, Bitmap> BITMAPS = new ConcurrentHashMap<>();
+    private static final Set<String> MISSING = ConcurrentHashMap.newKeySet();
+    private static final Set<String> LOADING = ConcurrentHashMap.newKeySet();
+    private static final ExecutorService DECODER = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "cx-icon-dec");
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.setDaemon(true);
+        return t;
+    });
+    private static final int ICON_PX = 34;
 
     static {
         ID_TO_FILE.put(101001, "BP_Rifle_AKM_Wrapper_C.png");
@@ -261,7 +272,7 @@ public final class ItemIconCache {
 
     private ItemIconCache() {}
 
-    public static synchronized Bitmap getIcon(Context ctx, int itemId, String label) {
+    public static Bitmap getIcon(Context ctx, int itemId, String label) {
         String file = (itemId > 0) ? ID_TO_FILE.get(itemId) : null;
         if (file == null && label != null) {
             file = LABEL_TO_FILE.get(label);
@@ -272,31 +283,43 @@ public final class ItemIconCache {
         if (file == null) return null;
         Bitmap cached = BITMAPS.get(file);
         if (cached != null) return cached;
-        if (BITMAPS.containsKey(file)) return null;
-        try {
-            AssetManager am = ctx.getAssets();
-            try (InputStream is = am.open("item_icons/" + file)) {
-                Bitmap raw = BitmapFactory.decodeStream(is);
-                if (raw != null) {
-                    Bitmap scaled = Bitmap.createScaledBitmap(raw, ICON_PX, ICON_PX, true);
-                    if (scaled != raw) raw.recycle();
-                    BITMAPS.put(file, scaled);
-                    return scaled;
-                }
-            }
-        } catch (Exception ignored) {}
-        BITMAPS.put(file, null);
+        if (MISSING.contains(file)) return null;
+
+        // Non-blocking async decode on background thread so onDraw() NEVER stalls the UI thread!
+        if (LOADING.add(file)) {
+            final Context appCtx = ctx.getApplicationContext();
+            final String fName = file;
+            DECODER.execute(() -> {
+                try {
+                    AssetManager am = appCtx.getAssets();
+                    try (InputStream is = am.open("item_icons/" + fName)) {
+                        BitmapFactory.Options opts = new BitmapFactory.Options();
+                        opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                        Bitmap raw = BitmapFactory.decodeStream(is, null, opts);
+                        if (raw != null) {
+                            Bitmap scaled = Bitmap.createScaledBitmap(raw, ICON_PX, ICON_PX, true);
+                            if (scaled != raw) raw.recycle();
+                            BITMAPS.put(fName, scaled);
+                            LOADING.remove(fName);
+                            return;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+                MISSING.add(fName);
+                LOADING.remove(fName);
+            });
+        }
         return null;
     }
 
-    public static synchronized Bitmap getVehicleIcon(Context ctx, String label) {
+    public static Bitmap getVehicleIcon(Context ctx, String label) {
         if (label == null || label.isEmpty()) return null;
-        String key = "veh:" + label.toLowerCase(java.util.Locale.US);
+        String low = label.toLowerCase(java.util.Locale.US);
+        String key = "veh:" + low;
         Bitmap cached = BITMAPS.get(key);
         if (cached != null) return cached;
-        if (BITMAPS.containsKey(key)) return null;
+        if (MISSING.contains(key)) return null;
 
-        String low = label.toLowerCase(java.util.Locale.US);
         String resName = null;
         if (low.contains("uaz")) resName = "uaz";
         else if (low.contains("dacia")) resName = "dacia";
@@ -317,21 +340,32 @@ public final class ItemIconCache {
         else if (low.contains("niva")) resName = "lada_niva";
         else if (low.contains("glider") || low.contains("plane")) resName = "plane";
 
-        if (resName != null) {
-            try {
-                int resId = ctx.getResources().getIdentifier(resName, "drawable", ctx.getPackageName());
-                if (resId != 0) {
-                    Bitmap raw = BitmapFactory.decodeResource(ctx.getResources(), resId);
-                    if (raw != null) {
-                        Bitmap scaled = Bitmap.createScaledBitmap(raw, ICON_PX, ICON_PX, true);
-                        if (scaled != raw) raw.recycle();
-                        BITMAPS.put(key, scaled);
-                        return scaled;
-                    }
-                }
-            } catch (Exception ignored) {}
+        if (resName == null) {
+            MISSING.add(key);
+            return null;
         }
-        BITMAPS.put(key, null);
+        if (LOADING.add(key)) {
+            final Context appCtx = ctx.getApplicationContext();
+            final String rName = resName;
+            final String k = key;
+            DECODER.execute(() -> {
+                try {
+                    int resId = appCtx.getResources().getIdentifier(rName, "drawable", appCtx.getPackageName());
+                    if (resId != 0) {
+                        Bitmap raw = BitmapFactory.decodeResource(appCtx.getResources(), resId);
+                        if (raw != null) {
+                            Bitmap scaled = Bitmap.createScaledBitmap(raw, ICON_PX, ICON_PX, true);
+                            if (scaled != raw) raw.recycle();
+                            BITMAPS.put(k, scaled);
+                            LOADING.remove(k);
+                            return;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+                MISSING.add(k);
+                LOADING.remove(k);
+            });
+        }
         return null;
     }
 }

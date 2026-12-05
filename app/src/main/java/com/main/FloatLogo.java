@@ -45,6 +45,7 @@ public class FloatLogo extends Service {
     public static native void AimBy(int by);
 
     public static volatile boolean isRunning = false;
+    private static volatile FloatLogo instance = null;
 
     private WindowManager windowManager;
     private WindowManager.LayoutParams params;
@@ -56,8 +57,41 @@ public class FloatLogo extends Service {
     private TextView btnQuickFight;
     private TextView btnQuickAim;
     private TextView txtLiveState;
+    private Switch swAimEnable;
+    private Switch swAimLead;
+    private SeekBar sbAimFov;
+    private TextView tvAimFovVal;
+    private SeekBar sbAimSmooth;
+    private TextView tvAimSmoothVal;
+    private Runnable refreshAimBoneSeg;
+    private boolean syncingAimUi = false;
     private boolean menuOpen = false;
     private int currentTab = 6;
+
+    public static void syncAimFromConfig() {
+        FloatLogo inst = instance;
+        if (inst != null && inst.rootLayout != null) {
+            inst.rootLayout.post(inst::applyAimConfigToMenu);
+        }
+    }
+
+    private void applyAimConfigToMenu() {
+        if (syncingAimUi) return;
+        syncingAimUi = true;
+        try {
+            if (swAimEnable != null) swAimEnable.setChecked(CryonexConfig.aimVisualEnabled);
+            if (swAimLead != null) swAimLead.setChecked(CryonexConfig.aimShowLead);
+            if (refreshAimBoneSeg != null) refreshAimBoneSeg.run();
+            int fov = Math.max(40, Math.min(400, (int) CryonexConfig.aimFovRadius));
+            if (sbAimFov != null) sbAimFov.setProgress(fov - 40);
+            if (tvAimFovVal != null) tvAimFovVal.setText(fov + "px");
+            int sm = Math.max(1, Math.min(20, CryonexConfig.aimSmoothness));
+            if (sbAimSmooth != null) sbAimSmooth.setProgress(sm - 1);
+            if (tvAimSmoothVal != null) tvAimSmoothVal.setText(String.valueOf(sm));
+        } finally {
+            syncingAimUi = false;
+        }
+    }
     private final Handler authHeartbeat = new Handler(Looper.getMainLooper());
     private static final long HEARTBEAT_INTERVAL_MS = 5L * 60L * 1000L;
     private final Runnable authCheckTask = new Runnable() {
@@ -143,6 +177,7 @@ public class FloatLogo extends Service {
 
             buildUi();
             windowManager.addView(rootLayout, params);
+            instance = this;
             isRunning = true;
             authHeartbeat.postDelayed(authCheckTask, HEARTBEAT_INTERVAL_MS);
         } catch (Throwable t) {
@@ -387,23 +422,31 @@ public class FloatLogo extends Service {
 
         // --- TAB 1: AIMING & TARGET TRACKING OVERLAY ---
         addHeader(tabs[1], "Aiming & Target Tracking");
-        addToggle(tabs[1], "Enable Target Tracking", CryonexConfig.aimVisualEnabled, c -> {
+        swAimEnable = addToggle(tabs[1], "Enable Target Tracking", CryonexConfig.aimVisualEnabled, c -> {
+            if (syncingAimUi) return;
             CryonexConfig.aimVisualEnabled = c;
             try { SettingValue(12, c); } catch (Throwable ignored) {}
             save();
+            FloatAimbot.syncFromConfig();
         });
         addToggle(tabs[1], "Show Dynamic FOV Ring", CryonexConfig.aimShowFov, c -> { CryonexConfig.aimShowFov = c; save(); });
         addToggle(tabs[1], "Target Lock Line & Anchor", CryonexConfig.aimShowLine, c -> { CryonexConfig.aimShowLine = c; save(); });
-        addToggle(tabs[1], "Ballistic Velocity Lead", CryonexConfig.aimShowLead, c -> { CryonexConfig.aimShowLead = c; save(); });
+        swAimLead = addToggle(tabs[1], "Ballistic Velocity Lead", CryonexConfig.aimShowLead, c -> {
+            if (syncingAimUi) return;
+            CryonexConfig.aimShowLead = c;
+            save();
+            FloatAimbot.syncFromConfig();
+        });
         addToggle(tabs[1], "Lock Telemetry HUD Pill", CryonexConfig.aimShowTelemetry, c -> { CryonexConfig.aimShowTelemetry = c; save(); });
         addToggle(tabs[1], "Ignore Knocked Targets", CryonexConfig.aimIgnoreKnocked, c -> { CryonexConfig.aimIgnoreKnocked = c; save(); });
         addToggle(tabs[1], "Ignore Bots", CryonexConfig.aimIgnoreBots, c -> { CryonexConfig.aimIgnoreBots = c; save(); });
 
-        addSegmented(tabs[1], "Target Bone", new String[]{"HEAD", "CHEST", "PELVIS", "KNEE"}, CryonexConfig.aimTargetBone, idx -> {
+        refreshAimBoneSeg = addSegmented(tabs[1], "Target Bone", new String[]{"HEAD", "CHEST", "PELVIS", "KNEE"}, CryonexConfig.aimTargetBone, idx -> {
             CryonexConfig.aimTargetBone = idx;
             try { Target(idx); } catch (Throwable ignored) {}
             save();
-        });
+            FloatAimbot.syncFromConfig();
+        }, () -> CryonexConfig.aimTargetBone);
 
         addSegmented(tabs[1], "Target Priority", new String[]{"CROSSHAIR", "DISTANCE", "LOW HP"}, CryonexConfig.aimPriority, idx -> {
             CryonexConfig.aimPriority = idx;
@@ -417,19 +460,26 @@ public class FloatLogo extends Service {
             save();
         });
 
-        addSlider(tabs[1], "FOV Radius", 40, 400, (int) CryonexConfig.aimFovRadius, "px", v -> {
+        SliderViews fovSlider = addSlider(tabs[1], "FOV Radius (Synced)", 40, 400, (int) CryonexConfig.aimFovRadius, "px", v -> {
+            if (syncingAimUi) return;
             CryonexConfig.aimFovRadius = v;
             try { FloatAimbot.AimbotPOV(v); } catch (Throwable ignored) {}
-            save();
+            FloatAimbot.syncFromConfig();
         });
-        addSlider(tabs[1], "Tracking Smoothness", 1, 20, CryonexConfig.aimSmoothness, "", v -> {
+        sbAimFov = fovSlider.seekBar;
+        tvAimFovVal = fovSlider.valView;
+
+        SliderViews smSlider = addSlider(tabs[1], "Tracking Smoothness", 1, 20, CryonexConfig.aimSmoothness, "", v -> {
+            if (syncingAimUi) return;
             CryonexConfig.aimSmoothness = v;
-            save();
+            FloatAimbot.syncFromConfig();
         });
+        sbAimSmooth = smSlider.seekBar;
+        tvAimSmoothVal = smSlider.valView;
+
         addSlider(tabs[1], "Max Target Distance", 50, 400, (int) CryonexConfig.aimMaxDist, "m", v -> {
             CryonexConfig.aimMaxDist = v;
             try { Range(v); } catch (Throwable ignored) {}
-            save();
         });
 
         Button btnAimHud = makeActionBtn("TOGGLE FLOATING AIM HUD", "#FF1E293B", "#FF38BDF8");
@@ -788,8 +838,15 @@ public class FloatLogo extends Service {
     private interface SliderCb { void onChange(int val); }
     private interface ColorCb  { void onPick(int color); }
     private interface SegCb    { void onSelect(int idx); }
+    private interface IntGetter { int get(); }
 
-    private void addToggle(LinearLayout parent, String label, boolean init, ToggleCb cb) {
+    private static final class SliderViews {
+        final SeekBar seekBar;
+        final TextView valView;
+        SliderViews(SeekBar sb, TextView tv) { this.seekBar = sb; this.valView = tv; }
+    }
+
+    private Switch addToggle(LinearLayout parent, String label, boolean init, ToggleCb cb) {
         Switch sw = new Switch(this);
         sw.setText(label);
         sw.setTextColor(Color.parseColor("#FFE2E8F0"));
@@ -798,9 +855,14 @@ public class FloatLogo extends Service {
         sw.setChecked(init);
         sw.setOnCheckedChangeListener((b, isChecked) -> cb.onChange(isChecked));
         parent.addView(sw);
+        return sw;
     }
 
     private void addSegmented(LinearLayout parent, String label, String[] options, int initIdx, SegCb cb) {
+        addSegmented(parent, label, options, initIdx, cb, null);
+    }
+
+    private Runnable addSegmented(LinearLayout parent, String label, String[] options, int initIdx, SegCb cb, IntGetter externalGetter) {
         TextView lbl = new TextView(this);
         lbl.setText(label);
         lbl.setTextColor(Color.parseColor("#FFCBD5E1"));
@@ -814,6 +876,9 @@ public class FloatLogo extends Service {
         final int[] cur = { Math.max(0, Math.min(options.length - 1, initIdx)) };
 
         Runnable refresh = () -> {
+            if (externalGetter != null) {
+                cur[0] = Math.max(0, Math.min(options.length - 1, externalGetter.get()));
+            }
             for (int i = 0; i < options.length; i++) {
                 boolean sel = (cur[0] == i);
                 btns[i].setTextColor(sel ? Color.parseColor("#FF080A10") : Color.parseColor("#FFCBD5E1"));
@@ -838,17 +903,18 @@ public class FloatLogo extends Service {
             btn.setLayoutParams(lp);
             btn.setOnClickListener(v -> {
                 cur[0] = idx;
-                refresh.run();
                 cb.onSelect(idx);
+                refresh.run();
             });
             btns[i] = btn;
             row.addView(btn);
         }
         refresh.run();
         parent.addView(row);
+        return refresh;
     }
 
-    private void addSlider(LinearLayout parent, String label, int min, int max, int init, String unit, SliderCb cb) {
+    private SliderViews addSlider(LinearLayout parent, String label, int min, int max, int init, String unit, SliderCb cb) {
         LinearLayout lblRow = new LinearLayout(this);
         lblRow.setOrientation(LinearLayout.HORIZONTAL);
         lblRow.setPadding(0, dp(5), 0, dp(2));
@@ -882,12 +948,16 @@ public class FloatLogo extends Service {
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 int val = min + progress;
                 tvVal.setText(val + unit);
-                cb.onChange(val);
+                if (fromUser) cb.onChange(val);
             }
             @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                save();
+            }
         });
         parent.addView(sb);
+        return new SliderViews(sb, tvVal);
     }
 
     private void addColorRow(LinearLayout parent, String label, int current, ColorCb cb) {
@@ -950,6 +1020,7 @@ public class FloatLogo extends Service {
     public void onDestroy() {
         super.onDestroy();
         isRunning = false;
+        if (instance == this) instance = null;
         authHeartbeat.removeCallbacksAndMessages(null);
         if (FloatAimbot.isRunning) {
             stopService(new Intent(this, FloatAimbot.class));

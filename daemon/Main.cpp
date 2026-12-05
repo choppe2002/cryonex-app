@@ -381,6 +381,16 @@ static bool ReadPlayerWorldPosEx(pid_t pid, uintptr_t actor, float halfH, Player
         if (Memory::Read(pid, root + Offsets::ComponentVelocity, vv) && IsFiniteVec3(vv)) {
             out.vel = vv;
         }
+        float vSq = out.vel.x * out.vel.x + out.vel.y * out.vel.y + out.vel.z * out.vel.z;
+        if (vSq < 100.0f && Offsets::ReplicatedMovement != 0) {
+            Vec3 repVel{};
+            if (Memory::Read(pid, actor + Offsets::ReplicatedMovement, repVel) && IsFiniteVec3(repVel)) {
+                float rSq = repVel.x * repVel.x + repVel.y * repVel.y + repVel.z * repVel.z;
+                if (rSq > 100.0f && rSq < 25000000.0f) {
+                    out.vel = repVel;
+                }
+            }
+        }
         uintptr_t parent = 0;
         bool attached = Memory::Read(pid, root + Offsets::AttachParent, parent) && Memory::IsValidPtr(parent);
         if (!attached) {
@@ -758,7 +768,7 @@ static void ExpandBatchPickup(pid_t pid, uintptr_t batchObj, const Vec3& refCamP
     Vec3 actorPos{};
     bool hasActorPos = ReadActorWorldPos(pid, batchObj, actorPos);
 
-    for (int32_t i = 0; i < n && outItems.size() < 260; ++i) {
+    for (int32_t i = 0; i < n && outItems.size() < 120; ++i) {
         if (!scratch.hidBuf.empty() && scratch.hidBuf[i] != 0) continue;
 
         int32_t typeSpecId = 0;
@@ -807,6 +817,8 @@ struct SharedState {
 static SharedState gState;
 static std::atomic<float> gCamX{0.0f}, gCamY{0.0f}, gCamZ{0.0f};
 static std::atomic<bool> gHasCamPos{false};
+static std::atomic<bool> gScanItems{true};
+static std::atomic<bool> gScanVehicles{true};
 
 static void DumpClassesSnapshot(const std::unordered_map<std::string, std::pair<int, const char*>>& clsCounts,
                                 uintptr_t uWorld, int totalLevels, int dynLevels,
@@ -842,7 +854,7 @@ static const char* KindTag(ActorKind k) {
 }
 
 static void ScannerThread() {
-    nice(5);
+    nice(15);
     std::unordered_map<uintptr_t, ClassMeta> classCache;
     std::unordered_map<uintptr_t, std::string> classNameCache;
     std::unordered_set<uintptr_t> ignoredActors;
@@ -867,7 +879,8 @@ static void ScannerThread() {
     bool hasDumpedWorld = false;
 
     while (gRunning.load()) {
-        pid_t newPid = Memory::FindPidByPackage(Offsets::TARGET_PACKAGE);
+        // Avoid scanning all /proc/*/cmdline every cycle when the game PID is still alive
+        pid_t newPid = (pid > 0 && kill(pid, 0) == 0) ? pid : Memory::FindPidByPackage(Offsets::TARGET_PACKAGE);
         if (newPid != pid) {
             pid = newPid;
             bool permDenied = false;
@@ -1047,9 +1060,12 @@ static void ScannerThread() {
         std::vector<CachedWorldObj> freshGrenades;
         freshPlayers.reserve(64);
         freshVehicles.reserve(48);
-        freshItems.reserve(260);
+        freshItems.reserve(128);
         freshGrenades.reserve(16);
         seenActors.clear();
+
+        const bool wantItems = gScanItems.load();
+        const bool wantVehicles = gScanVehicles.load();
 
         std::unordered_map<std::string, std::pair<int, const char*>> dumpCounts;
         int batchSeenCount = 0;
@@ -1090,7 +1106,7 @@ static void ScannerThread() {
                     break;
                 }
                 case ActorKind::VEHICLE: {
-                    if (freshVehicles.size() < 64) {
+                    if (wantVehicles && freshVehicles.size() < 48) {
                         Vec3 vpos{};
                         if (!ReadVehicleWorldPos(pid, obj, vpos)) break;
                         if (hasRefPos && DistMeters(refCamPos, vpos) > 550.0f) break;
@@ -1104,13 +1120,13 @@ static void ScannerThread() {
                 }
                 case ActorKind::BATCH_PICKUP: {
                     batchSeenCount++;
-                    if (freshItems.size() < 260) {
+                    if (wantItems && freshItems.size() < 120) {
                         ExpandBatchPickup(pid, obj, refCamPos, hasRefPos, batchScratch, freshItems);
                     }
                     break;
                 }
                 case ActorKind::BOX: {
-                    if (freshItems.size() < 260) {
+                    if (wantItems && freshItems.size() < 120) {
                         Vec3 ipos{};
                         if (!ReadActorWorldPos(pid, obj, ipos)) break;
                         if (hasRefPos && DistMeters(refCamPos, ipos) > 350.0f) break;
@@ -1124,7 +1140,7 @@ static void ScannerThread() {
                     break;
                 }
                 case ActorKind::PICKUP: {
-                    if (freshItems.size() < 260) {
+                    if (wantItems && freshItems.size() < 120) {
                         if (IsItemPickedUp(pid, obj)) break;
                         Vec3 ipos{};
                         if (!ReadActorWorldPos(pid, obj, ipos)) break;
@@ -1226,8 +1242,9 @@ static void ScannerThread() {
             }
         }
 
-        // 2. Incremental Differential GObjects Scanner
-        if (gNames) {
+        // 2. Incremental Differential GObjects Scanner (throttled to every 5th cycle ~2.2s to eliminate mmap_lock ping spikes)
+        bool doGObjScan = (scanTick <= 2) || ((scanTick % 5) == 0);
+        if (gNames && doGObjScan) {
             uintptr_t gObjPtr = 0;
             int32_t gObjNum = 0;
             if (Memory::Read(pid, ue4 + Offsets::GObjects + 0x10, gObjPtr) &&
@@ -1328,17 +1345,20 @@ static void ScannerThread() {
             if (Memory::IsValidPtr(localPawn)) gState.localPawn = localPawn;
             if (Memory::IsValidPtr(bestCam)) gState.activeCam = bestCam;
             if (!freshPlayers.empty() || gState.players.empty()) gState.players = std::move(freshPlayers);
-            if (scanAllSubLevels || !freshVehicles.empty() || gState.vehicles.empty()) gState.vehicles = std::move(freshVehicles);
-            if (scanAllSubLevels || !freshItems.empty() || gState.items.empty()) gState.items = std::move(freshItems);
+            if (!wantVehicles) gState.vehicles.clear();
+            else if (scanAllSubLevels || !freshVehicles.empty() || gState.vehicles.empty()) gState.vehicles = std::move(freshVehicles);
+            if (!wantItems) gState.items.clear();
+            else if (scanAllSubLevels || !freshItems.empty() || gState.items.empty()) gState.items = std::move(freshItems);
             gState.grenades = std::move(freshGrenades);
             gState.status = gState.activeCam ? Proto::STATUS_OK : Proto::STATUS_VMATRIX_INVALID;
         }
 
-        usleep(220000);
+        usleep(450000);
     }
 }
 
 int main(int argc, char** argv) {
+    nice(10);
     signal(SIGPIPE, SIG_IGN);
     signal(SIGTERM, HandleSignal);
     signal(SIGINT, HandleSignal);
@@ -1434,6 +1454,10 @@ int main(int argc, char** argv) {
         struct TrackCache {
             Vec3 pos{};
             Vec3 vel{};
+            Vec3 estVel{};
+            Vec3 prevWorldPos{};
+            int64_t prevWorldUs = 0;
+            bool hasPrevWorld = false;
             Vec3 pendingJumpPos{};
             bool hasPendingJump = false;
             uintptr_t meshPtr = 0;
@@ -1500,6 +1524,11 @@ int main(int argc, char** argv) {
         float localBulletSpeedMps = 780.0f;
         bool smoothTrackingEnabled = true;
         bool antiFlickerEnabled = true;
+        bool itemsEnabled = true;
+        bool vehiclesEnabled = true;
+        bool fightModeEnabled = false;
+        int aimBoneMode = 0;
+        int fireGraceTicks = 0;
 
         // Properly framed non-blocking ClientRequest stream accumulator
         uint8_t reqAccum[sizeof(Proto::ClientRequest)]{};
@@ -1540,10 +1569,18 @@ int main(int argc, char** argv) {
                                 screenW = static_cast<float>(creq.screenWidth);
                                 screenH = static_cast<float>(creq.screenHeight);
                             }
-                            // bit 0: smoothTracking, bit 1: antiFlickerHold (default on if 0xFF/unset)
+                            // bit 0: smoothTracking, bit 1: antiFlickerHold, bit 2: espItems, bit 3: espVehicle, bit 4: fightMode
                             if (creq.options.tracingStatus != 0) {
                                 smoothTrackingEnabled = ((creq.options.tracingStatus & 0x01u) != 0);
                                 antiFlickerEnabled = ((creq.options.tracingStatus & 0x02u) != 0);
+                                itemsEnabled = ((creq.options.tracingStatus & 0x04u) != 0);
+                                vehiclesEnabled = ((creq.options.tracingStatus & 0x08u) != 0);
+                                fightModeEnabled = ((creq.options.tracingStatus & 0x10u) != 0);
+                                gScanItems.store(itemsEnabled && !fightModeEnabled);
+                                gScanVehicles.store(vehiclesEnabled && !fightModeEnabled);
+                            }
+                            if (creq.options.aimbotMode >= 0 && creq.options.aimbotMode <= 3) {
+                                aimBoneMode = creq.options.aimbotMode;
                             }
                         }
                     }
@@ -1677,10 +1714,15 @@ int main(int argc, char** argv) {
                     hasLocalTeam = true;
                 }
                 uint8_t firing = 0, ads = 0;
-                if (Memory::Read(pid, localChar + Offsets::bIsWeaponFiring, firing) && firing == 1) {
+                if (Memory::Read(pid, localChar + Offsets::bIsWeaponFiring, firing) && firing != 0) {
+                    fireGraceTicks = 10; // ~200ms hold prevents burst/recoil target-lock flicker
+                } else if (fireGraceTicks > 0) {
+                    fireGraceTicks--;
+                }
+                if (fireGraceTicks > 0) {
                     frameFlags |= Proto::FLAG_LOCAL_FIRING;
                 }
-                if (Memory::Read(pid, localChar + Offsets::bIsGunADS, ads) && ads == 1) {
+                if (Memory::Read(pid, localChar + Offsets::bIsGunADS, ads) && ads != 0) {
                     frameFlags |= Proto::FLAG_LOCAL_ADS;
                 }
                 // Refresh actual equipped weapon projectile speed every 15 ticks (~150ms)
@@ -1830,6 +1872,31 @@ int main(int argc, char** argv) {
                 }
 
                 tr.vel = sample.vel;
+                // Finite-difference world velocity estimator guarantees accurate velocity lead even when
+                // UE4 ComponentVelocity is zero on simulated remote player proxies!
+                if (tr.hasPrevWorld) {
+                    int64_t dtUs = frameStartUs - tr.prevWorldUs;
+                    if (dtUs >= 8000LL && dtUs <= 400000LL) {
+                        float dtSec = static_cast<float>(dtUs) * 1e-6f;
+                        Vec3 instVel = {
+                            (tr.pos.x - tr.prevWorldPos.x) / dtSec,
+                            (tr.pos.y - tr.prevWorldPos.y) / dtSec,
+                            (tr.pos.z - tr.prevWorldPos.z) / dtSec
+                        };
+                        float instSq = instVel.x * instVel.x + instVel.y * instVel.y + instVel.z * instVel.z;
+                        if (instSq < 20250000.0f) { // < 4500 cm/s (~162 km/h)
+                            tr.estVel.x = tr.estVel.x * 0.55f + instVel.x * 0.45f;
+                            tr.estVel.y = tr.estVel.y * 0.55f + instVel.y * 0.45f;
+                            tr.estVel.z = tr.estVel.z * 0.55f + instVel.z * 0.45f;
+                        }
+                    } else if (dtUs > 400000LL) {
+                        tr.estVel = {0.0f, 0.0f, 0.0f};
+                    }
+                }
+                tr.prevWorldPos = tr.pos;
+                tr.prevWorldUs = frameStartUs;
+                tr.hasPrevWorld = true;
+
                 tr.meshPtr = sample.meshPtr;
                 tr.meshCtw = sample.meshCtw;
                 tr.hasMeshCtw = sample.hasMeshCtw;
@@ -2137,18 +2204,32 @@ int main(int argc, char** argv) {
                 p.y = boxY;
                 p.h = boxH;
 
-                // Ballistic velocity lead using actual equipped weapon BulletFireSpeed + gravity drop hint
+                // Ballistic velocity lead using live ComponentVelocity / ReplicatedMovement OR smoothed world-pos velocity
                 p.leadX = 0.0f;
                 p.leadY = 0.0f;
-                if (!isBehind && dist >= 8.0f && dist <= 400.0f) {
-                    float speedSq = tr.vel.x * tr.vel.x + tr.vel.y * tr.vel.y + tr.vel.z * tr.vel.z;
-                    if (speedSq > 2000.0f && speedSq < 25000000.0f) {
-                        float travelT = std::clamp(dist / std::max(localBulletSpeedMps, 250.0f), 0.02f, 0.70f);
-                        float dropCm = 0.5f * 980.0f * travelT * travelT * 0.45f; // Mild UE4 ballistic drop compensation
+                if (!isBehind && dist >= 3.0f && dist <= 400.0f) {
+                    Vec3 useVel = tr.vel;
+                    float speedSq = useVel.x * useVel.x + useVel.y * useVel.y + useVel.z * useVel.z;
+                    if (speedSq < 1225.0f || speedSq > 25000000.0f) {
+                        useVel = tr.estVel;
+                        speedSq = useVel.x * useVel.x + useVel.y * useVel.y + useVel.z * useVel.z;
+                    }
+                    if (speedSq >= 1225.0f && speedSq < 25000000.0f) {
+                        float travelT = std::clamp(dist / std::max(localBulletSpeedMps, 250.0f), 0.03f, 0.75f);
+                        float dropCm = 0.5f * 980.0f * travelT * travelT * 0.45f;
+                        int leadBoneIdx = (aimBoneMode == 0) ? 0 : (aimBoneMode == 1 ? 2 : (aimBoneMode == 2 ? 3 : 11));
+                        Vec3 baseAimWorld = {
+                            tr.pos.x,
+                            tr.pos.y,
+                            tr.pos.z + ((aimBoneMode == 0) ? tr.halfH * 0.78f : (aimBoneMode == 1 ? tr.halfH * 0.36f : 0.0f))
+                        };
+                        if (tr.boneWorldMask != 0 && ((tr.boneWorldMask >> leadBoneIdx) & 1u) != 0) {
+                            baseAimWorld = tr.boneWorld[leadBoneIdx];
+                        }
                         Vec3 aimWorld = {
-                            tr.pos.x + tr.vel.x * travelT,
-                            tr.pos.y + tr.vel.y * travelT,
-                            tr.pos.z + tr.halfH * 0.72f + tr.vel.z * travelT + dropCm
+                            baseAimWorld.x + useVel.x * travelT,
+                            baseAimWorld.y + useVel.y * travelT,
+                            baseAimWorld.z + useVel.z * travelT + dropCm
                         };
                         Vec2 leadScr{};
                         float lDepth = 0.0f;
@@ -2163,9 +2244,13 @@ int main(int argc, char** argv) {
             }
             pkt.playerCount = outIdx;
 
-            // 2. Vehicles & Loot world-position refresh every 3rd tick (~33Hz), projected with fresh basis at 100Hz
-            bool refreshWorldObjs = ((frameTick % 3) == 1) || (cachedVehWorld.empty() && !localVehicles.empty());
-            if (refreshWorldObjs) {
+            // 2. Vehicles (6-tick ~120ms) & Ground Loot (20-tick ~400ms) — completely skipped when disabled or Fight Mode!
+            bool allowVeh = vehiclesEnabled && !fightModeEnabled;
+            bool allowItem = itemsEnabled && !fightModeEnabled;
+
+            if (!allowVeh) {
+                cachedVehWorld.clear();
+            } else if (((frameTick % 6) == 1) || (cachedVehWorld.empty() && !localVehicles.empty())) {
                 cachedVehWorld.clear();
                 for (const auto& v : localVehicles) {
                     Vec3 pos{};
@@ -2199,7 +2284,11 @@ int main(int argc, char** argv) {
                     }
                     cachedVehWorld.push_back(cw);
                 }
+            }
 
+            if (!allowItem) {
+                cachedItemWorld.clear();
+            } else if (((frameTick % 20) == 1) || (cachedItemWorld.empty() && !localItems.empty())) {
                 cachedItemWorld.clear();
                 for (const auto& it : localItems) {
                     Vec3 pos{};
@@ -2248,7 +2337,7 @@ int main(int argc, char** argv) {
                 Vec2 scr{};
                 float depth = 0.0f;
                 if (!ProjectWithBasis(cw.pos, pov, basis, scr, depth)) continue;
-                if (scr.x < -80.0f || scr.x > screenW + 80.0f || scr.y < -80.0f || scr.y > screenH + 80.0f) continue;
+                if (scr.x < -40.0f || scr.x > screenW + 40.0f || scr.y < -40.0f || scr.y > screenH + 40.0f) continue;
                 Proto::WorldObject wo{};
                 wo.x = scr.x; wo.y = scr.y; wo.dist = dist;
                 wo.category = cw.category;
@@ -2256,11 +2345,12 @@ int main(int argc, char** argv) {
                 memcpy(wo.label, cw.label, sizeof(wo.label));
                 candItems.push_back(wo);
             }
-            if (candItems.size() > Proto::MAX_ITEMS) {
-                std::partial_sort(candItems.begin(), candItems.begin() + Proto::MAX_ITEMS, candItems.end(),
+            static constexpr size_t MAX_EMIT_ITEMS = 48;
+            if (candItems.size() > MAX_EMIT_ITEMS) {
+                std::partial_sort(candItems.begin(), candItems.begin() + MAX_EMIT_ITEMS, candItems.end(),
                     [](const Proto::WorldObject& a, const Proto::WorldObject& b) { return a.dist < b.dist; });
             }
-            uint32_t iCnt = static_cast<uint32_t>(std::min<size_t>(candItems.size(), Proto::MAX_ITEMS));
+            uint32_t iCnt = static_cast<uint32_t>(std::min<size_t>(candItems.size(), MAX_EMIT_ITEMS));
             for (uint32_t i = 0; i < iCnt; ++i) pkt.items[i] = candItems[i];
             pkt.itemCount = iCnt;
 
@@ -2293,9 +2383,10 @@ int main(int argc, char** argv) {
                 LogMsg(logBuf);
             }
             if (!SendAll(client, &pkt, sizeof(pkt))) break;
+            // 50 Hz (20ms) pacing eliminates kernel mmap_lock contention -> normal 20ms ping & zero audio stutter!
             int64_t elapsedUs = monotonicUs() - frameStartUs;
-            if (elapsedUs < 10000LL) {
-                usleep(static_cast<useconds_t>(10000LL - elapsedUs));
+            if (elapsedUs < 20000LL) {
+                usleep(static_cast<useconds_t>(20000LL - elapsedUs));
             }
         }
         close(client);
