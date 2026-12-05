@@ -144,6 +144,7 @@ namespace Proto {
     inline constexpr int MAX_ITEMS    = 160;
     inline constexpr int MAX_GRENADES = 16;
     inline constexpr int BONE_COUNT   = 15;
+    inline constexpr uint16_t BONE_MASK_LOCKED = 0x8000u; // Bit 15: authoritative sticky aim-locked target
 
     enum StatusCode : uint32_t {
         STATUS_OK              = 0,

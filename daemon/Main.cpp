@@ -1531,6 +1531,8 @@ int main(int argc, char** argv) {
         int aimBoneMode = 0;
         int aimWhenMode = 0;
         int aimPriorityMode = 0;
+        bool visualAimEnabled = false;
+        uintptr_t stickyActor = 0;
         int fireGraceTicks = 0;
         uint32_t lastAppliedCalibAck = 0;
 
@@ -1553,7 +1555,7 @@ int main(int argc, char** argv) {
         touchCfg.anchorYNorm = 0.52f;
         touchCfg.dragRadiusPx = 140.0f;
         touchCfg.recoilComp = 0.0f;
-        touchCfg.deadzonePx = 2.5f;
+        touchCfg.deadzonePx = 3.0f;
 
         // Properly framed non-blocking ClientRequest stream accumulator
         uint8_t reqAccum[sizeof(Proto::ClientRequest)]{};
@@ -1614,12 +1616,11 @@ int main(int argc, char** argv) {
                             if (creq.base.options.priority >= 0 && creq.base.options.priority <= 2) {
                                 aimPriorityMode = creq.base.options.priority;
                             }
+                            visualAimEnabled = (creq.base.options.openState == 0);
                             touchCfg = creq.touch;
-                            bool preferUinput = (touchCfg.axisFlags & Proto::AXIS_PREFER_UINPUT) != 0;
-                            touchAim.HandleCalibCommand(touchCfg.calibCmd, touchCfg.calibSeq,
-                                                        preferUinput, screenW, screenH);
+                            touchAim.HandleCalibCommand(touchCfg.calibCmd, touchCfg.calibSeq, screenW, screenH);
                             if (touchCfg.enabled == 0 && !touchAim.IsCalibrating()) {
-                                touchAim.Release();
+                                touchAim.Close();
                             }
                         }
                     }
@@ -1663,6 +1664,7 @@ int main(int argc, char** argv) {
                 candItems.clear();
                 povFailStreak = 99;
                 gHasCamPos.store(false);
+                stickyActor = 0;
                 if (!touchAim.IsCalibrating()) touchAim.Release();
             }
 
@@ -2077,6 +2079,7 @@ int main(int argc, char** argv) {
             });
 
             pkt.fov = pov.fov;
+            uintptr_t pktActorAddrs[Proto::MAX_PLAYERS]{};
             uint32_t outIdx = 0;
             for (uintptr_t actor : emitActors) {
                 if (outIdx >= Proto::MAX_PLAYERS) break;
@@ -2122,6 +2125,7 @@ int main(int argc, char** argv) {
                     boxH = std::clamp(boxH, 10.0f, screenH * 1.45f);
                 }
 
+                pktActorAddrs[outIdx] = actor;
                 Proto::PlayerData& p = pkt.players[outIdx++];
                 p.health = tr.hp;
                 p.dist = dist;
@@ -2434,65 +2438,88 @@ int main(int argc, char** argv) {
             }
             pkt.grenadeCount = gIdx;
 
-            // --- Calibrated Touch Aimbot & Closed-Loop Auto-Calibration ---
-            if (touchAim.IsCalibrating()) {
-                touchAim.TickCalibration(true, pov, basis, screenW, screenH, touchCfg);
-                Proto::TouchTelemetry tel{};
-                touchAim.FillTelemetry(tel);
-                if (tel.calibState == Proto::CALIB_DONE && tel.calibSeqAck != 0 &&
-                    tel.calibSeqAck != lastAppliedCalibAck) {
-                    lastAppliedCalibAck = tel.calibSeqAck;
-                    touchCfg.sensScaleX = tel.calibScaleX;
-                    touchCfg.sensScaleY = tel.calibScaleY;
-                    uint8_t keepPrefer = touchCfg.axisFlags & Proto::AXIS_PREFER_UINPUT;
-                    touchCfg.axisFlags = keepPrefer | (tel.detectedAxisFlags & 0x07u);
+            // --- Authoritative Sticky Target Selection (100% synced between Visual Lock Line & Touch Aimbot) ---
+            auto resolveAimPoint = [&](const Proto::PlayerData& pl, float& outX, float& outY) -> bool {
+                float tx = pl.x;
+                float ty = pl.y + pl.h * 0.10f;
+                if (aimBoneMode == 0) {
+                    if (pl.hasBones && (pl.boneMask & 1u)) { tx = pl.boneX[0]; ty = pl.boneY[0]; }
+                    else { ty = pl.y + pl.h * 0.10f; }
+                } else if (aimBoneMode == 1) {
+                    if (pl.hasBones && (pl.boneMask & (1u << 2))) { tx = pl.boneX[2]; ty = pl.boneY[2]; }
+                    else { ty = pl.y + pl.h * 0.28f; }
+                } else if (aimBoneMode == 2) {
+                    if (pl.hasBones && (pl.boneMask & (1u << 3))) { tx = pl.boneX[3]; ty = pl.boneY[3]; }
+                    else { ty = pl.y + pl.h * 0.52f; }
+                } else {
+                    if (pl.hasBones && (pl.boneMask & (1u << 11))) { tx = pl.boneX[11]; ty = pl.boneY[11]; }
+                    else if (pl.hasBones && (pl.boneMask & (1u << 14))) { tx = pl.boneX[14]; ty = pl.boneY[14]; }
+                    else { ty = pl.y + pl.h * 0.77f; }
                 }
-            } else if (touchCfg.enabled != 0) {
-                bool firingNow = (frameFlags & Proto::FLAG_LOCAL_FIRING) != 0;
-                bool adsNow    = (frameFlags & Proto::FLAG_LOCAL_ADS) != 0;
-                bool trigOk = (aimWhenMode == 0) ||
-                              (aimWhenMode == 1 && firingNow) ||
-                              (aimWhenMode == 2 && adsNow) ||
-                              (aimWhenMode == 3 && (firingNow || adsNow));
+                if (!std::isfinite(tx) || !std::isfinite(ty)) return false;
+                outX = tx;
+                outY = ty;
+                return true;
+            };
 
-                if (trigOk) {
-                    float cx = screenW * 0.5f;
-                    float cy = screenH * 0.5f;
-                    float maxFov = std::clamp(touchCfg.fovRadius, 40.0f, 400.0f);
-                    float maxFovSq = maxFov * maxFov;
-                    float maxDistM = static_cast<float>(std::clamp<int32_t>(touchCfg.maxDist, 50, 400));
+            bool firingNow = (frameFlags & Proto::FLAG_LOCAL_FIRING) != 0;
+            bool adsNow    = (frameFlags & Proto::FLAG_LOCAL_ADS) != 0;
+            bool trigOk = (aimWhenMode == 0) ||
+                          (aimWhenMode == 1 && firingNow) ||
+                          (aimWhenMode == 2 && adsNow) ||
+                          (aimWhenMode == 3 && (firingNow || adsNow));
 
-                    bool hasBest = false;
+            int lockedIdx = -1;
+            float lockedAimX = screenW * 0.5f;
+            float lockedAimY = screenH * 0.5f;
+
+            if (visualAimEnabled || touchCfg.enabled != 0) {
+                float cx = screenW * 0.5f;
+                float cy = screenH * 0.5f;
+                float maxFov = std::clamp(touchCfg.fovRadius, 40.0f, 400.0f);
+                float maxFovSq = maxFov * maxFov;
+                float stickyFov = trigOk ? (maxFov * 1.35f) : maxFov;
+                float stickyFovSq = stickyFov * stickyFov;
+                float maxDistM = static_cast<float>(std::clamp<int32_t>(touchCfg.maxDist, 50, 400));
+
+                // 1. Hold onto existing sticky target while valid (prevents mid-spray jumping!)
+                if (stickyActor != 0 && trigOk) {
+                    for (uint32_t i = 0; i < pkt.playerCount; ++i) {
+                        if (pktActorAddrs[i] != stickyActor) continue;
+                        const auto& pl = pkt.players[i];
+                        if (pl.isBehind != 0 || pl.dist > maxDistM) break;
+                        if (touchCfg.ignoreKnocked != 0 && pl.isKnocked != 0) break;
+                        if (touchCfg.ignoreBots != 0 && pl.isBot != 0) break;
+                        float tx = 0.0f, ty = 0.0f;
+                        if (!resolveAimPoint(pl, tx, ty)) break;
+                        float dx = tx - cx, dy = ty - cy;
+                        if (dx * dx + dy * dy <= stickyFovSq) {
+                            lockedIdx = static_cast<int>(i);
+                            if (touchCfg.useLead != 0 && (pl.leadX > 1.0f || pl.leadY > 1.0f) &&
+                                std::isfinite(pl.leadX) && std::isfinite(pl.leadY)) {
+                                lockedAimX = pl.leadX;
+                                lockedAimY = pl.leadY;
+                            } else {
+                                lockedAimX = tx;
+                                lockedAimY = ty;
+                            }
+                        }
+                        break;
+                    }
+                }
+
+                // 2. Otherwise acquire best target inside FOV
+                if (lockedIdx < 0) {
                     float bestScore = 1e30f;
-                    float bestX = cx, bestY = cy;
-
                     for (uint32_t i = 0; i < pkt.playerCount; ++i) {
                         const auto& pl = pkt.players[i];
-                        if (pl.isBehind != 0) continue;
-                        if (pl.dist > maxDistM) continue;
+                        if (pl.isBehind != 0 || pl.dist > maxDistM) continue;
                         if (touchCfg.ignoreKnocked != 0 && pl.isKnocked != 0) continue;
                         if (touchCfg.ignoreBots != 0 && pl.isBot != 0) continue;
 
-                        float tx = pl.x;
-                        float ty = pl.y + pl.h * 0.10f;
-                        if (aimBoneMode == 0) {
-                            if (pl.hasBones && (pl.boneMask & 1u)) { tx = pl.boneX[0]; ty = pl.boneY[0]; }
-                            else { ty = pl.y + pl.h * 0.10f; }
-                        } else if (aimBoneMode == 1) {
-                            if (pl.hasBones && (pl.boneMask & (1u << 2))) { tx = pl.boneX[2]; ty = pl.boneY[2]; }
-                            else { ty = pl.y + pl.h * 0.28f; }
-                        } else if (aimBoneMode == 2) {
-                            if (pl.hasBones && (pl.boneMask & (1u << 3))) { tx = pl.boneX[3]; ty = pl.boneY[3]; }
-                            else { ty = pl.y + pl.h * 0.52f; }
-                        } else {
-                            if (pl.hasBones && (pl.boneMask & (1u << 11))) { tx = pl.boneX[11]; ty = pl.boneY[11]; }
-                            else if (pl.hasBones && (pl.boneMask & (1u << 14))) { tx = pl.boneX[14]; ty = pl.boneY[14]; }
-                            else { ty = pl.y + pl.h * 0.77f; }
-                        }
-
-                        if (!std::isfinite(tx) || !std::isfinite(ty)) continue;
-                        float dx = tx - cx;
-                        float dy = ty - cy;
+                        float tx = 0.0f, ty = 0.0f;
+                        if (!resolveAimPoint(pl, tx, ty)) continue;
+                        float dx = tx - cx, dy = ty - cy;
                         float d2 = dx * dx + dy * dy;
                         if (d2 > maxFovSq) continue;
 
@@ -2506,28 +2533,54 @@ int main(int argc, char** argv) {
 
                         if (score < bestScore) {
                             bestScore = score;
+                            lockedIdx = static_cast<int>(i);
                             if (touchCfg.useLead != 0 && (pl.leadX > 1.0f || pl.leadY > 1.0f) &&
                                 std::isfinite(pl.leadX) && std::isfinite(pl.leadY)) {
-                                bestX = pl.leadX;
-                                bestY = pl.leadY;
+                                lockedAimX = pl.leadX;
+                                lockedAimY = pl.leadY;
                             } else {
-                                bestX = tx;
-                                bestY = ty;
+                                lockedAimX = tx;
+                                lockedAimY = ty;
                             }
-                            hasBest = true;
                         }
                     }
+                }
 
-                    if (hasBest) {
-                        touchAim.AimStep(bestX, bestY, cx, cy, screenW, screenH, touchCfg, firingNow);
-                    } else {
-                        touchAim.Release();
-                    }
+                if (lockedIdx >= 0) {
+                    stickyActor = pktActorAddrs[lockedIdx];
+                    pkt.players[lockedIdx].boneMask |= Proto::BONE_MASK_LOCKED;
+                } else {
+                    stickyActor = 0;
+                }
+            } else {
+                stickyActor = 0;
+            }
+
+            // --- Calibrated Touch Proxy Execution & Closed-Loop Auto-Calibration ---
+            if (touchAim.IsCalibrating()) {
+                touchAim.TickCalibration(true, pov, basis, screenW, screenH, touchCfg);
+                Proto::TouchTelemetry tel{};
+                touchAim.FillTelemetry(tel);
+                if (tel.calibState == Proto::CALIB_DONE && tel.calibSeqAck != 0 &&
+                    tel.calibSeqAck != lastAppliedCalibAck) {
+                    lastAppliedCalibAck = tel.calibSeqAck;
+                    touchCfg.sensScaleX = tel.calibScaleX;
+                    touchCfg.sensScaleY = tel.calibScaleY;
+                    uint8_t keepPrefer = touchCfg.axisFlags & Proto::AXIS_PREFER_UINPUT;
+                    touchCfg.axisFlags = keepPrefer | (tel.detectedAxisFlags & 0x07u);
+                }
+            } else if (touchCfg.enabled != 0) {
+                if (!touchAim.IsOpen()) {
+                    touchAim.EnsureInit(screenW, screenH);
+                }
+                if (trigOk && lockedIdx >= 0) {
+                    touchAim.AimStep(lockedAimX, lockedAimY, screenW * 0.5f, screenH * 0.5f,
+                                     screenW, screenH, pov.fov, basis.projScale, touchCfg, firingNow);
                 } else {
                     touchAim.Release();
                 }
-            } else {
-                touchAim.Release();
+            } else if (touchAim.IsOpen()) {
+                touchAim.Close();
             }
 
             touchAim.FillTelemetry(pkt.touch);

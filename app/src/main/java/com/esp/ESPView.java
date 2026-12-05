@@ -132,6 +132,7 @@ public class ESPView extends View {
 
     // Target acquisition & smooth reticle tracking state
     private boolean hasFovTarget = false;
+    private boolean hasDaemonLockedTarget = false;
     private float bestTargetScore = Float.MAX_VALUE;
     private float bestTargetX = 0f;
     private float bestTargetY = 0f;
@@ -199,6 +200,7 @@ public class ESPView extends View {
 
     private void resetFrameState() {
         hasFovTarget = false;
+        hasDaemonLockedTarget = false;
         bestTargetScore = Float.MAX_VALUE;
         bestHasLead = false;
         bestTargetName = "";
@@ -647,11 +649,14 @@ public class ESPView extends View {
     private void trackFovCandidate(float x, float y, float h, float health, float dist,
                                    boolean isBot, boolean isKnocked, boolean isVisible, String name,
                                    float[] boneX, float[] boneY, int boneMask,
-                                   float leadX, float leadY) {
-        if (!CryonexConfig.aimVisualEnabled) return;
-        if (dist > CryonexConfig.aimMaxDist) return;
-        if (CryonexConfig.aimIgnoreKnocked && isKnocked) return;
-        if (CryonexConfig.aimIgnoreBots && isBot) return;
+                                   float leadX, float leadY, boolean daemonLocked) {
+        if (!CryonexConfig.aimVisualEnabled && !CryonexConfig.touchAimEnabled) return;
+        if (!daemonLocked) {
+            if (hasDaemonLockedTarget) return; // Authoritative daemon sticky lock takes strict precedence
+            if (dist > CryonexConfig.aimMaxDist) return;
+            if (CryonexConfig.aimIgnoreKnocked && isKnocked) return;
+            if (CryonexConfig.aimIgnoreBots && isBot) return;
+        }
 
         float tx = x;
         float ty;
@@ -682,6 +687,21 @@ public class ESPView extends View {
             } else {
                 ty = y + h * 0.77f;
             }
+        }
+
+        if (daemonLocked) {
+            hasDaemonLockedTarget = true;
+            bestTargetScore = -1f;
+            bestTargetX = tx;
+            bestTargetY = ty;
+            bestTargetDist = dist;
+            bestTargetVis = isVisible;
+            bestTargetName = (name != null && !name.isEmpty()) ? name : (isBot ? "BOT" : "Target");
+            bestHasLead = (leadX > 1f || leadY > 1f);
+            bestLeadX = leadX;
+            bestLeadY = leadY;
+            hasFovTarget = true;
+            return;
         }
 
         float cx = getWidth() * 0.5f;
@@ -718,7 +738,7 @@ public class ESPView extends View {
     }
 
     private void drawFovTargetOverlay(Canvas canvas) {
-        if (!CryonexConfig.aimVisualEnabled) {
+        if (!CryonexConfig.aimVisualEnabled && !CryonexConfig.touchAimEnabled) {
             reticleInitialized = false;
             return;
         }
@@ -820,13 +840,14 @@ public class ESPView extends View {
     }
 
     private void drawTouchZoneOverlay(Canvas canvas, float w, float h) {
+        if (com.main.FloatLogo.isTouchZoneMoving) return;
         int cState = activeCalibState;
         boolean calibActive = (cState == 1 || cState == 2 || cState == 3 || cState == 8);
         if (!CryonexConfig.touchShowZone && !calibActive) return;
 
-        float ax = Math.max(0.15f, Math.min(0.92f, CryonexConfig.touchAnchorX)) * w;
-        float ay = Math.max(0.18f, Math.min(0.85f, CryonexConfig.touchAnchorY)) * h;
-        float rad = Math.max(60f, Math.min(280f, CryonexConfig.touchDragRadius));
+        float ax = Math.max(0.12f, Math.min(0.92f, CryonexConfig.touchAnchorX)) * w;
+        float ay = Math.max(0.15f, Math.min(0.88f, CryonexConfig.touchAnchorY)) * h;
+        float rad = Math.max(50f, Math.min(280f, CryonexConfig.touchDragRadius));
 
         int fillCol = calibActive ? 0x26FACC15 : 0x1E38BDF8;
         int ringCol = calibActive ? 0xEEFACC15 : 0xCC38BDF8;
@@ -929,8 +950,10 @@ public class ESPView extends View {
         jniTempPlayer.name = (name != null) ? name : "";
         jniTempPlayer.weapon = (weapon != null) ? weapon : "";
         jniTempPlayer.weaponAmmo = weaponAmmo;
-        jniTempPlayer.hasBones = (boneMask != 0 && boneX != null && boneY != null);
-        jniTempPlayer.boneMask = boneMask;
+        boolean daemonLocked = (boneMask & 0x8000) != 0;
+        int cleanBoneMask = boneMask & 0x7FFF;
+        jniTempPlayer.hasBones = (cleanBoneMask != 0 && boneX != null && boneY != null);
+        jniTempPlayer.boneMask = cleanBoneMask;
         if (jniTempPlayer.hasBones) {
             int n = Math.min(BONE_COUNT, Math.min(boneX.length, boneY.length));
             System.arraycopy(boneX, 0, jniTempPlayer.boneX, 0, n);
@@ -942,7 +965,7 @@ public class ESPView extends View {
                 jniTempPlayer.name, lineOriginX, lineOriginY);
         currentDrawPlayer = null;
         trackFovCandidate(x, y, h, health, dist, isBot, isKnocked, isVisible,
-                jniTempPlayer.name, boneX, boneY, boneMask, leadX, leadY);
+                jniTempPlayer.name, boneX, boneY, cleanBoneMask, leadX, leadY, daemonLocked);
     }
 
     public void DrawAlert360(Canvas canvas, float x, float y, float dist, boolean isBot, boolean isBehind,

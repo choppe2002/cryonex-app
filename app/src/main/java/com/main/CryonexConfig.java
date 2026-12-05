@@ -117,8 +117,8 @@ public final class CryonexConfig {
     public static volatile float touchAnchorY = 0.52f;     // 0.18 .. 0.85 (screen fraction)
     public static volatile float touchDragRadius = 140f;   // 60 .. 280 px
     public static volatile float touchRecoilComp = 0f;     // 0 .. 20
-    public static volatile float touchDeadzone = 2.5f;     // 0 .. 12 px
-    public static volatile int touchRotationMode = 0;      // 0=AUTO, 1=0°, 2=90°, 3=180°, 4=270°
+    public static volatile float touchDeadzone = 3.0f;     // 0 .. 12 px
+    public static volatile int touchRotationMode = 0;      // Always AUTO orientation
     public static volatile boolean touchSwapXY = false;
     public static volatile boolean touchInvertX = false;
     public static volatile boolean touchInvertY = false;
@@ -142,7 +142,7 @@ public final class CryonexConfig {
         touchAnchorX = 0.75f;
         touchAnchorY = 0.52f;
         touchDragRadius = 140f;
-        touchDeadzone = 2.5f;
+        touchDeadzone = 3.0f;
         touchRotationMode = 0;
         touchSwapXY = false;
         touchInvertX = false;
@@ -257,12 +257,12 @@ public final class CryonexConfig {
         touchAnchorY = p.getFloat("touchAnchorY", 0.52f);
         touchDragRadius = p.getFloat("touchDragRadius", 140f);
         touchRecoilComp = p.getFloat("touchRecoilComp", 0f);
-        touchDeadzone = p.getFloat("touchDeadzone", 2.5f);
-        touchRotationMode = p.getInt("touchRotationMode", 0);
+        touchDeadzone = p.getFloat("touchDeadzone", 3.0f);
+        touchRotationMode = 0;
         touchSwapXY = p.getBoolean("touchSwapXY", false);
         touchInvertX = p.getBoolean("touchInvertX", false);
         touchInvertY = p.getBoolean("touchInvertY", false);
-        touchPreferUinput = p.getBoolean("touchPreferUinput", true);
+        touchPreferUinput = true;
         touchDegPerPxX = p.getFloat("touchDegPerPxX", 0f);
         touchDegPerPxY = p.getFloat("touchDegPerPxY", 0f);
     }

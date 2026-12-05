@@ -39,6 +39,7 @@ public class FloatAimbot extends Service {
     private Switch swLead;
     private TextView boneBtn;
     private TextView calibBtn;
+    private TextView moveZoneBtn;
     private TextView txtFov;
     private SeekBar sbFov;
     private TextView txtSm;
@@ -63,6 +64,9 @@ public class FloatAimbot extends Service {
             if (boneBtn != null) boneBtn.setText("BONE: " + BONE_NAMES[curBone] + "  ↻");
             if (calibBtn != null) {
                 calibBtn.setText(CryonexConfig.touchCalibrated ? "RECALIBRATE TOUCH ✓" : "AUTO CALIBRATE TOUCH");
+            }
+            if (moveZoneBtn != null) {
+                moveZoneBtn.setText(FloatLogo.isTouchZoneMoving ? "LOCK TOUCH ZONE ✓" : "MOVE TOUCH ZONE");
             }
             int fov = Math.max(40, Math.min(400, (int) CryonexConfig.aimFovRadius));
             if (txtFov != null) txtFov.setText("FOV Radius: " + fov + "px");
@@ -198,6 +202,26 @@ public class FloatAimbot extends Service {
             calibBtn.setLayoutParams(cLp);
             calibBtn.setOnClickListener(v -> FloatLogo.requestAutoCalibration());
             container.addView(calibBtn);
+
+            // Interactive Move / Lock Touch Zone Pill
+            moveZoneBtn = new TextView(this);
+            moveZoneBtn.setText(FloatLogo.isTouchZoneMoving ? "LOCK TOUCH ZONE ✓" : "MOVE TOUCH ZONE");
+            moveZoneBtn.setTextColor(Color.parseColor("#FF4ADE80"));
+            moveZoneBtn.setTextSize(10f);
+            moveZoneBtn.setTypeface(null, Typeface.BOLD);
+            moveZoneBtn.setGravity(Gravity.CENTER);
+            moveZoneBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
+            GradientDrawable mzBg = new GradientDrawable();
+            mzBg.setColor(Color.parseColor("#1E4ADE80"));
+            mzBg.setStroke(dp(1), Color.parseColor("#774ADE80"));
+            mzBg.setCornerRadius(dp(8));
+            moveZoneBtn.setBackground(mzBg);
+            LinearLayout.LayoutParams mzLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            mzLp.topMargin = dp(5);
+            moveZoneBtn.setLayoutParams(mzLp);
+            moveZoneBtn.setOnClickListener(v -> FloatLogo.toggleMoveTouchZone());
+            container.addView(moveZoneBtn);
 
             // Quick Bone Cycle Pill
             boneBtn = new TextView(this);

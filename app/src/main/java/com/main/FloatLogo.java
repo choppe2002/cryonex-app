@@ -20,6 +20,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -55,12 +56,16 @@ public class FloatLogo extends Service {
     public static native float[] GetTouchTelemetry();
 
     public static volatile boolean isRunning = false;
+    public static volatile boolean isTouchZoneMoving = false;
     private static volatile FloatLogo instance = null;
 
     private WindowManager windowManager;
     private WindowManager.LayoutParams params;
     private LinearLayout rootLayout;
     private LinearLayout menuWindow;
+    private View touchZoneView;
+    private WindowManager.LayoutParams touchZoneParams;
+    private TextView btnMoveLockZone;
     private final LinearLayout[] tabs = new LinearLayout[7];
     private final TextView[] tabBtns = new TextView[7];
     private Button btnOverlayToggle;
@@ -82,10 +87,6 @@ public class FloatLogo extends Service {
     private TextView tvTouchSensXVal;
     private SeekBar sbTouchSensY;
     private TextView tvTouchSensYVal;
-    private SeekBar sbTouchAnchorX;
-    private TextView tvTouchAnchorXVal;
-    private SeekBar sbTouchAnchorY;
-    private TextView tvTouchAnchorYVal;
     private SeekBar sbTouchRadius;
     private TextView tvTouchRadiusVal;
     private SeekBar sbTouchDeadzone;
@@ -94,8 +95,6 @@ public class FloatLogo extends Service {
     private TextView tvTouchRecoilVal;
     private TextView txtTouchCalibStatus;
     private Runnable refreshAimBoneSeg;
-    private Runnable refreshTouchBackendSeg;
-    private Runnable refreshTouchRotSeg;
     private boolean syncingAimUi = false;
     private boolean menuOpen = false;
     private int currentTab = 6;
@@ -120,6 +119,205 @@ public class FloatLogo extends Service {
         }
     }
 
+    public static void toggleMoveTouchZone() {
+        FloatLogo inst = instance;
+        if (inst != null && inst.rootLayout != null) {
+            inst.rootLayout.post(inst::toggleMovableTouchZone);
+        }
+    }
+
+    private void toggleMovableTouchZone() {
+        if (isTouchZoneMoving) {
+            lockTouchZone(true);
+        } else {
+            showMovableTouchZone();
+        }
+    }
+
+    private void showMovableTouchZone() {
+        if (windowManager == null) return;
+        if (touchZoneView != null) {
+            try { windowManager.removeView(touchZoneView); } catch (Throwable ignored) {}
+            touchZoneView = null;
+        }
+
+        DisplayMetrics dm = new DisplayMetrics();
+        windowManager.getDefaultDisplay().getRealMetrics(dm);
+        final int realW = Math.max(320, dm.widthPixels);
+        final int realH = Math.max(320, dm.heightPixels);
+        final int radPx = Math.max(50, Math.min(280, Math.round(CryonexConfig.touchDragRadius)));
+        final int diam = radPx * 2;
+
+        FrameLayout circle = new FrameLayout(this);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(Color.parseColor("#38FACC15"));
+        bg.setStroke(dp(2), Color.parseColor("#FFFACC15"));
+        circle.setBackground(bg);
+
+        // Center crosshair lines
+        View hLine = new View(this);
+        hLine.setBackgroundColor(Color.parseColor("#CCFACC15"));
+        FrameLayout.LayoutParams hLp = new FrameLayout.LayoutParams(dp(26), dp(2), Gravity.CENTER);
+        circle.addView(hLine, hLp);
+
+        View vLine = new View(this);
+        vLine.setBackgroundColor(Color.parseColor("#CCFACC15"));
+        FrameLayout.LayoutParams vLp = new FrameLayout.LayoutParams(dp(2), dp(26), Gravity.CENTER);
+        circle.addView(vLine, vLp);
+
+        TextView lbl = new TextView(this);
+        lbl.setText("DRAG ZONE");
+        lbl.setTextColor(Color.parseColor("#FFFACC15"));
+        lbl.setTextSize(9.5f);
+        lbl.setTypeface(null, Typeface.BOLD);
+        lbl.setGravity(Gravity.CENTER);
+        FrameLayout.LayoutParams lblLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        lblLp.topMargin = dp(10);
+        circle.addView(lbl, lblLp);
+
+        TextView lockPill = new TextView(this);
+        lockPill.setText("✓ LOCK");
+        lockPill.setTextColor(Color.parseColor("#FF080A10"));
+        lockPill.setTextSize(10f);
+        lockPill.setTypeface(null, Typeface.BOLD);
+        lockPill.setPadding(dp(10), dp(4), dp(10), dp(4));
+        GradientDrawable lpBg = new GradientDrawable();
+        lpBg.setColor(Color.parseColor("#FF4ADE80"));
+        lpBg.setCornerRadius(dp(10));
+        lockPill.setBackground(lpBg);
+        FrameLayout.LayoutParams lpLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        lpLp.bottomMargin = dp(10);
+        lockPill.setOnClickListener(v -> lockTouchZone(true));
+        circle.addView(lockPill, lpLp);
+
+        int layoutType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
+
+        touchZoneParams = new WindowManager.LayoutParams(
+                diam, diam,
+                layoutType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_FULLSCREEN,
+                PixelFormat.TRANSLUCENT
+        );
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            touchZoneParams.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+        touchZoneParams.gravity = Gravity.TOP | Gravity.START;
+        int cxPx = Math.round(Math.max(0.12f, Math.min(0.92f, CryonexConfig.touchAnchorX)) * realW);
+        int cyPx = Math.round(Math.max(0.15f, Math.min(0.88f, CryonexConfig.touchAnchorY)) * realH);
+        touchZoneParams.x = cxPx - radPx;
+        touchZoneParams.y = cyPx - radPx;
+
+        circle.setOnTouchListener(new View.OnTouchListener() {
+            private int startX, startY;
+            private float downX, downY;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                switch (event.getAction()) {
+                    case MotionEvent.ACTION_DOWN:
+                        startX = touchZoneParams.x;
+                        startY = touchZoneParams.y;
+                        downX = event.getRawX();
+                        downY = event.getRawY();
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        int curRad = touchZoneParams.width / 2;
+                        int nx = startX + (int) (event.getRawX() - downX);
+                        int ny = startY + (int) (event.getRawY() - downY);
+                        int minCx = Math.round(realW * 0.12f);
+                        int maxCx = Math.round(realW * 0.92f);
+                        int minCy = Math.round(realH * 0.15f);
+                        int maxCy = Math.round(realH * 0.88f);
+                        int clampedCx = Math.max(minCx, Math.min(maxCx, nx + curRad));
+                        int clampedCy = Math.max(minCy, Math.min(maxCy, ny + curRad));
+                        touchZoneParams.x = clampedCx - curRad;
+                        touchZoneParams.y = clampedCy - curRad;
+                        CryonexConfig.touchAnchorX = clampedCx / (float) realW;
+                        CryonexConfig.touchAnchorY = clampedCy / (float) realH;
+                        if (windowManager != null && touchZoneView != null) {
+                            windowManager.updateViewLayout(touchZoneView, touchZoneParams);
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        save();
+                        syncTouchAimToNative();
+                        return true;
+                }
+                return false;
+            }
+        });
+
+        try {
+            touchZoneView = circle;
+            windowManager.addView(touchZoneView, touchZoneParams);
+            isTouchZoneMoving = true;
+            refreshMoveLockButton();
+            FloatAimbot.syncFromConfig();
+            Toast.makeText(this, "Drag Touch Zone to an empty spot, then tap LOCK", Toast.LENGTH_SHORT).show();
+        } catch (Throwable t) {
+            touchZoneView = null;
+            isTouchZoneMoving = false;
+        }
+    }
+
+    private void lockTouchZone(boolean showToast) {
+        if (touchZoneView != null && windowManager != null) {
+            try { windowManager.removeView(touchZoneView); } catch (Throwable ignored) {}
+            touchZoneView = null;
+        }
+        isTouchZoneMoving = false;
+        save();
+        syncTouchAimToNative();
+        refreshMoveLockButton();
+        FloatAimbot.syncFromConfig();
+        if (showToast) {
+            Toast.makeText(this, "Touch Drag Zone locked ✓", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void updateMovableTouchZoneRadius(int newRadiusPx) {
+        if (!isTouchZoneMoving || touchZoneView == null || touchZoneParams == null || windowManager == null) return;
+        int oldRad = touchZoneParams.width / 2;
+        int cx = touchZoneParams.x + oldRad;
+        int cy = touchZoneParams.y + oldRad;
+        int rad = Math.max(50, Math.min(280, newRadiusPx));
+        touchZoneParams.width = rad * 2;
+        touchZoneParams.height = rad * 2;
+        touchZoneParams.x = cx - rad;
+        touchZoneParams.y = cy - rad;
+        try {
+            windowManager.updateViewLayout(touchZoneView, touchZoneParams);
+        } catch (Throwable ignored) {}
+    }
+
+    private void refreshMoveLockButton() {
+        if (btnMoveLockZone == null) return;
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(7));
+        if (isTouchZoneMoving) {
+            btnMoveLockZone.setText("LOCK ZONE ✓");
+            bg.setColor(Color.parseColor("#FF4ADE80"));
+            btnMoveLockZone.setTextColor(Color.parseColor("#FF080A10"));
+        } else {
+            btnMoveLockZone.setText("MOVE ZONE");
+            bg.setColor(Color.parseColor("#24FACC15"));
+            bg.setStroke(dp(1), Color.parseColor("#88FACC15"));
+            btnMoveLockZone.setTextColor(Color.parseColor("#FFFACC15"));
+        }
+        btnMoveLockZone.setBackground(bg);
+    }
+
     private void applyAimConfigToMenu() {
         if (syncingAimUi) return;
         syncingAimUi = true;
@@ -132,8 +330,7 @@ public class FloatLogo extends Service {
             if (swTouchInvX != null) swTouchInvX.setChecked(CryonexConfig.touchInvertX);
             if (swTouchInvY != null) swTouchInvY.setChecked(CryonexConfig.touchInvertY);
             if (refreshAimBoneSeg != null) refreshAimBoneSeg.run();
-            if (refreshTouchBackendSeg != null) refreshTouchBackendSeg.run();
-            if (refreshTouchRotSeg != null) refreshTouchRotSeg.run();
+            refreshMoveLockButton();
             int fov = Math.max(40, Math.min(400, (int) CryonexConfig.aimFovRadius));
             if (sbAimFov != null) sbAimFov.setProgress(fov - 40);
             if (tvAimFovVal != null) tvAimFovVal.setText(fov + "px");
@@ -141,24 +338,16 @@ public class FloatLogo extends Service {
             if (sbAimSmooth != null) sbAimSmooth.setProgress(sm - 1);
             if (tvAimSmoothVal != null) tvAimSmoothVal.setText(String.valueOf(sm));
 
-            int sx = Math.max(15, Math.min(400, Math.round(CryonexConfig.touchSensX * 100f)));
-            if (sbTouchSensX != null) sbTouchSensX.setProgress(sx - 15);
+            int sx = Math.max(10, Math.min(500, Math.round(CryonexConfig.touchSensX * 100f)));
+            if (sbTouchSensX != null) sbTouchSensX.setProgress(sx - 10);
             if (tvTouchSensXVal != null) tvTouchSensXVal.setText(String.format(Locale.US, "%.2fx", sx / 100f));
 
-            int sy = Math.max(15, Math.min(400, Math.round(CryonexConfig.touchSensY * 100f)));
-            if (sbTouchSensY != null) sbTouchSensY.setProgress(sy - 15);
+            int sy = Math.max(10, Math.min(500, Math.round(CryonexConfig.touchSensY * 100f)));
+            if (sbTouchSensY != null) sbTouchSensY.setProgress(sy - 10);
             if (tvTouchSensYVal != null) tvTouchSensYVal.setText(String.format(Locale.US, "%.2fx", sy / 100f));
 
-            int ax = Math.max(15, Math.min(92, Math.round(CryonexConfig.touchAnchorX * 100f)));
-            if (sbTouchAnchorX != null) sbTouchAnchorX.setProgress(ax - 15);
-            if (tvTouchAnchorXVal != null) tvTouchAnchorXVal.setText(ax + "%");
-
-            int ay = Math.max(18, Math.min(85, Math.round(CryonexConfig.touchAnchorY * 100f)));
-            if (sbTouchAnchorY != null) sbTouchAnchorY.setProgress(ay - 18);
-            if (tvTouchAnchorYVal != null) tvTouchAnchorYVal.setText(ay + "%");
-
-            int rad = Math.max(60, Math.min(280, Math.round(CryonexConfig.touchDragRadius)));
-            if (sbTouchRadius != null) sbTouchRadius.setProgress(rad - 60);
+            int rad = Math.max(50, Math.min(280, Math.round(CryonexConfig.touchDragRadius)));
+            if (sbTouchRadius != null) sbTouchRadius.setProgress(rad - 50);
             if (tvTouchRadiusVal != null) tvTouchRadiusVal.setText(rad + "px");
 
             int dz = Math.max(0, Math.min(24, Math.round(CryonexConfig.touchDeadzone * 2f)));
@@ -233,8 +422,8 @@ public class FloatLogo extends Service {
                     ESPView.activeCalibState = 0;
                     if (pendingCalibCmd == 1 && state == 4) {
                         int detFlags = Math.round(tel[3]);
-                        CryonexConfig.touchSensX = Math.max(0.15f, Math.min(4.0f, tel[5]));
-                        CryonexConfig.touchSensY = Math.max(0.15f, Math.min(4.0f, tel[6]));
+                        CryonexConfig.touchSensX = Math.max(0.10f, Math.min(5.0f, tel[5]));
+                        CryonexConfig.touchSensY = Math.max(0.10f, Math.min(5.0f, tel[6]));
                         CryonexConfig.touchDegPerPxX = tel[7];
                         CryonexConfig.touchDegPerPxY = tel[8];
                         CryonexConfig.touchSwapXY = (detFlags & 1) != 0;
@@ -285,7 +474,7 @@ public class FloatLogo extends Service {
         int pMaxX = (tel != null && tel.length >= 11) ? Math.round(tel[9]) : 0;
         int pMaxY = (tel != null && tel.length >= 11) ? Math.round(tel[10]) : 0;
 
-        String bName = (backend == 1) ? "UINPUT" : (backend == 2 ? "EVDEV" : "STANDBY");
+        String bName = (backend == 1) ? "PROXY (MULTI-TOUCH)" : (backend == 2 ? "EVDEV FALLBACK" : "STANDBY");
         String panelStr = (pMaxX > 0 && pMaxY > 0) ? (pMaxX + "×" + pMaxY) : "Detecting";
 
         String statusLine;
@@ -723,14 +912,31 @@ public class FloatLogo extends Service {
         calibBtnRow.addView(btnResetCalib);
         tabs[1].addView(calibBtnRow);
 
+        // Interactive Move / Lock Touch Drag Zone Row
+        LinearLayout zoneRow = new LinearLayout(this);
+        zoneRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams zrLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        zrLp.bottomMargin = dp(6);
+        zoneRow.setLayoutParams(zrLp);
+
+        btnMoveLockZone = makePresetChip("MOVE ZONE");
+        LinearLayout.LayoutParams mlLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        btnMoveLockZone.setLayoutParams(mlLp);
+        btnMoveLockZone.setPadding(dp(6), dp(8), dp(6), dp(8));
+        btnMoveLockZone.setOnClickListener(v -> toggleMovableTouchZone());
+        refreshMoveLockButton();
+        zoneRow.addView(btnMoveLockZone);
+        tabs[1].addView(zoneRow);
+
         swTouchZone = addToggle(tabs[1], "Show Touch Drag Zone", CryonexConfig.touchShowZone, c -> {
             if (syncingAimUi) return;
             CryonexConfig.touchShowZone = c;
             save();
         });
 
-        int initSensX = Math.max(15, Math.min(400, Math.round(CryonexConfig.touchSensX * 100f)));
-        SliderViews sensXSlider = addSlider(tabs[1], "Touch Gain X (Calibrated)", 15, 400, initSensX, "%", v -> {
+        int initSensX = Math.max(10, Math.min(500, Math.round(CryonexConfig.touchSensX * 100f)));
+        SliderViews sensXSlider = addSlider(tabs[1], "Touch Gain X (Calibrated)", 10, 500, initSensX, "%", v -> {
             if (syncingAimUi) return;
             CryonexConfig.touchSensX = v / 100f;
             if (tvTouchSensXVal != null) tvTouchSensXVal.setText(String.format(Locale.US, "%.2fx", v / 100f));
@@ -741,8 +947,8 @@ public class FloatLogo extends Service {
         tvTouchSensXVal = sensXSlider.valView;
         tvTouchSensXVal.setText(String.format(Locale.US, "%.2fx", initSensX / 100f));
 
-        int initSensY = Math.max(15, Math.min(400, Math.round(CryonexConfig.touchSensY * 100f)));
-        SliderViews sensYSlider = addSlider(tabs[1], "Touch Gain Y (Calibrated)", 15, 400, initSensY, "%", v -> {
+        int initSensY = Math.max(10, Math.min(500, Math.round(CryonexConfig.touchSensY * 100f)));
+        SliderViews sensYSlider = addSlider(tabs[1], "Touch Gain Y (Calibrated)", 10, 500, initSensY, "%", v -> {
             if (syncingAimUi) return;
             CryonexConfig.touchSensY = v / 100f;
             if (tvTouchSensYVal != null) tvTouchSensYVal.setText(String.format(Locale.US, "%.2fx", v / 100f));
@@ -753,25 +959,10 @@ public class FloatLogo extends Service {
         tvTouchSensYVal = sensYSlider.valView;
         tvTouchSensYVal.setText(String.format(Locale.US, "%.2fx", initSensY / 100f));
 
-        SliderViews anchorXSlider = addSlider(tabs[1], "Drag Anchor X", 15, 92, Math.round(CryonexConfig.touchAnchorX * 100f), "%", v -> {
-            if (syncingAimUi) return;
-            CryonexConfig.touchAnchorX = v / 100f;
-            syncTouchAimToNative();
-        });
-        sbTouchAnchorX = anchorXSlider.seekBar;
-        tvTouchAnchorXVal = anchorXSlider.valView;
-
-        SliderViews anchorYSlider = addSlider(tabs[1], "Drag Anchor Y", 18, 85, Math.round(CryonexConfig.touchAnchorY * 100f), "%", v -> {
-            if (syncingAimUi) return;
-            CryonexConfig.touchAnchorY = v / 100f;
-            syncTouchAimToNative();
-        });
-        sbTouchAnchorY = anchorYSlider.seekBar;
-        tvTouchAnchorYVal = anchorYSlider.valView;
-
-        SliderViews radSlider = addSlider(tabs[1], "Drag Zone Radius", 60, 280, Math.round(CryonexConfig.touchDragRadius), "px", v -> {
+        SliderViews radSlider = addSlider(tabs[1], "Drag Zone Radius", 50, 280, Math.round(CryonexConfig.touchDragRadius), "px", v -> {
             if (syncingAimUi) return;
             CryonexConfig.touchDragRadius = v;
+            updateMovableTouchZoneRadius(v);
             syncTouchAimToNative();
         });
         sbTouchRadius = radSlider.seekBar;
@@ -795,21 +986,6 @@ public class FloatLogo extends Service {
         });
         sbTouchRecoil = recSlider.seekBar;
         tvTouchRecoilVal = recSlider.valView;
-
-        refreshTouchBackendSeg = addSegmented(tabs[1], "Touch Input Backend", new String[]{"UINPUT", "EVDEV"},
-                CryonexConfig.touchPreferUinput ? 0 : 1, idx -> {
-                    CryonexConfig.touchPreferUinput = (idx == 0);
-                    save();
-                    syncTouchAimToNative();
-                    refreshTouchStatusCard(null);
-                }, () -> CryonexConfig.touchPreferUinput ? 0 : 1);
-
-        refreshTouchRotSeg = addSegmented(tabs[1], "Panel Rotation", new String[]{"AUTO", "0°", "90°", "270°"},
-                rotModeToSegIdx(CryonexConfig.touchRotationMode), idx -> {
-                    CryonexConfig.touchRotationMode = segIdxToRotMode(idx);
-                    save();
-                    syncTouchAimToNative();
-                }, () -> rotModeToSegIdx(CryonexConfig.touchRotationMode));
 
         swTouchSwapXY = addToggle(tabs[1], "Swap Touch X / Y Axes", CryonexConfig.touchSwapXY, c -> {
             if (syncingAimUi) return;
@@ -1141,20 +1317,6 @@ public class FloatLogo extends Service {
         return tv;
     }
 
-    private static int rotModeToSegIdx(int rotMode) {
-        if (rotMode == 1) return 1;
-        if (rotMode == 2) return 2;
-        if (rotMode == 4) return 3;
-        return 0;
-    }
-
-    private static int segIdxToRotMode(int idx) {
-        if (idx == 1) return 1;
-        if (idx == 2) return 2;
-        if (idx == 3) return 4;
-        return 0;
-    }
-
     public static void syncTouchAimToNative() {
         try {
             SetTouchAimEnabled(CryonexConfig.touchAimEnabled);
@@ -1172,7 +1334,7 @@ public class FloatLogo extends Service {
                     CryonexConfig.touchDragRadius,
                     CryonexConfig.touchRecoilComp,
                     CryonexConfig.touchDeadzone,
-                    CryonexConfig.touchRotationMode,
+                    0,
                     CryonexConfig.getTouchAxisFlags()
             );
         } catch (Throwable ignored) {}
@@ -1486,6 +1648,11 @@ public class FloatLogo extends Service {
         calibPollHandler.removeCallbacksAndMessages(null);
         calibPolling = false;
         ESPView.activeCalibState = 0;
+        if (touchZoneView != null && windowManager != null) {
+            try { windowManager.removeView(touchZoneView); } catch (Throwable ignored) {}
+            touchZoneView = null;
+        }
+        isTouchZoneMoving = false;
         if (FloatAimbot.isRunning) {
             stopService(new Intent(this, FloatAimbot.class));
         }

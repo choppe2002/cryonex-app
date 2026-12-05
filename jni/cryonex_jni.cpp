@@ -173,11 +173,11 @@ void SendClientRequest(int fd, int screenW, int screenH) {
     req.touch.calibSeq      = gSettings.touchCalibSeq.load();
     req.touch.maxDist       = std::clamp(gSettings.aimRange.load(), 50, 400);
     req.touch.fovRadius     = static_cast<float>(std::clamp(gSettings.aimbotFov.load(), 40, 400));
-    req.touch.sensScaleX    = std::clamp(gSettings.touchSensX.load(), 0.15f, 4.0f);
-    req.touch.sensScaleY    = std::clamp(gSettings.touchSensY.load(), 0.15f, 4.0f);
-    req.touch.anchorXNorm   = std::clamp(gSettings.touchAnchorX.load(), 0.15f, 0.92f);
-    req.touch.anchorYNorm   = std::clamp(gSettings.touchAnchorY.load(), 0.18f, 0.85f);
-    req.touch.dragRadiusPx  = std::clamp(gSettings.touchDragRadius.load(), 60.0f, 280.0f);
+    req.touch.sensScaleX    = std::clamp(gSettings.touchSensX.load(), 0.10f, 5.0f);
+    req.touch.sensScaleY    = std::clamp(gSettings.touchSensY.load(), 0.10f, 5.0f);
+    req.touch.anchorXNorm   = std::clamp(gSettings.touchAnchorX.load(), 0.12f, 0.92f);
+    req.touch.anchorYNorm   = std::clamp(gSettings.touchAnchorY.load(), 0.15f, 0.88f);
+    req.touch.dragRadiusPx  = std::clamp(gSettings.touchDragRadius.load(), 50.0f, 280.0f);
     req.touch.recoilComp    = std::clamp(gSettings.touchRecoilComp.load(), 0.0f, 20.0f);
     req.touch.deadzonePx    = std::clamp(gSettings.touchDeadzone.load(), 0.0f, 15.0f);
 
@@ -569,10 +569,12 @@ void DrawESP(JNIEnv* env, jobject espView, jobject canvas) {
 
             if (!gJni.drawPlayer || p.h <= 2.0f) continue;
 
-            if (jBoneX && jBoneY && p.hasBones && p.boneMask != 0) {
+            uint16_t rawBones = p.hasBones ? static_cast<uint16_t>(p.boneMask & 0x7FFFu) : 0u;
+            if (jBoneX && jBoneY && rawBones != 0) {
                 env->SetFloatArrayRegion(jBoneX, 0, Proto::BONE_COUNT, p.boneX);
                 env->SetFloatArrayRegion(jBoneY, 0, Proto::BONE_COUNT, p.boneY);
             }
+            uint16_t packedMask = static_cast<uint16_t>(rawBones | (p.boneMask & Proto::BONE_MASK_LOCKED));
             SanitizeString(p.name, sizeof(p.name), safeBuf1, sizeof(safeBuf1), "");
             SanitizeString(p.weapon, sizeof(p.weapon), safeBuf2, sizeof(safeBuf2), "");
             jstring jName = env->NewStringUTF(safeBuf1);
@@ -587,7 +589,7 @@ void DrawESP(JNIEnv* env, jobject espView, jobject canvas) {
                     static_cast<jint>(p.pose),
                     jName, jWpn,
                     jBoneX, jBoneY,
-                    static_cast<jint>(p.hasBones ? p.boneMask : 0),
+                    static_cast<jint>(packedMask),
                     static_cast<jint>(p.weaponAmmo),
                     p.isVisible ? JNI_TRUE : JNI_FALSE,
                     std::isfinite(p.leadX) ? p.leadX : 0.0f,
@@ -763,11 +765,11 @@ Java_com_main_FloatLogo_SetTouchCalibration(JNIEnv*, jclass,
                                             jfloat anchorX, jfloat anchorY,
                                             jfloat dragRadius, jfloat recoilComp,
                                             jfloat deadzone, jint rotMode, jint axisFlags) {
-    if (std::isfinite(scaleX)) gSettings.touchSensX.store(std::clamp(scaleX, 0.15f, 4.0f));
-    if (std::isfinite(scaleY)) gSettings.touchSensY.store(std::clamp(scaleY, 0.15f, 4.0f));
-    if (std::isfinite(anchorX)) gSettings.touchAnchorX.store(std::clamp(anchorX, 0.15f, 0.92f));
-    if (std::isfinite(anchorY)) gSettings.touchAnchorY.store(std::clamp(anchorY, 0.18f, 0.85f));
-    if (std::isfinite(dragRadius)) gSettings.touchDragRadius.store(std::clamp(dragRadius, 60.0f, 280.0f));
+    if (std::isfinite(scaleX)) gSettings.touchSensX.store(std::clamp(scaleX, 0.10f, 5.0f));
+    if (std::isfinite(scaleY)) gSettings.touchSensY.store(std::clamp(scaleY, 0.10f, 5.0f));
+    if (std::isfinite(anchorX)) gSettings.touchAnchorX.store(std::clamp(anchorX, 0.12f, 0.92f));
+    if (std::isfinite(anchorY)) gSettings.touchAnchorY.store(std::clamp(anchorY, 0.15f, 0.88f));
+    if (std::isfinite(dragRadius)) gSettings.touchDragRadius.store(std::clamp(dragRadius, 50.0f, 280.0f));
     if (std::isfinite(recoilComp)) gSettings.touchRecoilComp.store(std::clamp(recoilComp, 0.0f, 20.0f));
     if (std::isfinite(deadzone)) gSettings.touchDeadzone.store(std::clamp(deadzone, 0.0f, 15.0f));
     gSettings.touchRotMode.store(std::clamp(static_cast<int>(rotMode), 0, 4));

@@ -174,7 +174,9 @@ public class Overlay extends Service {
                         }
                     } else {
                         StringBuilder killCmd = new StringBuilder();
+                        killCmd.append("pkill -9 -f '/com.cryonex.app/files/svc_' 2>/dev/null; ");
                         killCmd.append("pkill -9 -f sock64 2>/dev/null; killall -9 sock64 sock_x86_64 libsock64.so 2>/dev/null; ");
+                        killCmd.append("rm -f /data/user/0/com.cryonex.app/files/svc_* 2>/dev/null; ");
                         if (prevActiveBin != null && !prevActiveBin.isEmpty()) {
                             String prevName = new File(prevActiveBin).getName();
                             if (isSafeToken(prevName)) {
@@ -240,7 +242,9 @@ public class Overlay extends Service {
             if (nonRootMode) return;
             try {
                 StringBuilder cmd = new StringBuilder(
-                        "pkill -9 -f sock64 2>/dev/null; killall -9 sock64 sock_x86_64 libsock64.so 2>/dev/null; ");
+                        "pkill -9 -f '/com.cryonex.app/files/svc_' 2>/dev/null; "
+                        + "pkill -9 -f sock64 2>/dev/null; killall -9 sock64 sock_x86_64 libsock64.so 2>/dev/null; "
+                        + "rm -f /data/user/0/com.cryonex.app/files/svc_* 2>/dev/null; ");
                 if (activeBin != null && !activeBin.isEmpty()) {
                     String bn = new File(activeBin).getName();
                     if (isSafeToken(bn)) {
