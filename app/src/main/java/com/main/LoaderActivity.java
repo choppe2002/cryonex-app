@@ -148,13 +148,13 @@ public class LoaderActivity extends AppCompatActivity {
                 .putString("daemonSource", ready ? sourceTag : "Missing")
                 .apply();
 
-        final String finalMsg = ready ? ("Engine ready (" + sourceTag + ")") : "Ready (Offline Sandbox available)";
+        final String finalMsg = ready ? ("Engine ready (" + sourceTag + ")") : "Engine pending — tap Sync Engine after login";
         ui.postDelayed(() -> {
             if (cancelled || isFinishing() || isDestroyed()) return;
             progressBar.setIndeterminate(false);
             progressBar.setProgress(100);
             statusText.setText(finalMsg);
-            startActivity(new Intent(LoaderActivity.this, MainActivity.class));
+            startActivity(new Intent(LoaderActivity.this, LoginActivity.class));
             finish();
         }, 300);
     }

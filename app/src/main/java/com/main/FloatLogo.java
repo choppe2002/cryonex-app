@@ -11,7 +11,9 @@ import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -56,6 +58,29 @@ public class FloatLogo extends Service {
     private TextView txtLiveState;
     private boolean menuOpen = false;
     private int currentTab = 6;
+    private final Handler authHeartbeat = new Handler(Looper.getMainLooper());
+    private static final long HEARTBEAT_INTERVAL_MS = 5L * 60L * 1000L;
+    private final Runnable authCheckTask = new Runnable() {
+        @Override
+        public void run() {
+            if (!isRunning) return;
+            new Thread(() -> {
+                AuthManager.AuthResult res = AuthManager.verifySavedSession(FloatLogo.this);
+                if (!res.ok && !AuthManager.isAuthorized()) {
+                    authHeartbeat.post(() -> {
+                        if (!isRunning) return;
+                        Toast.makeText(FloatLogo.this,
+                                res.banned ? "Account banned" : "Subscription expired — renew on Telegram",
+                                Toast.LENGTH_LONG).show();
+                        AuthManager.enforceOrStopServices(FloatLogo.this);
+                        stopSelf();
+                    });
+                } else if (isRunning) {
+                    authHeartbeat.postDelayed(authCheckTask, HEARTBEAT_INTERVAL_MS);
+                }
+            }).start();
+        }
+    };
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -89,6 +114,10 @@ public class FloatLogo extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        if (!AuthManager.isAuthorized()) {
+            stopSelf();
+            return;
+        }
         try {
             CryonexConfig.load(this);
             syncAllJniSettings();
@@ -115,6 +144,7 @@ public class FloatLogo extends Service {
             buildUi();
             windowManager.addView(rootLayout, params);
             isRunning = true;
+            authHeartbeat.postDelayed(authCheckTask, HEARTBEAT_INTERVAL_MS);
         } catch (Throwable t) {
             Toast.makeText(this, "FloatLogo error: " + t.getMessage(), Toast.LENGTH_LONG).show();
             stopSelf();
@@ -416,7 +446,7 @@ public class FloatLogo extends Service {
         tabs[1].addView(btnAimHud);
 
         TextView aimNotice = new TextView(this);
-        aimNotice.setText("Visual target acquisition, ballistic lead & smooth reticle tracking (offline sandbox + read-only overlay).");
+        aimNotice.setText("Visual target acquisition, ballistic lead & smooth reticle tracking.");
         aimNotice.setTextColor(Color.parseColor("#FF7D899E"));
         aimNotice.setTextSize(10f);
         aimNotice.setPadding(dp(2), dp(6), dp(2), dp(4));
@@ -475,16 +505,6 @@ public class FloatLogo extends Service {
         addSegmented(tabs[5], "Overlay Refresh Rate", new String[]{"30 FPS", "60 FPS", "NATIVE"}, fpsIdx, idx -> {
             CryonexConfig.targetFps = (idx == 0) ? 30 : (idx == 1 ? 60 : 120);
             save();
-        });
-        addHeader(tabs[5], "Offline Testing");
-        addToggle(tabs[5], "Offline Sandbox (Animated Demo)", CryonexConfig.demoMode, c -> {
-            CryonexConfig.demoMode = c;
-            save();
-            refreshHeaderBadges();
-            if (Overlay.isRunning) {
-                stopService(new Intent(this, Overlay.class));
-                startService(new Intent(this, Overlay.class));
-            }
         });
 
         // --- TAB 6: ENGINE, HUD & PRESETS ---
@@ -691,10 +711,7 @@ public class FloatLogo extends Service {
 
     private void refreshHeaderBadges() {
         if (txtLiveState != null) {
-            if (CryonexConfig.demoMode && Overlay.isRunning) {
-                txtLiveState.setText("● SANDBOX");
-                txtLiveState.setTextColor(Color.parseColor("#FF38BDF8"));
-            } else if (Overlay.isRunning) {
+            if (Overlay.isRunning) {
                 int st = Overlay.safeConnectionStatus();
                 if (st == 0) {
                     txtLiveState.setText("● LIVE");
@@ -702,12 +719,15 @@ public class FloatLogo extends Service {
                 } else if (st == 5) {
                     txtLiveState.setText("● NO PERM");
                     txtLiveState.setTextColor(Color.parseColor("#FFF87171"));
+                } else if (st == 6) {
+                    txtLiveState.setText("● AUTH REQ");
+                    txtLiveState.setTextColor(Color.parseColor("#FFF87171"));
                 } else {
                     txtLiveState.setText("● SYNC");
                     txtLiveState.setTextColor(Color.parseColor("#FFFACC15"));
                 }
             } else {
-                txtLiveState.setText("● IDLE");
+                txtLiveState.setText("● INACTIVE");
                 txtLiveState.setTextColor(Color.parseColor("#FF64748B"));
             }
         }
@@ -930,6 +950,7 @@ public class FloatLogo extends Service {
     public void onDestroy() {
         super.onDestroy();
         isRunning = false;
+        authHeartbeat.removeCallbacksAndMessages(null);
         if (FloatAimbot.isRunning) {
             stopService(new Intent(this, FloatAimbot.class));
         }

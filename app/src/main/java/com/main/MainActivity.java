@@ -18,9 +18,11 @@ import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 
+import com.cryonex.app.BuildConfig;
 import com.cryonex.app.R;
 
 import java.io.File;
+import java.util.Locale;
 
 public class MainActivity extends AppCompatActivity {
     public static final String PUBG_GLOBAL_PKG = "com.tencent.ig";
@@ -28,19 +30,36 @@ public class MainActivity extends AppCompatActivity {
 
     private boolean hasRoot = false;
     private boolean hasPubg = false;
-    private int selectedMode = 0; // 0=Root, 1=VM/Non-Root, 2=Offline Sandbox
+    private int selectedMode = CryonexConfig.MODE_ROOT; // 0=Root, 1=VM/Non-Root
     private RadioButton rb64;
     private RadioButton rb32;
     private TextView txtRoot;
     private TextView txtDaemon;
     private TextView txtServiceBadge;
     private TextView txtModeHint;
+    private TextView txtAccountEmail;
+    private TextView txtAccountPlan;
+    private TextView txtAccountRemaining;
     private Button btnStart;
     private Button btnUpdateDaemon;
+
+    private boolean enforceAuthOrRedirect() {
+        if (!AuthManager.isAuthorized()) {
+            AuthManager.enforceOrStopServices(this);
+            Intent i = new Intent(this, LoginActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            startActivity(i);
+            finish();
+            return false;
+        }
+        return true;
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (!enforceAuthOrRedirect()) return;
+
         setContentView(R.layout.activity_main);
         CryonexConfig.load(this);
 
@@ -50,54 +69,66 @@ public class MainActivity extends AppCompatActivity {
         txtDaemon = findViewById(R.id.txtDaemonStatus);
         txtServiceBadge = findViewById(R.id.txtServiceBadge);
         txtModeHint = findViewById(R.id.txtModeHint);
+        txtAccountEmail = findViewById(R.id.txtAccountEmail);
+        txtAccountPlan = findViewById(R.id.txtAccountPlan);
+        txtAccountRemaining = findViewById(R.id.txtAccountRemaining);
+        TextView btnLogout = findViewById(R.id.btnLogout);
         RadioGroup radioMode = findViewById(R.id.radioMode);
         RadioButton rbRootMode = findViewById(R.id.rbRootMode);
         RadioButton rbNonRootMode = findViewById(R.id.rbNonRootMode);
-        RadioButton rbSandboxMode = findViewById(R.id.rbSandboxMode);
         rb64 = findViewById(R.id.rb64);
         rb32 = findViewById(R.id.rb32);
         btnStart = findViewById(R.id.btnStart);
-        Button btnOfflineSandbox = findViewById(R.id.btnOfflineSandbox);
         Button btnStop = findViewById(R.id.btnStop);
         btnUpdateDaemon = findViewById(R.id.btnUpdateDaemon);
         Button btnTelegram = findViewById(R.id.btnTelegram);
         TextView btnNonRootGuide = findViewById(R.id.btnNonRootGuide);
+
+        refreshAccountCard();
+
+        btnLogout.setOnClickListener(v -> {
+            stopService(new Intent(this, FloatLogo.class));
+            stopService(new Intent(this, FloatAimbot.class));
+            stopService(new Intent(this, Overlay.class));
+            AuthManager.logout(this);
+            Intent i = new Intent(this, LoginActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            startActivity(i);
+            finish();
+        });
 
         SharedPreferences prefs = getSharedPreferences("cryonex_prefs", MODE_PRIVATE);
         if (daemonPath == null || daemonPath.isEmpty()) {
             daemonPath = prefs.getString("daemonPath", "");
         }
         String daemonSrc = prefs.getString("daemonSource", "Ready");
-        if (daemonSrc.startsWith("Remote")) daemonSrc = "Remote";
+        if (daemonSrc.startsWith("Remote")) daemonSrc = "Remote (" + BuildConfig.RELEASE_TAG + ")";
         txtDaemon.setText(daemonSrc);
         txtDaemon.setTextColor(ContextCompat.getColor(this,
                 "Missing".equals(daemonSrc) ? R.color.cx_err : R.color.cx_ok));
 
         selectedMode = CryonexConfig.execMode;
-        if (selectedMode == 0 && prefs.getBoolean("nonRootMode", false)) {
-            selectedMode = 1;
+        if (selectedMode != CryonexConfig.MODE_ROOT && selectedMode != CryonexConfig.MODE_VM) {
+            selectedMode = CryonexConfig.MODE_ROOT;
         }
-        if (selectedMode == 2) {
-            rbSandboxMode.setChecked(true);
-            applyModeUi(2, false);
-        } else if (selectedMode == 1) {
+        if (selectedMode == CryonexConfig.MODE_ROOT && prefs.getBoolean("nonRootMode", false)) {
+            selectedMode = CryonexConfig.MODE_VM;
+        }
+        if (selectedMode == CryonexConfig.MODE_VM) {
             rbNonRootMode.setChecked(true);
-            applyModeUi(1, false);
+            applyModeUi(CryonexConfig.MODE_VM, false);
         } else {
             rbRootMode.setChecked(true);
-            applyModeUi(0, false);
+            applyModeUi(CryonexConfig.MODE_ROOT, false);
         }
 
         radioMode.setOnCheckedChangeListener((group, checkedId) -> {
-            if (checkedId == R.id.rbSandboxMode) selectedMode = 2;
-            else if (checkedId == R.id.rbNonRootMode) selectedMode = 1;
-            else selectedMode = 0;
-
+            selectedMode = (checkedId == R.id.rbNonRootMode)
+                    ? CryonexConfig.MODE_VM : CryonexConfig.MODE_ROOT;
             CryonexConfig.execMode = selectedMode;
-            CryonexConfig.demoMode = (selectedMode == 2);
             CryonexConfig.save(this);
-            prefs.edit().putBoolean("nonRootMode", selectedMode == 1).apply();
-            applyModeUi(selectedMode, selectedMode == 0);
+            prefs.edit().putBoolean("nonRootMode", selectedMode == CryonexConfig.MODE_VM).apply();
+            applyModeUi(selectedMode, selectedMode == CryonexConfig.MODE_ROOT);
         });
 
         btnNonRootGuide.setOnClickListener(v -> showNonRootGuideDialog());
@@ -132,16 +163,6 @@ public class MainActivity extends AppCompatActivity {
 
         btnStart.setOnClickListener(v -> launchCryonex(selectedMode));
 
-        btnOfflineSandbox.setOnClickListener(v -> {
-            selectedMode = 2;
-            rbSandboxMode.setChecked(true);
-            CryonexConfig.execMode = 2;
-            CryonexConfig.demoMode = true;
-            CryonexConfig.aimVisualEnabled = true;
-            CryonexConfig.save(this);
-            launchCryonex(2);
-        });
-
         btnStop.setOnClickListener(v -> {
             stopService(new Intent(this, FloatLogo.class));
             stopService(new Intent(this, FloatAimbot.class));
@@ -164,18 +185,36 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (!enforceAuthOrRedirect()) return;
+        refreshAccountCard();
         refreshServiceBadge();
+    }
+
+    private void refreshAccountCard() {
+        if (txtAccountEmail == null) return;
+        String email = AuthManager.currentEmail;
+        if (email == null || email.isEmpty()) email = AuthManager.getSavedEmail(this);
+        txtAccountEmail.setText(email.isEmpty() ? "Signed In" : email);
+
+        String plan = AuthManager.currentPlan != null ? AuthManager.currentPlan.toUpperCase(Locale.US) : "ACTIVE";
+        if ("TRIAL".equals(plan)) {
+            txtAccountPlan.setText("7D TRIAL");
+            txtAccountPlan.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
+        } else {
+            txtAccountPlan.setText(plan.isEmpty() ? "PRO" : plan);
+            txtAccountPlan.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
+        }
+        txtAccountRemaining.setText(AuthManager.formatRemainingTime());
     }
 
     private void refreshServiceBadge() {
         if (txtServiceBadge == null) return;
         if (Overlay.isRunning || FloatLogo.isRunning) {
-            txtServiceBadge.setText(CryonexConfig.demoMode ? "● SANDBOX" : "● ACTIVE");
-            txtServiceBadge.setTextColor(ContextCompat.getColor(this,
-                    CryonexConfig.demoMode ? R.color.cx_accent : R.color.cx_ok));
+            txtServiceBadge.setText("● ACTIVE");
+            txtServiceBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
         } else {
-            txtServiceBadge.setText("● STANDBY");
-            txtServiceBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_muted));
+            txtServiceBadge.setText("● INACTIVE");
+            txtServiceBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_err));
         }
     }
 
@@ -192,6 +231,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void launchCryonex(int mode) {
+        if (!enforceAuthOrRedirect()) return;
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
             Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                     Uri.parse("package:" + getPackageName()));
@@ -200,30 +241,12 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
 
-        SharedPreferences prefs = getSharedPreferences("cryonex_prefs", MODE_PRIVATE);
-
-        if (mode == 2) {
-            CryonexConfig.execMode = 2;
-            CryonexConfig.demoMode = true;
-            CryonexConfig.save(this);
-            startFloatServices(true);
-            Toast.makeText(this, "Cryonex V1.6 Offline Sandbox started (tap CX icon for menu)", Toast.LENGTH_SHORT).show();
-            return;
-        }
-
         if (!hasPubg) {
             new AlertDialog.Builder(this)
                     .setTitle("Target Client Not Installed")
                     .setMessage("PUBG Mobile Global (com.tencent.ig) was not detected on this device.\n\n" +
-                            "Would you like to test all ESP, 2D Radar, and Aiming controls in the built-in Offline Sandbox instead?")
-                    .setPositiveButton("Launch Sandbox", (d, w) -> {
-                        CryonexConfig.execMode = 2;
-                        CryonexConfig.demoMode = true;
-                        CryonexConfig.aimVisualEnabled = true;
-                        CryonexConfig.save(this);
-                        startFloatServices(true);
-                    })
-                    .setNegativeButton("Cancel", null)
+                            "Install PUBG Mobile Global first, then tap Start again.")
+                    .setPositiveButton("OK", null)
                     .show();
             return;
         }
@@ -243,22 +266,22 @@ public class MainActivity extends AppCompatActivity {
         }
 
         daemonPath = daemonFile.getAbsolutePath();
-        if (mode == 0 && !hasRoot) {
+        if (mode == CryonexConfig.MODE_ROOT && !hasRoot) {
             showRootDialog();
             return;
         }
 
+        SharedPreferences prefs = getSharedPreferences("cryonex_prefs", MODE_PRIVATE);
         CryonexConfig.execMode = mode;
-        CryonexConfig.demoMode = false;
         CryonexConfig.save(this);
         prefs.edit()
                 .putString("daemonPath", daemonPath)
-                .putBoolean("nonRootMode", mode == 1)
+                .putBoolean("nonRootMode", mode == CryonexConfig.MODE_VM)
                 .apply();
 
-        startFloatServices(mode == 1);
+        startFloatServices(mode == CryonexConfig.MODE_VM);
         Toast.makeText(this,
-                mode == 1 ? "Cryonex V1.6 started (VM / Non-Root Mode)" : "Cryonex V1.6 floating menu started",
+                mode == CryonexConfig.MODE_VM ? "Cryonex V1.6 started (VM / Non-Root Mode)" : "Cryonex V1.6 floating menu started",
                 Toast.LENGTH_SHORT).show();
     }
 
@@ -276,12 +299,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void applyModeUi(int mode, boolean showPopupIfDenied) {
-        if (mode == 2) {
-            btnStart.setText("START OFFLINE SANDBOX");
-            txtRoot.setText("Sandbox (No Root)");
-            txtRoot.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
-            txtModeHint.setText("Animated offline testing range with moving targets, 2D radar & aiming — zero root required.");
-        } else if (mode == 1) {
+        if (mode == CryonexConfig.MODE_VM) {
             btnStart.setText("START CRYONEX (VM / NON-ROOT)");
             txtRoot.setText("VM / Container");
             txtRoot.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
@@ -305,26 +323,18 @@ public class MainActivity extends AppCompatActivity {
                         "1. 64-Bit Android VM (Virtual Master / VPhoneGaga / TwoYi):\n" +
                         "   Runs a real isolated Android guest OS with built-in VM Root — keeps your host phone unrooted and avoids hook crashes. Inside the VM, select Root Mode.\n\n" +
                         "2. Rooted PC Emulator (MuMu 12 / LDPlayer 9 / AVD):\n" +
-                        "   Cryonex natively ships x86_64 binaries for zero-crash desktop testing.\n\n" +
-                        "3. Cryonex Offline Sandbox:\n" +
-                        "   Test all ESP, 2D Radar, and Aiming overlay features right now on any unrooted device with zero setup.")
+                        "   Cryonex natively ships x86_64 binaries for zero-crash desktop testing.")
                 .setPositiveButton("Got It", null)
-                .setNeutralButton("Try Sandbox", (d, w) -> {
-                    CryonexConfig.execMode = 2;
-                    CryonexConfig.demoMode = true;
-                    CryonexConfig.aimVisualEnabled = true;
-                    CryonexConfig.save(this);
-                    launchCryonex(2);
-                })
                 .show();
     }
 
     private void downloadDaemonFromServer() {
         String assetName = resolveDaemonAssetName();
+        String tag = BuildConfig.RELEASE_TAG;
         String url = SplashActivity.safeDaemonBaseUrl() + assetName;
         btnUpdateDaemon.setEnabled(false);
         btnUpdateDaemon.setText("SYNCING...");
-        txtDaemon.setText("Syncing...");
+        txtDaemon.setText("Syncing " + tag + "...");
         txtDaemon.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
 
         new Thread(() -> {
@@ -336,22 +346,26 @@ public class MainActivity extends AppCompatActivity {
                 daemonPath = f.getAbsolutePath();
                 getSharedPreferences("cryonex_prefs", MODE_PRIVATE).edit()
                         .putString("daemonPath", daemonPath)
-                        .putString("daemonSource", "Remote")
+                        .putString("daemonSource", "Remote (" + tag + ")")
                         .apply();
                 runOnUiThread(() -> {
                     btnUpdateDaemon.setEnabled(true);
                     btnUpdateDaemon.setText("SYNC ENGINE");
-                    txtDaemon.setText("Remote");
+                    txtDaemon.setText("Remote (" + tag + ")");
                     txtDaemon.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
-                    Toast.makeText(this, "Synced " + assetName + " over HTTPS!", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Synced " + assetName + " from release " + tag + "!", Toast.LENGTH_SHORT).show();
                 });
             } catch (Exception e) {
+                String rawErr = e.getMessage() != null ? e.getMessage() : "Network error";
+                String hint = rawErr.contains("404")
+                        ? ("HTTP 404: Ensure GitHub release tag '" + tag + "' is Published with '" + assetName + "'")
+                        : ("Sync failed (" + tag + "): " + rawErr);
                 runOnUiThread(() -> {
                     btnUpdateDaemon.setEnabled(true);
                     btnUpdateDaemon.setText("SYNC ENGINE");
                     txtDaemon.setText("Bundled / Offline");
                     txtDaemon.setTextColor(ContextCompat.getColor(this, R.color.cx_silver));
-                    Toast.makeText(this, "Remote sync unavailable: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, hint, Toast.LENGTH_LONG).show();
                 });
             }
         }).start();
@@ -363,7 +377,7 @@ public class MainActivity extends AppCompatActivity {
         new Thread(() -> {
             boolean granted = checkRoot();
             runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed() || selectedMode != 0) return;
+                if (isFinishing() || isDestroyed() || selectedMode != CryonexConfig.MODE_ROOT) return;
                 hasRoot = granted;
                 if (hasRoot) {
                     txtRoot.setText("ROOT GRANTED");
@@ -383,7 +397,7 @@ public class MainActivity extends AppCompatActivity {
         new AlertDialog.Builder(this)
                 .setTitle("Root Access Required for Root Mode")
                 .setMessage("Root Mode requires su permission (Magisk, KernelSU, APatch, or rooted emulator).\n\n" +
-                        "No root? Tap 'Non-Root Guide' for stable VM options or launch the built-in Offline Sandbox.")
+                        "No root? Tap 'Non-Root Guide' for stable Android VM options.")
                 .setCancelable(true)
                 .setPositiveButton("Retry Root", (d, w) -> refreshRootStatus(true))
                 .setNeutralButton("Non-Root Guide", (d, w) -> showNonRootGuideDialog())

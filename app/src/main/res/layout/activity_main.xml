@@ -38,40 +38,109 @@
                 android:textSize="23sp"
                 android:textStyle="bold" />
 
-            <LinearLayout
+            <TextView
+                android:id="@+id/txtServiceBadge"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/badge_pill"
+                android:letterSpacing="0.12"
+                android:paddingStart="14dp"
+                android:paddingTop="5dp"
+                android:paddingEnd="14dp"
+                android:paddingBottom="5dp"
+                android:text="● INACTIVE"
+                android:textColor="@color/cx_err"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- Account & Subscription Card -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:background="@drawable/card_dark"
+            android:orientation="vertical"
+            android:padding="15dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <TextView
-                    android:layout_width="wrap_content"
+                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:background="@drawable/badge_pill"
-                    android:letterSpacing="0.08"
-                    android:paddingStart="11dp"
-                    android:paddingTop="4dp"
-                    android:paddingEnd="11dp"
-                    android:paddingBottom="4dp"
-                    android:text="READ-ONLY ENGINE  •  ZERO-FLICKER"
+                    android:layout_weight="1"
+                    android:letterSpacing="0.14"
+                    android:text="ACCOUNT &amp; LICENSE"
                     android:textColor="@color/cx_accent"
-                    android:textSize="9.5sp"
+                    android:textSize="10.5sp"
                     android:textStyle="bold" />
 
                 <TextView
-                    android:id="@+id/txtServiceBadge"
+                    android:id="@+id/txtAccountPlan"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
                     android:background="@drawable/badge_pill"
-                    android:paddingStart="10dp"
-                    android:paddingTop="4dp"
-                    android:paddingEnd="10dp"
-                    android:paddingBottom="4dp"
-                    android:text="● STANDBY"
-                    android:textColor="@color/cx_muted"
+                    android:paddingStart="9dp"
+                    android:paddingTop="3dp"
+                    android:paddingEnd="9dp"
+                    android:paddingBottom="3dp"
+                    android:text="ACTIVE"
+                    android:textColor="@color/cx_ok"
                     android:textSize="9.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="9dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/txtAccountEmail"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="user@example.com"
+                        android:textColor="@color/cx_white"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/txtAccountRemaining"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="Checking time remaining..."
+                        android:textColor="@color/cx_muted"
+                        android:textSize="11.5sp" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/btnLogout"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/btn_danger"
+                    android:paddingStart="12dp"
+                    android:paddingTop="6dp"
+                    android:paddingEnd="12dp"
+                    android:paddingBottom="6dp"
+                    android:text="LOGOUT"
+                    android:textColor="@color/cx_err"
+                    android:textSize="10.5sp"
                     android:textStyle="bold" />
             </LinearLayout>
         </LinearLayout>
@@ -197,7 +266,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="Engine Binary Source"
+                    android:text="Engine Binary (v1.6)"
                     android:textColor="@color/cx_silver"
                     android:textSize="13sp" />
 
@@ -235,7 +304,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Rand Unix IPC • HTTPS Only"
+                    android:text="HMAC Verified • v1.6 Locked"
                     android:textColor="@color/cx_ok"
                     android:textSize="11.5sp"
                     android:textStyle="bold" />
@@ -309,16 +378,6 @@
                     android:text="VM / Non-Root"
                     android:textColor="@color/cx_white"
                     android:textSize="12.5sp" />
-
-                <RadioButton
-                    android:id="@+id/rbSandboxMode"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:buttonTint="@color/cx_ok"
-                    android:text="Sandbox"
-                    android:textColor="@color/cx_ok"
-                    android:textSize="12.5sp" />
             </RadioGroup>
 
             <TextView
@@ -367,7 +426,7 @@
         </LinearLayout>
 
         <!-- Primary Start CTA -->
-        <Button
+        <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnStart"
             android:layout_width="match_parent"
             android:layout_height="52dp"
@@ -375,31 +434,19 @@
             android:background="@drawable/btn_primary"
             android:letterSpacing="0.10"
             android:text="START CRYONEX V1.6"
+            android:textAllCaps="true"
             android:textColor="@color/cx_bg"
             android:textSize="14.5sp"
             android:textStyle="bold" />
 
-        <!-- Quick Offline Aim & ESP Sandbox CTA (Zero Root Required) -->
-        <Button
-            android:id="@+id/btnOfflineSandbox"
-            android:layout_width="match_parent"
-            android:layout_height="46dp"
-            android:layout_marginTop="10dp"
-            android:background="@drawable/btn_sandbox"
-            android:letterSpacing="0.07"
-            android:text="LAUNCH OFFLINE AIM &amp; ESP SANDBOX"
-            android:textColor="@color/cx_ok"
-            android:textSize="12.5sp"
-            android:textStyle="bold" />
-
-        <!-- Secondary Row: Stop + Remote Daemon Update -->
+        <!-- Secondary Row: Stop + Version-Locked Remote Daemon Sync -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
             android:orientation="horizontal">
 
-            <Button
+            <androidx.appcompat.widget.AppCompatButton
                 android:id="@+id/btnStop"
                 android:layout_width="0dp"
                 android:layout_height="46dp"
@@ -408,11 +455,12 @@
                 android:background="@drawable/btn_danger"
                 android:letterSpacing="0.06"
                 android:text="STOP ALL"
+                android:textAllCaps="true"
                 android:textColor="@color/cx_err"
                 android:textSize="12.5sp"
                 android:textStyle="bold" />
 
-            <Button
+            <androidx.appcompat.widget.AppCompatButton
                 android:id="@+id/btnUpdateDaemon"
                 android:layout_width="0dp"
                 android:layout_height="46dp"
@@ -421,32 +469,25 @@
                 android:background="@drawable/btn_outline_cyan"
                 android:letterSpacing="0.06"
                 android:text="SYNC ENGINE"
+                android:textAllCaps="true"
                 android:textColor="@color/cx_accent"
                 android:textSize="12.5sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
         <!-- Official Telegram Community Button -->
-        <Button
+        <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnTelegram"
             android:layout_width="match_parent"
-            android:layout_height="46dp"
+            android:layout_height="48dp"
             android:layout_marginTop="10dp"
             android:background="@drawable/btn_telegram"
-            android:letterSpacing="0.06"
-            android:text="TELEGRAM  •  @CryonexPubg"
+            android:letterSpacing="0.08"
+            android:text="JOIN TELEGRAM CHANNEL"
+            android:textAllCaps="true"
             android:textColor="@color/cx_white"
-            android:textSize="12.5sp"
+            android:textSize="13sp"
             android:textStyle="bold" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:gravity="center"
-            android:text="Cryonex V1.6.0  •  2D Radar • Grounded Bot Guard • t.me/CryonexPubg"
-            android:textColor="@color/cx_muted"
-            android:textSize="10.5sp" />
 
     </LinearLayout>
 </ScrollView>

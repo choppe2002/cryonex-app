@@ -13,7 +13,6 @@ public final class CryonexConfig {
     // Execution modes
     public static final int MODE_ROOT    = 0;
     public static final int MODE_VM      = 1;
-    public static final int MODE_SANDBOX = 2;
 
     // 1. Visual Settings
     public static volatile boolean showBox = true;
@@ -82,7 +81,6 @@ public final class CryonexConfig {
     public static volatile int targetFps = 60;
     public static volatile boolean antiFlickerHold = true;
     public static volatile boolean smoothTracking = true;
-    public static volatile boolean demoMode = false;
     public static volatile int execMode = MODE_ROOT;
 
     // 7. UI Settings
@@ -93,7 +91,7 @@ public final class CryonexConfig {
     public static volatile float crosshairSize = 10f;
     public static volatile int menuOpacity = 95;
 
-    // 8. Aiming & Target Tracking Overlay Settings (Visual + Offline Sandbox Simulation)
+    // 8. Aiming & Target Tracking Overlay Settings
     public static volatile boolean aimVisualEnabled = false;
     public static volatile boolean aimShowFov = true;
     public static volatile boolean aimShowLine = true;
@@ -180,8 +178,8 @@ public final class CryonexConfig {
         targetFps = p.getInt("targetFps", 60);
         antiFlickerHold = p.getBoolean("antiFlickerHold", true);
         smoothTracking = p.getBoolean("smoothTracking", true);
-        demoMode = p.getBoolean("demoMode", false);
         execMode = p.getInt("execMode", MODE_ROOT);
+        if (execMode != MODE_ROOT && execMode != MODE_VM) execMode = MODE_ROOT;
 
         showHudTop = p.getBoolean("showHudTop", true);
         showFps = p.getBoolean("showFps", true);
@@ -259,7 +257,6 @@ public final class CryonexConfig {
                 .putInt("targetFps", targetFps)
                 .putBoolean("antiFlickerHold", antiFlickerHold)
                 .putBoolean("smoothTracking", smoothTracking)
-                .putBoolean("demoMode", demoMode)
                 .putInt("execMode", execMode)
                 .putBoolean("showHudTop", showHudTop)
                 .putBoolean("showFps", showFps)

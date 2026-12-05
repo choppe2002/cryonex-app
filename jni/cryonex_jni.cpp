@@ -17,6 +17,7 @@
 #include <thread>
 
 #include "../daemon/Protocol.h"
+#include "auth_crypto.h"
 
 #ifdef CRYONEX_DEBUG_LOG
 #define LOG_TAG "CryonexJNI"
@@ -58,6 +59,42 @@ EspSettings gSettings;
 std::mutex gLifecycleMutex;
 std::mutex gSockNameMutex;
 std::string gSocketName{Proto::UNIX_SOCKET_NAME};
+
+// Native cryptographic session state (HMAC-SHA256 verified + monotonic clock deadline)
+std::mutex gAuthMutex;
+std::string gAuthToken;
+std::string gAuthDeviceId;
+std::atomic<bool> gAuthVerified{false};
+std::atomic<int64_t> gAuthMonoDeadline{0};
+
+bool IsNativeAuthValid() {
+    if (!gAuthVerified.load()) return false;
+    return AuthCrypto::MonotonicNowSec() < gAuthMonoDeadline.load();
+}
+
+bool SendAuthHandshake(int fd) {
+    Proto::AuthHandshake hs{};
+    hs.magic = Proto::AUTH_MAGIC;
+    {
+        std::lock_guard<std::mutex> lk(gAuthMutex);
+        if (!IsNativeAuthValid() || gAuthToken.empty() || gAuthDeviceId.empty()) return false;
+        size_t tLen = std::min(gAuthToken.size(), sizeof(hs.token) - 1);
+        size_t dLen = std::min(gAuthDeviceId.size(), sizeof(hs.deviceId) - 1);
+        hs.tokenLen = static_cast<uint16_t>(tLen);
+        hs.deviceLen = static_cast<uint16_t>(dLen);
+        memcpy(hs.token, gAuthToken.data(), tLen);
+        memcpy(hs.deviceId, gAuthDeviceId.data(), dLen);
+    }
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(&hs);
+    size_t rem = sizeof(hs);
+    while (rem > 0) {
+        ssize_t n = send(fd, p, rem, MSG_NOSIGNAL);
+        if (n <= 0) return false;
+        p += n;
+        rem -= static_cast<size_t>(n);
+    }
+    return true;
+}
 
 // Double-buffered frame handoff minimizes lock hold time between ReceiverLoop and UI DrawESP
 std::mutex gFrameMutex;
@@ -167,14 +204,26 @@ void ReceiverLoop() {
     int emptyHold = 0;
 
     while (gRunning.load()) {
+        if (!IsNativeAuthValid()) {
+            gConnStatus.store(static_cast<int>(Proto::STATUS_AUTH_REQUIRED));
+            gHasFrame.store(false);
+            usleep(300000);
+            continue;
+        }
         int fd = ConnectUnixDaemon();
         if (fd < 0) {
             gConnStatus.store(-1);
             usleep(180000);
             continue;
         }
+        if (!SendAuthHandshake(fd)) {
+            close(fd);
+            gConnStatus.store(static_cast<int>(Proto::STATUS_AUTH_REQUIRED));
+            usleep(300000);
+            continue;
+        }
         gSockFd.store(fd);
-        LOGI("Connected to abstract Unix domain socket");
+        LOGI("Connected & authenticated to abstract Unix domain socket");
 
         int sw = gLastScreenW.load();
         int sh = gLastScreenH.load();
@@ -183,6 +232,10 @@ void ReceiverLoop() {
         }
 
         while (gRunning.load()) {
+            if (!IsNativeAuthValid()) {
+                gConnStatus.store(static_cast<int>(Proto::STATUS_AUTH_REQUIRED));
+                break;
+            }
             int writeIdx = 1 - gReadIdx;
             Proto::FramePacket& tmp = gFrames[writeIdx];
             if (!RecvAll(fd, &tmp, sizeof(tmp))) {
@@ -190,6 +243,11 @@ void ReceiverLoop() {
             }
             if (tmp.magic != Proto::MAGIC) {
                 continue;
+            }
+            if (tmp.status == Proto::STATUS_AUTH_REQUIRED) {
+                gAuthVerified.store(false);
+                gConnStatus.store(static_cast<int>(Proto::STATUS_AUTH_REQUIRED));
+                break;
             }
 
             const bool holdEnabled = gSettings.antiFlickerHold.load();
@@ -306,6 +364,7 @@ void EnsureJni(JNIEnv* env, jobject espView) {
 }
 
 void DrawESP(JNIEnv* env, jobject espView, jobject canvas) {
+    if (!IsNativeAuthValid()) return;
     EnsureJni(env, espView);
     int screenW = gJni.getWidth ? env->CallIntMethod(espView, gJni.getWidth) : 0;
     int screenH = gJni.getHeight ? env->CallIntMethod(espView, gJni.getHeight) : 0;
@@ -510,6 +569,7 @@ extern "C" {
 
 JNIEXPORT jboolean JNICALL
 Java_com_main_Overlay_getReadyWithSocket(JNIEnv* env, jclass, jint /*typeofgame*/, jstring jSockName) {
+    if (!IsNativeAuthValid()) return JNI_FALSE;
     if (jSockName) {
         const char* s = env->GetStringUTFChars(jSockName, nullptr);
         if (s && s[0] != '\0') {
@@ -525,6 +585,7 @@ Java_com_main_Overlay_getReadyWithSocket(JNIEnv* env, jclass, jint /*typeofgame*
 
 JNIEXPORT jboolean JNICALL
 Java_com_main_Overlay_getReady(JNIEnv*, jclass, jint /*typeofgame*/) {
+    if (!IsNativeAuthValid()) return JNI_FALSE;
     std::lock_guard<std::mutex> lk(gLifecycleMutex);
     StartReceiverLocked();
     return JNI_TRUE;
@@ -616,6 +677,59 @@ Java_com_main_FloatLogo_AimBy(JNIEnv*, jclass, jint by) {
     NotifySettingsChanged();
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_main_AuthManager_nativeVerifyToken(JNIEnv* env, jclass, jstring jToken, jstring jDeviceId) {
+    if (!jToken || !jDeviceId) return JNI_FALSE;
+    const char* tStr = env->GetStringUTFChars(jToken, nullptr);
+    const char* dStr = env->GetStringUTFChars(jDeviceId, nullptr);
+    std::string tok = tStr ? tStr : "";
+    std::string dev = dStr ? dStr : "";
+    if (tStr) env->ReleaseStringUTFChars(jToken, tStr);
+    if (dStr) env->ReleaseStringUTFChars(jDeviceId, dStr);
+
+    AuthCrypto::VerifiedSession sess{};
+    if (!AuthCrypto::VerifySignedToken(tok, dev, sess)) {
+        gAuthVerified.store(false);
+        gAuthMonoDeadline.store(0);
+        return JNI_FALSE;
+    }
+
+    std::lock_guard<std::mutex> lk(gAuthMutex);
+    gAuthToken = tok;
+    gAuthDeviceId = dev;
+    gAuthMonoDeadline.store(AuthCrypto::MonotonicNowSec() + sess.remainingSec);
+    gAuthVerified.store(true);
+    return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_main_AuthManager_nativeIsAuthorized(JNIEnv*, jclass) {
+    return IsNativeAuthValid() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_main_AuthManager_nativeClearAuth(JNIEnv*, jclass) {
+    gAuthVerified.store(false);
+    gAuthMonoDeadline.store(0);
+    {
+        std::lock_guard<std::mutex> lk(gAuthMutex);
+        gAuthToken.clear();
+        gAuthDeviceId.clear();
+    }
+    int fd = gSockFd.exchange(-1);
+    if (fd >= 0) {
+        shutdown(fd, SHUT_RDWR);
+        close(fd);
+    }
+    gHasFrame.store(false);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_main_AuthManager_nativeGetAuthUrl(JNIEnv* env, jclass) {
+    std::string url = AuthConfig::GetAuthBaseUrl();
+    return env->NewStringUTF(url.c_str());
+}
+
 JNIEXPORT jstring JNICALL
 Java_com_main_SplashActivity_versionCheckURL(JNIEnv* env, jclass) {
     return env->NewStringUTF("https://raw.githubusercontent.com/choppe2002/cryonex-app/main/version.json");
@@ -623,12 +737,13 @@ Java_com_main_SplashActivity_versionCheckURL(JNIEnv* env, jclass) {
 
 JNIEXPORT jstring JNICALL
 Java_com_main_SplashActivity_downloadlink(JNIEnv* env, jclass) {
-    return env->NewStringUTF("https://github.com/choppe2002/cryonex-app/releases/latest");
+    return env->NewStringUTF("https://github.com/choppe2002/cryonex-app/releases/tag/v1.6");
 }
 
 JNIEXPORT jstring JNICALL
 Java_com_main_SplashActivity_daemonBaseURL(JNIEnv* env, jclass) {
-    return env->NewStringUTF("https://github.com/choppe2002/cryonex-app/releases/latest/download/");
+    std::string url = AuthConfig::GetVersionedDaemonBaseUrl();
+    return env->NewStringUTF(url.c_str());
 }
 
 JNIEXPORT jstring JNICALL

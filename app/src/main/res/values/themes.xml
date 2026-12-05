@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.Cryonex" parent="Theme.MaterialComponents.DayNight.NoActionBar">
-        <item name="colorPrimary">@color/cx_white</item>
-        <item name="colorPrimaryVariant">@color/cx_silver</item>
+        <item name="colorPrimary">@color/cx_accent</item>
+        <item name="colorPrimaryVariant">@color/cx_accent_dark</item>
         <item name="colorOnPrimary">@color/cx_bg</item>
+        <item name="colorSecondary">@color/cx_accent</item>
         <item name="android:windowBackground">@color/cx_bg</item>
         <item name="android:statusBarColor">@color/cx_bg</item>
         <item name="android:navigationBarColor">@color/cx_bg</item>

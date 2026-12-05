@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Cryonex V1.6 Overlay Window Service.
  * - Serializes daemon start/stop lifecycle via single-thread executor + session generation guard
  * - Properly tracks and cleans up non-root child processes (zero zombie daemon leaks)
- * - Strictly quotes shell paths and supports instant Offline Sandbox mode without root
+ * - Strictly quotes shell paths and enforces native HMAC-SHA256 authorization
  */
 public class Overlay extends Service {
     static {
@@ -95,6 +95,10 @@ public class Overlay extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        if (!AuthManager.isAuthorized()) {
+            stopSelf();
+            return;
+        }
         try {
             CryonexConfig.load(this);
             windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
@@ -124,12 +128,6 @@ public class Overlay extends Service {
             params.gravity = Gravity.TOP | Gravity.START;
             windowManager.addView(overlayView, params);
             isRunning = true;
-
-            // In Offline Sandbox mode, ESPView renders the animated test range directly — no daemon needed!
-            if (CryonexConfig.demoMode || CryonexConfig.execMode == CryonexConfig.MODE_SANDBOX) {
-                CryonexConfig.demoMode = true;
-                return;
-            }
 
             DisplayMetrics dm = new DisplayMetrics();
             windowManager.getDefaultDisplay().getRealMetrics(dm);
@@ -230,7 +228,7 @@ public class Overlay extends Service {
         DAEMON_EXEC.execute(() -> {
             if (SESSION_GEN.get() != stopGen) return;
             destroyNonRootDaemon();
-            if (nonRootMode || CryonexConfig.execMode == CryonexConfig.MODE_SANDBOX) return;
+            if (nonRootMode) return;
             try {
                 StringBuilder cmd = new StringBuilder(
                         "pkill -9 -f sock64 2>/dev/null; killall -9 sock64 sock_x86_64 libsock64.so 2>/dev/null; ");

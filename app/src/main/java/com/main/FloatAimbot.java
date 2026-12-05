@@ -51,6 +51,10 @@ public class FloatAimbot extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        if (!AuthManager.isAuthorized()) {
+            stopSelf();
+            return;
+        }
         try {
             CryonexConfig.load(this);
             windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);

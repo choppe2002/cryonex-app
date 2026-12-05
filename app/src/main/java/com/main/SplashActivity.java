@@ -16,7 +16,9 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.AppCompatButton;
 
+import com.cryonex.app.BuildConfig;
 import com.cryonex.app.R;
 
 import java.net.HttpURLConnection;
@@ -93,12 +95,13 @@ public class SplashActivity extends AppCompatActivity {
         ProgressBar pb = new ProgressBar(this);
         root.addView(pb);
 
-        Button btnTg = new Button(this);
-        btnTg.setText("TELEGRAM  •  @CryonexPubg");
+        AppCompatButton btnTg = new AppCompatButton(this);
+        btnTg.setText("JOIN TELEGRAM CHANNEL");
         btnTg.setTextColor(Color.WHITE);
         btnTg.setTextSize(12f);
         btnTg.setTypeface(null, Typeface.BOLD);
         btnTg.setBackgroundResource(R.drawable.btn_telegram);
+        btnTg.setAllCaps(true);
         LinearLayout.LayoutParams tgLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(46));
         tgLp.topMargin = dp(36);
@@ -126,12 +129,13 @@ public class SplashActivity extends AppCompatActivity {
     }
 
     public static String safeDaemonBaseUrl() {
+        String pinnedFallback = "https://github.com/choppe2002/cryonex-app/releases/download/"
+                + BuildConfig.RELEASE_TAG + "/";
         try {
             String u = daemonBaseURL();
-            return (u != null && !u.isEmpty())
-                    ? u : "https://github.com/choppe2002/cryonex-app/releases/latest/download/";
+            return (u != null && !u.isEmpty()) ? u : pinnedFallback;
         } catch (Throwable t) {
-            return "https://github.com/choppe2002/cryonex-app/releases/latest/download/";
+            return pinnedFallback;
         }
     }
 

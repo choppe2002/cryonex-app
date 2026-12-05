@@ -4,12 +4,14 @@
 #include "Math.h"
 #include "Protocol.h"
 #include "ItemTable.h"
+#include "../jni/auth_crypto.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
@@ -50,6 +52,17 @@ static bool SendAll(int fd, const void* buf, size_t len) {
     const uint8_t* p = static_cast<const uint8_t*>(buf);
     while (len > 0) {
         ssize_t n = send(fd, p, len, MSG_NOSIGNAL);
+        if (n <= 0) return false;
+        p += n;
+        len -= static_cast<size_t>(n);
+    }
+    return true;
+}
+
+static bool RecvAllBlocking(int fd, void* buf, size_t len) {
+    uint8_t* p = static_cast<uint8_t*>(buf);
+    while (len > 0) {
+        ssize_t n = recv(fd, p, len, 0);
         if (n <= 0) return false;
         p += n;
         len -= static_cast<size_t>(n);
@@ -1386,6 +1399,38 @@ int main(int argc, char** argv) {
             continue;
         }
 
+        // Enforce cryptographic HMAC-SHA256 session handshake before streaming ANY data
+        struct timeval hsTv{};
+        hsTv.tv_sec = 3;
+        hsTv.tv_usec = 0;
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &hsTv, sizeof(hsTv));
+
+        Proto::AuthHandshake hs{};
+        bool authOk = false;
+        int64_t authMonoDeadline = 0;
+        if (RecvAllBlocking(client, &hs, sizeof(hs)) && hs.magic == Proto::AUTH_MAGIC &&
+            hs.tokenLen > 0 && hs.tokenLen < sizeof(hs.token) &&
+            hs.deviceLen > 0 && hs.deviceLen < sizeof(hs.deviceId)) {
+            std::string tok(hs.token, hs.tokenLen);
+            std::string dev(hs.deviceId, hs.deviceLen);
+            AuthCrypto::VerifiedSession sess{};
+            if (AuthCrypto::VerifySignedToken(tok, dev, sess)) {
+                authOk = true;
+                authMonoDeadline = AuthCrypto::MonotonicNowSec() + sess.remainingSec;
+            }
+        }
+        if (!authOk) {
+            Proto::FramePacket rejectPkt{};
+            rejectPkt.magic = Proto::MAGIC;
+            rejectPkt.status = Proto::STATUS_AUTH_REQUIRED;
+            (void)SendAll(client, &rejectPkt, sizeof(rejectPkt));
+            close(client);
+            continue;
+        }
+        hsTv.tv_sec = 0;
+        hsTv.tv_usec = 0;
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &hsTv, sizeof(hsTv));
+
         struct TrackCache {
             Vec3 pos{};
             Vec3 vel{};
@@ -1468,6 +1513,14 @@ int main(int argc, char** argv) {
 
         bool clientAlive = true;
         while (gRunning.load() && clientAlive) {
+            // Hard monotonic subscription expiration check inside daemon loop
+            if (AuthCrypto::MonotonicNowSec() >= authMonoDeadline) {
+                memset(&pkt, 0, sizeof(pkt));
+                pkt.magic = Proto::MAGIC;
+                pkt.status = Proto::STATUS_AUTH_REQUIRED;
+                (void)SendAll(client, &pkt, sizeof(pkt));
+                break;
+            }
             int64_t frameStartUs = monotonicUs();
             frameTick++;
 

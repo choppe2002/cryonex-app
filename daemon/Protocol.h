@@ -138,6 +138,7 @@ namespace Proto {
     inline constexpr const char* UNIX_SOCKET_NAME = "a9c4e71b3d08f2";
     inline constexpr uint16_t PORT = 27015;
     inline constexpr uint32_t MAGIC = 0x43583136; // "CX16"
+    inline constexpr uint32_t AUTH_MAGIC = 0x43584155; // "CXAU"
     inline constexpr int MAX_PLAYERS  = 64;
     inline constexpr int MAX_VEHICLES = 32;
     inline constexpr int MAX_ITEMS    = 160;
@@ -151,6 +152,7 @@ namespace Proto {
         STATUS_UE4_NOT_FOUND   = 3,
         STATUS_VMATRIX_INVALID = 4,
         STATUS_NO_PERMISSION   = 5,
+        STATUS_AUTH_REQUIRED   = 6,
     };
 
     enum FrameFlagBits : uint32_t {
@@ -160,6 +162,14 @@ namespace Proto {
 
 #pragma pack(push, 1)
     using ClientRequest = OmegaProto::Request;
+
+    struct AuthHandshake {
+        uint32_t magic;      // AUTH_MAGIC ("CXAU")
+        uint16_t tokenLen;
+        uint16_t deviceLen;
+        char     token[256];
+        char     deviceId[96];
+    }; // 360 bytes
 
     struct PlayerData {
         float x;             // Screen top-center X (or 0 / screenW edge when isBehind == 1)
@@ -217,6 +227,7 @@ namespace Proto {
     }; // 32 + (64*212) + (32*48) + (160*48) + (16*48) = 23,584 bytes
 #pragma pack(pop)
 
+    static_assert(sizeof(AuthHandshake) == 360, "Proto::AuthHandshake must be 360 bytes");
     static_assert(sizeof(PlayerData)  == 212,   "Proto::PlayerData must be 212 bytes");
     static_assert(sizeof(WorldObject) == 48,    "Proto::WorldObject must be 48 bytes");
     static_assert(sizeof(FramePacket) == 23584, "Proto::FramePacket must be 23584 bytes");

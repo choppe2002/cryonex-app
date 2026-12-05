@@ -41,7 +41,6 @@ public class ESPView extends View {
     private static final int COL_RADAR_FOV     = 0x2238BDF8;
     private static final int COL_LOS_DOT       = 0xFF4ADE80;
     private static final int COL_FIGHT_BADGE   = 0xD9DC2626;
-    private static final int COL_DEMO_BADGE    = 0xD90284C7;
 
     private static final int[] TEAM_COLORS = {
             0xFF38BDF8, 0xFFF472B6, 0xFFA78BFA, 0xFFFB923C,
@@ -107,7 +106,6 @@ public class ESPView extends View {
     private int mFps = 0;
     private int mFpsCounter = 0;
     private long mFpsTime = 0L;
-    private long demoStartMs = SystemClock.uptimeMillis();
     private int currentFrameFlags = 0;
 
     // 2D Tactical Mini-Radar per-frame dot buffer
@@ -229,7 +227,7 @@ public class ESPView extends View {
         radarCount++;
     }
 
-    private void drawSplitTopHud(Canvas canvas, float cx, float topY, String leftTxt, String rightTxt, boolean isDemo) {
+    private void drawSplitTopHud(Canvas canvas, float cx, float topY, String leftTxt, String rightTxt) {
         hudTextPaint.setTextSize(21f);
         float lw = hudTextPaint.measureText(leftTxt) + 32f;
         float rw = hudTextPaint.measureText(rightTxt) + 32f;
@@ -257,15 +255,14 @@ public class ESPView extends View {
         hudTextPaint.setColor(COL_HUD_SUBTEXT);
         canvas.drawText(rightTxt, leftX + lw + 16f, topY + 27f, hudTextPaint);
 
-        // Compact status badge to the right of Top HUD pill (FIGHT or OFFLINE SANDBOX)
-        if (CryonexConfig.fightMode || isDemo) {
-            String badge = CryonexConfig.fightMode ? "FIGHT" : "SANDBOX";
+        if (CryonexConfig.fightMode) {
+            String badge = "FIGHT";
             hudTextPaint.setTextSize(15f);
             float bw = hudTextPaint.measureText(badge) + 20f;
             float bx = leftX + totalW + 10f;
             float by = topY + 5f;
             pillRect.set(bx, by, bx + bw, by + 30f);
-            healthPaint.setColor(CryonexConfig.fightMode ? COL_FIGHT_BADGE : COL_DEMO_BADGE);
+            healthPaint.setColor(COL_FIGHT_BADGE);
             canvas.drawRoundRect(pillRect, 9f, 9f, healthPaint);
             canvas.drawRoundRect(pillRect, 9f, 9f, hudBorderPaint);
             hudTextPaint.setColor(Color.WHITE);
@@ -277,7 +274,6 @@ public class ESPView extends View {
         if (CryonexConfig.showFps) {
             sb.setLength(0);
             sb.append("CX V1.6  •  ").append(mFps).append(" FPS");
-            if (CryonexConfig.demoMode) sb.append("  •  OFFLINE");
             String footer = sb.toString();
             hudTextPaint.setTextSize(19f);
             hudTextPaint.setColor(COL_FOOTER_TEXT);
@@ -425,27 +421,11 @@ public class ESPView extends View {
             return;
         }
         float cx = w * 0.5f;
-        float cy = h * 0.5f;
         float hudTopY = Math.max(20f, h * 0.048f);
 
-        if (!CryonexConfig.demoMode) {
-            try {
-                com.main.Overlay.DrawOn(this, canvas);
-            } catch (Throwable ignored) {}
-            drawMiniRadar(canvas, w, h);
-            drawGrenadeDangerBanner(canvas, cx, hudTopY + 50f);
-            drawFovTargetOverlay(canvas);
-            scheduleNextFrame();
-            return;
-        }
-
-        // --- AUTHORIZED OFFLINE SANDBOX / ANIMATED AIM & ESP TEST RANGE ---
-        currentFrameFlags = FLAG_LOCAL_FIRING | FLAG_LOCAL_ADS;
-        if (CryonexConfig.showHudTop) {
-            drawSplitTopHud(canvas, cx, hudTopY, "PLY 3", "BOT 1", true);
-        }
-        drawFooterAndCrosshair(canvas, w, h, cx, cy);
-        drawDemoScene(canvas, w, h, hudTopY + 46f, now);
+        try {
+            com.main.Overlay.DrawOn(this, canvas);
+        } catch (Throwable ignored) {}
         drawMiniRadar(canvas, w, h);
         drawGrenadeDangerBanner(canvas, cx, hudTopY + 50f);
         drawFovTargetOverlay(canvas);
@@ -638,95 +618,6 @@ public class ESPView extends View {
         }
     }
 
-    // Animated 60 FPS Offline Testing Sandbox (exercises ESP boxes, bones, 2D radar, 360 alert, ballistic lead & smooth aiming!)
-    private void drawDemoScene(Canvas canvas, float w, float h, float topLineY, long nowMs) {
-        float t = (nowMs - demoStartMs) * 0.001f;
-        float cx = w * 0.5f;
-        float cy = h * 0.5f;
-        float lineOriginX = cx;
-        float lineOriginY = CryonexConfig.lineFromBottom ? h
-                : (CryonexConfig.lineFromMiddle ? cy : topLineY);
-
-        // Target 1: Strafing visible enemy crossing through the center FOV ring (ideal for testing Aim Lock + Lead!)
-        float p1X = cx + (float) Math.sin(t * 1.15f) * (w * 0.16f);
-        float p1Vx = (float) Math.cos(t * 1.15f) * (w * 0.16f) * 1.15f;
-        float p1Y = cy - h * 0.11f;
-        float p1H = h * 0.24f;
-        float p1LeadX = p1X + p1Vx * 0.18f;
-        float p1LeadY = p1Y + p1H * 0.16f;
-        emitDemoPlayer(canvas, p1X, p1Y, p1H, 92f, 38f, 4, false, false, true, "RunnerOne", "M416", 28,
-                p1LeadX, p1LeadY, (p1X - cx) / w * 70f, 36f, lineOriginX, lineOriginY);
-
-        // Target 2: Patrolling Bot on the right
-        float p2X = w * 0.70f + (float) Math.sin(t * 0.75f + 1.1f) * (w * 0.06f);
-        float p2Y = h * 0.42f;
-        float p2H = h * 0.16f;
-        emitDemoPlayer(canvas, p2X, p2Y, p2H, 68f, 84f, 99, true, false, false, "Bot_Erangel", "UMP45", 22,
-                0f, 0f, 44f, 68f, lineOriginX, lineOriginY);
-
-        // Target 3: Knocked Enemy on left
-        float p3X = w * 0.25f;
-        float p3Y = h * 0.47f;
-        float p3H = h * 0.11f;
-        emitDemoPlayer(canvas, p3X, p3Y, p3H, 0f, 118f, 4, false, true, false, "SniperX", "Kar98k", 4,
-                0f, 0f, -52f, 82f, lineOriginX, lineOriginY);
-
-        // Target 4: Orbiting off-screen enemy for 360 Alert + 2D Mini-Radar behind-camera test
-        float orbAngle = t * 0.7f;
-        float orbRx = (float) Math.sin(orbAngle) * 58f;
-        float orbRy = -Math.abs((float) Math.cos(orbAngle)) * 48f - 18f;
-        DrawAlert360(canvas, orbRx < 0f ? 0f : w, h * 0.52f + (float) Math.sin(t * 1.4f) * (h * 0.16f),
-                64f, false, true, orbRx, orbRy);
-
-        // Live Vehicles & Loot in Sandbox (respects Fight Mode)
-        if (!CryonexConfig.fightMode) {
-            if (CryonexConfig.showVehicles) {
-                DrawVehicle(canvas, "UAZ", 112f, w * 0.76f, h * 0.28f, 94f, 78f, 2, 4);
-            }
-            if (CryonexConfig.showItems) {
-                DrawItem(canvas, "AWM", 103003, 1, 24f, w * 0.22f, h * 0.73f);
-                DrawItem(canvas, "M416", 101004, 0, 31f, w * 0.41f, h * 0.77f);
-                DrawItem(canvas, "First Aid", 601005, 2, 19f, w * 0.60f, h * 0.74f);
-                DrawItem(canvas, "Helmet Lv3", 502003, 3, 42f, w * 0.75f, h * 0.78f);
-            }
-        }
-
-        // Periodic simulated grenade warning (4s on / 5s off)
-        if ((nowMs % 9000L) < 4000L) {
-            DrawGrenade(canvas, "FRAG", 14f, w * 0.58f, h * 0.62f);
-        }
-    }
-
-    private void emitDemoPlayer(Canvas canvas, float x, float y, float h, float health, float dist,
-                                int team, boolean isBot, boolean isKnocked, boolean isVisible,
-                                String name, String weapon, int ammo,
-                                float leadX, float leadY, float rx, float ry,
-                                float lineOriginX, float lineOriginY) {
-        addRadarPoint(rx, ry, isBot, isVisible);
-        jniTempPlayer.x = x;
-        jniTempPlayer.y = y;
-        jniTempPlayer.h = h;
-        jniTempPlayer.health = health;
-        jniTempPlayer.dist = dist;
-        jniTempPlayer.team = team;
-        jniTempPlayer.isBot = isBot;
-        jniTempPlayer.isKnocked = isKnocked;
-        jniTempPlayer.isVisible = isVisible;
-        jniTempPlayer.leadX = leadX;
-        jniTempPlayer.leadY = leadY;
-        jniTempPlayer.pose = 0;
-        jniTempPlayer.name = name;
-        jniTempPlayer.weapon = weapon;
-        jniTempPlayer.weaponAmmo = ammo;
-        jniTempPlayer.hasBones = false;
-        jniTempPlayer.boneMask = 0;
-
-        currentDrawPlayer = jniTempPlayer;
-        drawPlayerEntity(canvas, x, y, h, health, dist, team, isBot, isKnocked, isVisible, name, lineOriginX, lineOriginY);
-        currentDrawPlayer = null;
-        trackFovCandidate(x, y, h, health, dist, isBot, isKnocked, isVisible, name, null, null, 0, leadX, leadY);
-    }
-
     // --- Visual Aiming / Target Acquisition & Smooth Tracking Overlay ---
     private boolean isAimTriggerSatisfied() {
         int trig = CryonexConfig.aimTriggerMode;
@@ -871,7 +762,7 @@ public class ESPView extends View {
                 canvas.drawLine(bestLeadX - d, bestLeadY, bestLeadX, bestLeadY - d, headPaint);
             }
 
-            // Smooth Tracking Reticle Ring (clearly shows live kinematic convergence in Offline Sandbox & Overlay!)
+            // Smooth Tracking Reticle Ring
             headPaint.setColor(COL_LEAD_CYAN);
             headPaint.setStrokeWidth(2.0f);
             canvas.drawCircle(smoothReticleX, smoothReticleY, 13f, headPaint);
@@ -935,10 +826,12 @@ public class ESPView extends View {
                 leftTxt = "SYNCING CAM";
             } else if (status == 5) {
                 leftTxt = "NO MEM PERM";
+            } else if (status == 6) {
+                leftTxt = "AUTH REQUIRED";
             } else {
                 leftTxt = "CONNECTING";
             }
-            drawSplitTopHud(canvas, cx, hudTopY, leftTxt, "BOT " + bots, false);
+            drawSplitTopHud(canvas, cx, hudTopY, leftTxt, "BOT " + bots);
         }
 
         drawFooterAndCrosshair(canvas, w, h, cx, cy);
