@@ -24,29 +24,6 @@ public final class ArchiveExtractor {
 
     private ArchiveExtractor() {}
 
-    public static File extractAssetExecutable(Context ctx, String assetName, String outName) throws IOException {
-        File outFile = new File(ctx.getFilesDir(), outName);
-        File tmpFile = new File(ctx.getFilesDir(), outName + ".tmp");
-        try (InputStream in = ctx.getAssets().open(assetName);
-             FileOutputStream out = new FileOutputStream(tmpFile)) {
-            byte[] buf = new byte[16384];
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                out.write(buf, 0, n);
-            }
-        }
-        if (outFile.exists()) {
-            //noinspection ResultOfMethodCallIgnored
-            outFile.delete();
-        }
-        if (!tmpFile.renameTo(outFile)) {
-            throw new IOException("Failed to finalize extracted binary: " + outName);
-        }
-        //noinspection ResultOfMethodCallIgnored
-        outFile.setExecutable(true, false);
-        return outFile;
-    }
-
     public static File downloadExecutable(Context ctx, String remoteUrl, String outName, ProgressCallback cb) throws IOException {
         if (remoteUrl == null || !remoteUrl.startsWith("https://")) {
             throw new IOException("Blocked insecure non-HTTPS URL");

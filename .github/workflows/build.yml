@@ -20,28 +20,24 @@ jobs:
           fi
           NDK_BIN="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
           echo "Using NDK toolchain: $NDK_BIN"
-          mkdir -p app/src/main/assets \
+          mkdir -p dist-daemons \
                    app/src/main/jniLibs/arm64-v8a \
                    app/src/main/jniLibs/armeabi-v7a \
                    app/src/main/jniLibs/x86 \
                    app/src/main/jniLibs/x86_64
 
-          # 1. Compile stripped Unix-socket daemons for all 4 ABIs (no sdcard logging in release)
+          # 1. Compile stripped Unix-socket daemons for all 4 ABIs (REMOTE ONLY — NOT bundled inside APK)
           "$NDK_BIN/aarch64-linux-android29-clang++" -O2 -s -DNDEBUG -fvisibility=hidden -std=c++20 -static-libstdc++ -fPIE -pie \
-            -o app/src/main/assets/sock64 daemon/Main.cpp
-          cp app/src/main/assets/sock64 app/src/main/jniLibs/arm64-v8a/libsock64.so
+            -o dist-daemons/sock64 daemon/Main.cpp
 
           "$NDK_BIN/armv7a-linux-androideabi29-clang++" -O2 -s -DNDEBUG -fvisibility=hidden -std=c++20 -static-libstdc++ -fPIE -pie \
-            -o app/src/main/assets/sock daemon/Main.cpp
-          cp app/src/main/assets/sock app/src/main/jniLibs/armeabi-v7a/libsock64.so
+            -o dist-daemons/sock daemon/Main.cpp
 
           "$NDK_BIN/i686-linux-android29-clang++" -O2 -s -DNDEBUG -fvisibility=hidden -std=c++20 -static-libstdc++ -fPIE -pie \
-            -o app/src/main/assets/sock_x86 daemon/Main.cpp
-          cp app/src/main/assets/sock_x86 app/src/main/jniLibs/x86/libsock64.so
+            -o dist-daemons/sock_x86 daemon/Main.cpp
 
           "$NDK_BIN/x86_64-linux-android29-clang++" -O2 -s -DNDEBUG -fvisibility=hidden -std=c++20 -static-libstdc++ -fPIE -pie \
-            -o app/src/main/assets/sock_x86_64 daemon/Main.cpp
-          cp app/src/main/assets/sock_x86_64 app/src/main/jniLibs/x86_64/libsock64.so
+            -o dist-daemons/sock_x86_64 daemon/Main.cpp
 
           # 2. Compile stripped libcryonex.so JNI native bridge for all 4 ABIs
           "$NDK_BIN/aarch64-linux-android29-clang++" -O2 -s -DNDEBUG -std=c++20 -shared -fPIC -static-libstdc++ -llog \
@@ -53,7 +49,7 @@ jobs:
           "$NDK_BIN/x86_64-linux-android29-clang++" -O2 -s -DNDEBUG -std=c++20 -shared -fPIC -static-libstdc++ -llog \
             -o app/src/main/jniLibs/x86_64/libcryonex.so jni/cryonex_jni.cpp
 
-          ls -lh app/src/main/assets/sock* app/src/main/jniLibs/*/libcryonex.so
+          ls -lh dist-daemons/sock* app/src/main/jniLibs/*/libcryonex.so
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -82,7 +78,7 @@ jobs:
         with:
           name: cryonex-daemons
           path: |
-            app/src/main/assets/sock64
-            app/src/main/assets/sock
-            app/src/main/assets/sock_x86
-            app/src/main/assets/sock_x86_64
+            dist-daemons/sock64
+            dist-daemons/sock
+            dist-daemons/sock_x86
+            dist-daemons/sock_x86_64

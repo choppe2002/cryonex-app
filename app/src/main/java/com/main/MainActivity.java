@@ -101,11 +101,16 @@ public class MainActivity extends AppCompatActivity {
         if (daemonPath == null || daemonPath.isEmpty()) {
             daemonPath = prefs.getString("daemonPath", "");
         }
-        String daemonSrc = prefs.getString("daemonSource", "Ready");
-        if (daemonSrc.startsWith("Remote")) daemonSrc = "Remote (" + BuildConfig.RELEASE_TAG + ")";
+        String daemonSrc = prefs.getString("daemonSource", "Not Synced");
+        String cachedVer = prefs.getString("daemonVersion", "");
+        if (!BuildConfig.RELEASE_TAG.equals(cachedVer) || daemonPath == null || daemonPath.isEmpty() || !new File(daemonPath).exists()) {
+            daemonSrc = "Not Synced";
+        } else if (daemonSrc.startsWith("Remote")) {
+            daemonSrc = "Remote (" + BuildConfig.RELEASE_TAG + ")";
+        }
         txtDaemon.setText(daemonSrc);
         txtDaemon.setTextColor(ContextCompat.getColor(this,
-                "Missing".equals(daemonSrc) ? R.color.cx_err : R.color.cx_ok));
+                "Not Synced".equals(daemonSrc) ? R.color.cx_err : R.color.cx_ok));
 
         selectedMode = CryonexConfig.execMode;
         if (selectedMode != CryonexConfig.MODE_ROOT && selectedMode != CryonexConfig.MODE_VM) {
@@ -251,19 +256,16 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
 
+        SharedPreferences prefs = getSharedPreferences("cryonex_prefs", MODE_PRIVATE);
         String assetName = resolveDaemonAssetName();
+        String cachedVer = prefs.getString("daemonVersion", "");
         File daemonFile = new File(getFilesDir(), assetName);
-        if (!daemonFile.exists() || daemonFile.length() < 1024) {
-            try {
-                daemonFile = ArchiveExtractor.extractAssetExecutable(this, assetName, assetName);
-            } catch (Exception e) {
-                Toast.makeText(this, "Engine binary (" + assetName + ") missing! Tap SYNC ENGINE first.", Toast.LENGTH_LONG).show();
-                return;
-            }
-        } else {
-            //noinspection ResultOfMethodCallIgnored
-            daemonFile.setExecutable(true, false);
+        if (!BuildConfig.RELEASE_TAG.equals(cachedVer) || !daemonFile.exists() || daemonFile.length() < 1024) {
+            Toast.makeText(this, "Remote engine (" + assetName + " " + BuildConfig.RELEASE_TAG + ") not synced! Tap SYNC ENGINE first.", Toast.LENGTH_LONG).show();
+            return;
         }
+        //noinspection ResultOfMethodCallIgnored
+        daemonFile.setExecutable(true, false);
 
         daemonPath = daemonFile.getAbsolutePath();
         if (mode == CryonexConfig.MODE_ROOT && !hasRoot) {
@@ -271,7 +273,6 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
 
-        SharedPreferences prefs = getSharedPreferences("cryonex_prefs", MODE_PRIVATE);
         CryonexConfig.execMode = mode;
         CryonexConfig.save(this);
         prefs.edit()
@@ -346,6 +347,7 @@ public class MainActivity extends AppCompatActivity {
                 daemonPath = f.getAbsolutePath();
                 getSharedPreferences("cryonex_prefs", MODE_PRIVATE).edit()
                         .putString("daemonPath", daemonPath)
+                        .putString("daemonVersion", tag)
                         .putString("daemonSource", "Remote (" + tag + ")")
                         .apply();
                 runOnUiThread(() -> {
@@ -358,13 +360,13 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception e) {
                 String rawErr = e.getMessage() != null ? e.getMessage() : "Network error";
                 String hint = rawErr.contains("404")
-                        ? ("HTTP 404: Ensure GitHub release tag '" + tag + "' is Published with '" + assetName + "'")
+                        ? ("HTTP 404: Publish GitHub release tag '" + tag + "' with '" + assetName + "'")
                         : ("Sync failed (" + tag + "): " + rawErr);
                 runOnUiThread(() -> {
                     btnUpdateDaemon.setEnabled(true);
                     btnUpdateDaemon.setText("SYNC ENGINE");
-                    txtDaemon.setText("Bundled / Offline");
-                    txtDaemon.setTextColor(ContextCompat.getColor(this, R.color.cx_silver));
+                    txtDaemon.setText("Not Synced");
+                    txtDaemon.setTextColor(ContextCompat.getColor(this, R.color.cx_err));
                     Toast.makeText(this, hint, Toast.LENGTH_LONG).show();
                 });
             }

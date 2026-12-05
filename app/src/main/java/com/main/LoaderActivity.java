@@ -1,6 +1,7 @@
 package com.main;
 
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Build;
@@ -15,6 +16,7 @@ import android.widget.TextView;
 
 import androidx.appcompat.app.AppCompatActivity;
 
+import com.cryonex.app.BuildConfig;
 import com.cryonex.app.R;
 
 import java.io.File;
@@ -98,57 +100,49 @@ public class LoaderActivity extends AppCompatActivity {
 
     private void prepareDaemonAndLaunch() {
         String assetName = getDaemonNameForAbi();
+        String tag = BuildConfig.RELEASE_TAG;
         String baseUrl = SplashActivity.safeDaemonBaseUrl();
         String remoteUrl = baseUrl + assetName;
-        String sourceTag = "Local";
+        String sourceTag = "Not Synced";
 
+        SharedPreferences prefs = getSharedPreferences("cryonex_prefs", MODE_PRIVATE);
         File localFile = new File(getFilesDir(), assetName);
         boolean ready = false;
 
-        // 1. Prefer bundled asset first for zero-latency reliable startup; remote updates via UPDATE DAEMON button
+        // Remote-only engine: download version-locked binary from GitHub Release tag (e.g. v1.6)
         try {
-            setStatus("Extracting bundled " + assetName + "...");
-            File extracted = ArchiveExtractor.extractAssetExecutable(this, assetName, assetName);
-            MainActivity.daemonPath = extracted.getAbsolutePath();
-            sourceTag = "Bundled";
+            setStatus("Downloading " + assetName + " (" + tag + ")...");
+            File downloaded = ArchiveExtractor.downloadExecutable(this, remoteUrl, assetName,
+                    (pct, dl, total) -> ui.post(() -> {
+                        if (cancelled || isFinishing() || isDestroyed()) return;
+                        if (pct >= 0) {
+                            progressBar.setIndeterminate(false);
+                            progressBar.setProgress(pct);
+                            statusText.setText("Downloading " + assetName + " (" + pct + "%)...");
+                        }
+                    }));
+            MainActivity.daemonPath = downloaded.getAbsolutePath();
+            sourceTag = "Remote (" + tag + ")";
             ready = true;
+            prefs.edit().putString("daemonVersion", tag).apply();
         } catch (Exception ignored) {}
 
-        // 2. Fallback to remote GitHub release download if asset not bundled
-        if (!ready) {
-            try {
-                setStatus("Fetching remote daemon (" + assetName + ")...");
-                File downloaded = ArchiveExtractor.downloadExecutable(this, remoteUrl, assetName,
-                        (pct, dl, total) -> ui.post(() -> {
-                            if (cancelled || isFinishing() || isDestroyed()) return;
-                            if (pct >= 0) {
-                                progressBar.setIndeterminate(false);
-                                progressBar.setProgress(pct);
-                                statusText.setText("Downloading " + assetName + " (" + pct + "%)...");
-                            }
-                        }));
-                MainActivity.daemonPath = downloaded.getAbsolutePath();
-                sourceTag = "Remote";
-                ready = true;
-            } catch (Exception ignored) {}
-        }
-
-        // 3. Fallback to previously cached daemon
-        if (!ready && localFile.exists() && localFile.length() > 1024) {
+        // Offline fallback: reuse previously remote-downloaded binary ONLY if it matches this release tag
+        String cachedVer = prefs.getString("daemonVersion", "");
+        if (!ready && tag.equals(cachedVer) && localFile.exists() && localFile.length() > 1024) {
             //noinspection ResultOfMethodCallIgnored
             localFile.setExecutable(true, false);
             MainActivity.daemonPath = localFile.getAbsolutePath();
-            sourceTag = "Cached";
+            sourceTag = "Remote (" + tag + ")";
             ready = true;
         }
 
-        getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
-                .edit()
-                .putString("daemonPath", MainActivity.daemonPath)
-                .putString("daemonSource", ready ? sourceTag : "Missing")
+        prefs.edit()
+                .putString("daemonPath", ready ? MainActivity.daemonPath : "")
+                .putString("daemonSource", ready ? sourceTag : "Not Synced")
                 .apply();
 
-        final String finalMsg = ready ? ("Engine ready (" + sourceTag + ")") : "Engine pending — tap Sync Engine after login";
+        final String finalMsg = ready ? ("Engine synced (" + tag + ")") : "Sync required — tap Sync Engine after login";
         ui.postDelayed(() -> {
             if (cancelled || isFinishing() || isDestroyed()) return;
             progressBar.setIndeterminate(false);

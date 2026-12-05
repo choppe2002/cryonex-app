@@ -143,7 +143,6 @@ public class Overlay extends Service {
             final String daemonPath = savedPath;
             final boolean nonRootMode = (CryonexConfig.execMode == CryonexConfig.MODE_VM)
                     || prefs.getBoolean("nonRootMode", false);
-            final String nativeBin = new File(getApplicationInfo().nativeLibraryDir, "libsock64.so").getAbsolutePath();
             final String sessionSock = randomHex(14);
             final String prevActiveBin = prefs.getString("activeDaemonBin", "");
             final String newRandBin = new File(getFilesDir(), "svc_" + randomHex(8)).getAbsolutePath();
@@ -156,11 +155,12 @@ public class Overlay extends Service {
                     destroyNonRootDaemon();
 
                     if (nonRootMode) {
-                        // Prefer nativeLibraryDir (SELinux-allowed executable mapping on Android 10+)
-                        String execBin = new File(nativeBin).exists() ? nativeBin : daemonPath;
-                        if (new File(execBin).exists()) {
+                        File fBin = new File(daemonPath);
+                        if (fBin.exists()) {
+                            //noinspection ResultOfMethodCallIgnored
+                            fBin.setExecutable(true, false);
                             nonRootProcess = Runtime.getRuntime().exec(new String[]{
-                                    execBin, String.valueOf(w), String.valueOf(h), sessionSock
+                                    daemonPath, String.valueOf(w), String.valueOf(h), sessionSock
                             });
                         }
                     } else {
