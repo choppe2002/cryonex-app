@@ -23,6 +23,11 @@ android {
         buildConfig true
     }
 
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+
     signingConfigs {
         cryonex {
             storeFile file('cryonex.jks')

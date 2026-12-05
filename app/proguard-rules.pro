@@ -48,3 +48,9 @@
     public static int d(...);
     public static int i(...);
 }
+
+# Ignore optional compile-time annotation warnings in AndroidX dependencies
+-dontwarn kotlin.**
+-dontwarn kotlinx.**
+-dontwarn org.jetbrains.**
+-dontwarn javax.annotation.**
