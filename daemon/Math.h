@@ -1,4 +1,4 @@
-// CryonexApp/daemon/Math.h — UE4 3D-to-2D POV projection, 360 off-screen math, and bone transforms
+// CryonexApp/daemon/Math.h — UE4 3D-to-2D POV projection, 360 off-screen math, 2D radar, and bone transforms
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -18,8 +18,33 @@ struct MinimalViewInfo {
     float fov;               // 0x24
 };
 
+struct ViewBasis {
+    Vec3 axisX; // Forward
+    Vec3 axisY; // Right
+    Vec3 axisZ; // Up
+    float halfW;
+    float halfH;
+    float projScale; // halfW / tan(fov/2)
+    float yawCos;
+    float yawSin;
+    bool valid;
+};
+
 inline bool IsFiniteVec3(const Vec3& v) {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+// Normalize UE4 FRotator angle (often wrapped 0..360 for downward pitch) into [-180, 180]
+inline float NormalizeDeg180(float deg) {
+    if (!std::isfinite(deg)) return 0.0f;
+    deg = std::fmod(deg, 360.0f);
+    if (deg > 180.0f) deg -= 360.0f;
+    if (deg < -180.0f) deg += 360.0f;
+    return deg;
+}
+
+inline float AngleDeltaDeg(float a, float b) {
+    return std::fabs(NormalizeDeg180(a - b));
 }
 
 inline float DistMeters(const Vec3& a, const Vec3& b) {
@@ -27,10 +52,12 @@ inline float DistMeters(const Vec3& a, const Vec3& b) {
     return std::sqrt(dx * dx + dy * dy + dz * dz) * 0.01f; // UE4 cm -> meters
 }
 
-// UE4 POV (Location, Rotation, FOV) -> Screen Coordinates (front hemisphere only)
-inline bool WorldToScreenPOV(const Vec3& world, const MinimalViewInfo& pov, float screenW, float screenH, Vec2& out) {
-    if (!IsFiniteVec3(world) || !IsFiniteVec3(pov.location) || !IsFiniteVec3(pov.rotation)) return false;
-    if (!std::isfinite(pov.fov) || pov.fov < 10.0f || pov.fov > 160.0f) return false;
+// Precompute camera basis once per frame (avoids hundreds of redundant sin/cos/tan calls per frame!)
+inline ViewBasis BuildViewBasis(const MinimalViewInfo& pov, float screenW, float screenH) {
+    ViewBasis b{};
+    if (!IsFiniteVec3(pov.location) || !IsFiniteVec3(pov.rotation)) return b;
+    if (!std::isfinite(pov.fov) || pov.fov < 10.0f || pov.fov > 160.0f) return b;
+    if (screenW < 64.0f || screenH < 64.0f) return b;
 
     constexpr float DEG2RAD = 3.14159265358979323846f / 180.0f;
     float radPitch = pov.rotation.x * DEG2RAD;
@@ -41,71 +68,83 @@ inline bool WorldToScreenPOV(const Vec3& world, const MinimalViewInfo& pov, floa
     float sy = std::sin(radYaw),   cy = std::cos(radYaw);
     float sr = std::sin(radRoll),  cr = std::cos(radRoll);
 
-    // UE4 basis axes: X = Forward, Y = Right, Z = Up
-    Vec3 axisX = { cp * cy, cp * sy, sp };
-    Vec3 axisY = { sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, -sr * cp };
-    Vec3 axisZ = { -(cr * sp * cy + sr * sy), cy * sr - cr * sp * sy, cr * cp };
-
-    Vec3 delta = { world.x - pov.location.x, world.y - pov.location.y, world.z - pov.location.z };
-    float tx = delta.x * axisY.x + delta.y * axisY.y + delta.z * axisY.z;
-    float ty = delta.x * axisZ.x + delta.y * axisZ.y + delta.z * axisZ.z;
-    float tz = delta.x * axisX.x + delta.y * axisX.y + delta.z * axisX.z;
-
-    if (tz < 1.0f) return false; // Behind camera
-
-    float halfW = screenW * 0.5f;
-    float halfH = screenH * 0.5f;
+    b.axisX = { cp * cy, cp * sy, sp };
+    b.axisY = { sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, -sr * cp };
+    b.axisZ = { -(cr * sp * cy + sr * sy), cy * sr - cr * sp * sy, cr * cp };
+    b.halfW = screenW * 0.5f;
+    b.halfH = screenH * 0.5f;
     float fovTan = std::tan(pov.fov * 0.5f * DEG2RAD);
-    if (fovTan <= 0.001f) return false;
+    if (fovTan <= 0.001f) return b;
+    b.projScale = b.halfW / fovTan;
+    b.yawCos = cy;
+    b.yawSin = sy;
+    b.valid = true;
+    return b;
+}
 
-    out.x = halfW + (tx * (halfW / fovTan)) / tz;
-    out.y = halfH - (ty * (halfW / fovTan)) / tz;
+inline bool ProjectWithBasis(const Vec3& world, const MinimalViewInfo& pov, const ViewBasis& b,
+                             Vec2& out, float& outDepth) {
+    if (!b.valid || !IsFiniteVec3(world)) return false;
+    Vec3 delta = { world.x - pov.location.x, world.y - pov.location.y, world.z - pov.location.z };
+    float tx = delta.x * b.axisY.x + delta.y * b.axisY.y + delta.z * b.axisY.z;
+    float ty = delta.x * b.axisZ.x + delta.y * b.axisZ.y + delta.z * b.axisZ.z;
+    float tz = delta.x * b.axisX.x + delta.y * b.axisX.y + delta.z * b.axisX.z;
+    outDepth = tz;
+    if (tz < 1.0f) return false;
+    out.x = b.halfW + (tx * b.projScale) / tz;
+    out.y = b.halfH - (ty * b.projScale) / tz;
     return std::isfinite(out.x) && std::isfinite(out.y);
 }
 
-// Omega-style 360-degree projection: projects front-hemisphere enemies normally and maps behind-camera
-// enemies (tz < 1.0f -> outBehind = true) onto left/right screen edge coordinates for 360 Alert & HUD counts.
-inline bool WorldToScreen360(const Vec3& world, const MinimalViewInfo& pov, float screenW, float screenH,
-                             Vec2& out, bool& outBehind) {
+inline bool Project360WithBasis(const Vec3& world, const MinimalViewInfo& pov, const ViewBasis& b,
+                                float screenW, float screenH, Vec2& out, bool& outBehind, float& outDepth) {
     outBehind = false;
-    if (!IsFiniteVec3(world) || !IsFiniteVec3(pov.location) || !IsFiniteVec3(pov.rotation)) return false;
-    if (!std::isfinite(pov.fov) || pov.fov < 10.0f || pov.fov > 160.0f) return false;
-
-    constexpr float DEG2RAD = 3.14159265358979323846f / 180.0f;
-    float radPitch = pov.rotation.x * DEG2RAD;
-    float radYaw   = pov.rotation.y * DEG2RAD;
-    float radRoll  = pov.rotation.z * DEG2RAD;
-
-    float sp = std::sin(radPitch), cp = std::cos(radPitch);
-    float sy = std::sin(radYaw),   cy = std::cos(radYaw);
-    float sr = std::sin(radRoll),  cr = std::cos(radRoll);
-
-    Vec3 axisX = { cp * cy, cp * sy, sp };
-    Vec3 axisY = { sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, -sr * cp };
-    Vec3 axisZ = { -(cr * sp * cy + sr * sy), cy * sr - cr * sp * sy, cr * cp };
-
+    if (!b.valid || !IsFiniteVec3(world)) return false;
     Vec3 delta = { world.x - pov.location.x, world.y - pov.location.y, world.z - pov.location.z };
-    float tx = delta.x * axisY.x + delta.y * axisY.y + delta.z * axisY.z;
-    float ty = delta.x * axisZ.x + delta.y * axisZ.y + delta.z * axisZ.z;
-    float tz = delta.x * axisX.x + delta.y * axisX.y + delta.z * axisX.z;
-
-    float halfW = screenW * 0.5f;
-    float halfH = screenH * 0.5f;
-    float fovTan = std::tan(pov.fov * 0.5f * DEG2RAD);
-    if (fovTan <= 0.001f) return false;
-
+    float tx = delta.x * b.axisY.x + delta.y * b.axisY.y + delta.z * b.axisY.z;
+    float ty = delta.x * b.axisZ.x + delta.y * b.axisZ.y + delta.z * b.axisZ.z;
+    float tz = delta.x * b.axisX.x + delta.y * b.axisX.y + delta.z * b.axisX.z;
+    outDepth = tz;
     if (tz < 1.0f) {
         outBehind = true;
         float horizDist = std::sqrt(tx * tx + tz * tz);
         if (horizDist < 1.0f) horizDist = 1.0f;
         out.x = (tx < 0.0f) ? 0.0f : screenW;
-        out.y = std::clamp(halfH - (ty / horizDist) * halfH, 48.0f, screenH - 48.0f);
+        out.y = std::clamp(b.halfH - (ty / horizDist) * b.halfH, 48.0f, screenH - 48.0f);
         return std::isfinite(out.x) && std::isfinite(out.y);
     }
-
-    out.x = halfW + (tx * (halfW / fovTan)) / tz;
-    out.y = halfH - (ty * (halfW / fovTan)) / tz;
+    out.x = b.halfW + (tx * b.projScale) / tz;
+    out.y = b.halfH - (ty * b.projScale) / tz;
     return std::isfinite(out.x) && std::isfinite(out.y);
+}
+
+// Compute camera-heading-aligned horizontal offsets in meters for 2D Tactical Mini-Radar
+// (+outRightM = right of player, +outForwardM = in front of player)
+inline void WorldToRadarLocal(const Vec3& world, const MinimalViewInfo& pov, const ViewBasis& b,
+                              float& outRightM, float& outForwardM) {
+    if (!b.valid || !IsFiniteVec3(world)) {
+        outRightM = 0.0f;
+        outForwardM = 0.0f;
+        return;
+    }
+    float dx = (world.x - pov.location.x) * 0.01f;
+    float dy = (world.y - pov.location.y) * 0.01f;
+    // UE4 horizontal forward = (cos(yaw), sin(yaw)), horizontal right = (-sin(yaw), cos(yaw))
+    outForwardM = dx * b.yawCos + dy * b.yawSin;
+    outRightM   = -dx * b.yawSin + dy * b.yawCos;
+}
+
+inline bool WorldToScreenPOV(const Vec3& world, const MinimalViewInfo& pov, float screenW, float screenH, Vec2& out) {
+    ViewBasis b = BuildViewBasis(pov, screenW, screenH);
+    float d = 0.0f;
+    return ProjectWithBasis(world, pov, b, out, d);
+}
+
+inline bool WorldToScreen360(const Vec3& world, const MinimalViewInfo& pov, float screenW, float screenH,
+                             Vec2& out, bool& outBehind) {
+    ViewBasis b = BuildViewBasis(pov, screenW, screenH);
+    float d = 0.0f;
+    return Project360WithBasis(world, pov, b, screenW, screenH, out, outBehind, d);
 }
 
 struct FQuat {

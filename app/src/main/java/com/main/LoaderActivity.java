@@ -23,6 +23,7 @@ public class LoaderActivity extends AppCompatActivity {
     private TextView statusText;
     private ProgressBar progressBar;
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private volatile boolean cancelled = false;
 
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
@@ -44,7 +45,7 @@ public class LoaderActivity extends AppCompatActivity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER);
-        root.setBackgroundColor(Color.parseColor("#FF0B0D13"));
+        root.setBackgroundColor(Color.parseColor("#FF080A10"));
         root.setPadding(dp(28), dp(28), dp(28), dp(28));
 
         ImageView logo = new ImageView(this);
@@ -52,9 +53,9 @@ public class LoaderActivity extends AppCompatActivity {
         root.addView(logo, new LinearLayout.LayoutParams(dp(72), dp(72)));
 
         TextView title = new TextView(this);
-        title.setText("CRYONEX LOADER");
+        title.setText("CRYONEX V1.6 LOADER");
         title.setTextColor(Color.WHITE);
-        title.setTextSize(20f);
+        title.setTextSize(19f);
         title.setTypeface(null, Typeface.BOLD);
         title.setLetterSpacing(0.14f);
         title.setGravity(Gravity.CENTER);
@@ -62,7 +63,7 @@ public class LoaderActivity extends AppCompatActivity {
         root.addView(title);
 
         statusText = new TextView(this);
-        statusText.setText("Syncing daemon engine...");
+        statusText.setText("Preparing native engine...");
         statusText.setTextColor(Color.parseColor("#FF38BDF8"));
         statusText.setTextSize(13f);
         statusText.setGravity(Gravity.CENTER);
@@ -77,12 +78,22 @@ public class LoaderActivity extends AppCompatActivity {
         root.addView(progressBar, pbLp);
 
         setContentView(root);
-
         new Thread(this::prepareDaemonAndLaunch).start();
     }
 
+    @Override
+    protected void onDestroy() {
+        cancelled = true;
+        ui.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
+
     private void setStatus(String msg) {
-        ui.post(() -> statusText.setText(msg));
+        ui.post(() -> {
+            if (!cancelled && !isFinishing() && !isDestroyed()) {
+                statusText.setText(msg);
+            }
+        });
     }
 
     private void prepareDaemonAndLaunch() {
@@ -94,36 +105,35 @@ public class LoaderActivity extends AppCompatActivity {
         File localFile = new File(getFilesDir(), assetName);
         boolean ready = false;
 
-        // 1. Try remote GitHub / Server daemon download first (Omega-style remote loader)
+        // 1. Prefer bundled asset first for zero-latency reliable startup; remote updates via UPDATE DAEMON button
         try {
-            setStatus("Checking remote daemon (" + assetName + ")...");
-            File downloaded = ArchiveExtractor.downloadExecutable(this, remoteUrl, assetName,
-                    (pct, dl, total) -> ui.post(() -> {
-                        if (pct >= 0) {
-                            progressBar.setIndeterminate(false);
-                            progressBar.setProgress(pct);
-                            statusText.setText("Downloading " + assetName + " (" + pct + "%)...");
-                        }
-                    }));
-            MainActivity.daemonPath = downloaded.getAbsolutePath();
-            sourceTag = "Remote";
+            setStatus("Extracting bundled " + assetName + "...");
+            File extracted = ArchiveExtractor.extractAssetExecutable(this, assetName, assetName);
+            MainActivity.daemonPath = extracted.getAbsolutePath();
+            sourceTag = "Bundled";
             ready = true;
-        } catch (Exception ignored) {
-            // Remote release not uploaded yet or offline -> fall back smoothly
-        }
+        } catch (Exception ignored) {}
 
-        // 2. Fallback to bundled asset if remote download is unavailable
+        // 2. Fallback to remote GitHub release download if asset not bundled
         if (!ready) {
             try {
-                setStatus("Extracting bundled " + assetName + "...");
-                File extracted = ArchiveExtractor.extractAssetExecutable(this, assetName, assetName);
-                MainActivity.daemonPath = extracted.getAbsolutePath();
-                sourceTag = "Bundled";
+                setStatus("Fetching remote daemon (" + assetName + ")...");
+                File downloaded = ArchiveExtractor.downloadExecutable(this, remoteUrl, assetName,
+                        (pct, dl, total) -> ui.post(() -> {
+                            if (cancelled || isFinishing() || isDestroyed()) return;
+                            if (pct >= 0) {
+                                progressBar.setIndeterminate(false);
+                                progressBar.setProgress(pct);
+                                statusText.setText("Downloading " + assetName + " (" + pct + "%)...");
+                            }
+                        }));
+                MainActivity.daemonPath = downloaded.getAbsolutePath();
+                sourceTag = "Remote";
                 ready = true;
             } catch (Exception ignored) {}
         }
 
-        // 3. Fallback to previously downloaded cached daemon
+        // 3. Fallback to previously cached daemon
         if (!ready && localFile.exists() && localFile.length() > 1024) {
             //noinspection ResultOfMethodCallIgnored
             localFile.setExecutable(true, false);
@@ -138,13 +148,14 @@ public class LoaderActivity extends AppCompatActivity {
                 .putString("daemonSource", ready ? sourceTag : "Missing")
                 .apply();
 
-        final String finalMsg = ready ? ("Engine ready (" + sourceTag + ")") : "Engine pending download";
+        final String finalMsg = ready ? ("Engine ready (" + sourceTag + ")") : "Ready (Offline Sandbox available)";
         ui.postDelayed(() -> {
+            if (cancelled || isFinishing() || isDestroyed()) return;
             progressBar.setIndeterminate(false);
             progressBar.setProgress(100);
             statusText.setText(finalMsg);
             startActivity(new Intent(LoaderActivity.this, MainActivity.class));
             finish();
-        }, 350);
+        }, 300);
     }
 }

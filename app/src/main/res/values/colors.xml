@@ -1,17 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="cx_bg">#FF0B0D13</color>
-    <color name="cx_icon_bg">#FF141824</color>
-    <color name="cx_surface">#FF121520</color>
-    <color name="cx_surface_alt">#FF191E2D</color>
-    <color name="cx_border">#FF243047</color>
+    <color name="cx_bg">#FF070910</color>
+    <color name="cx_icon_bg">#FF101624</color>
+    <color name="cx_surface">#FF0F1420</color>
+    <color name="cx_surface_alt">#FF161D2F</color>
+    <color name="cx_border">#FF22304C</color>
     <color name="cx_accent">#FF38BDF8</color>
     <color name="cx_accent_dark">#FF0284C7</color>
     <color name="cx_telegram">#FF229ED9</color>
     <color name="cx_telegram_dark">#FF007AB8</color>
-    <color name="cx_white">#FFFFFFFF</color>
-    <color name="cx_silver">#FFC8D1E0</color>
-    <color name="cx_muted">#FF7D899E</color>
+    <color name="cx_white">#FFF8FAFC</color>
+    <color name="cx_silver">#FFCBD5E1</color>
+    <color name="cx_muted">#FF64748B</color>
     <color name="cx_ok">#FF4ADE80</color>
+    <color name="cx_warn">#FFFACC15</color>
     <color name="cx_err">#FFF87171</color>
 </resources>

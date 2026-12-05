@@ -9,7 +9,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="20dp">
+        android:padding="18dp">
 
         <!-- Hero Header -->
         <LinearLayout
@@ -17,67 +17,96 @@
             android:layout_height="wrap_content"
             android:gravity="center_horizontal"
             android:orientation="vertical"
-            android:paddingTop="14dp"
-            android:paddingBottom="20dp">
+            android:paddingTop="10dp"
+            android:paddingBottom="16dp">
 
             <ImageView
-                android:layout_width="84dp"
-                android:layout_height="84dp"
+                android:layout_width="82dp"
+                android:layout_height="82dp"
                 android:background="@drawable/card_dark"
                 android:contentDescription="Cryonex Logo"
-                android:padding="12dp"
+                android:padding="13dp"
                 android:src="@drawable/cx_logo" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:letterSpacing="0.16"
-                android:text="CRYONEX V1.4"
+                android:layout_marginTop="10dp"
+                android:letterSpacing="0.18"
+                android:text="CRYONEX V1.6"
                 android:textColor="@color/cx_white"
-                android:textSize="22sp"
+                android:textSize="23sp"
                 android:textStyle="bold" />
 
-            <TextView
+            <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="PUBG Mobile"
-                android:textColor="@color/cx_accent"
-                android:textSize="12sp"
-                android:textStyle="bold" />
+                android:layout_marginTop="6dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/badge_pill"
+                    android:letterSpacing="0.08"
+                    android:paddingStart="11dp"
+                    android:paddingTop="4dp"
+                    android:paddingEnd="11dp"
+                    android:paddingBottom="4dp"
+                    android:text="READ-ONLY ENGINE  •  ZERO-FLICKER"
+                    android:textColor="@color/cx_accent"
+                    android:textSize="9.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/txtServiceBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:background="@drawable/badge_pill"
+                    android:paddingStart="10dp"
+                    android:paddingTop="4dp"
+                    android:paddingEnd="10dp"
+                    android:paddingBottom="4dp"
+                    android:text="● STANDBY"
+                    android:textColor="@color/cx_muted"
+                    android:textSize="9.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
         </LinearLayout>
 
-        <!-- System Status Card -->
+        <!-- Environment Diagnostics Card -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:background="@drawable/card_dark"
             android:orientation="vertical"
-            android:padding="18dp">
+            android:padding="16dp">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:letterSpacing="0.12"
-                android:text="SYSTEM STATUS"
+                android:letterSpacing="0.14"
+                android:text="SYSTEM DIAGNOSTICS"
                 android:textColor="@color/cx_accent"
-                android:textSize="11sp"
+                android:textSize="10.5sp"
                 android:textStyle="bold" />
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
+                android:layout_marginTop="11dp"
+                android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <TextView
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="Root Access"
+                    android:text="Privilege &amp; Mode"
                     android:textColor="@color/cx_silver"
-                    android:textSize="14sp" />
+                    android:textSize="13sp" />
 
                 <TextView
                     android:id="@+id/txtRootStatus"
@@ -85,23 +114,30 @@
                     android:layout_height="wrap_content"
                     android:text="Checking..."
                     android:textColor="@color/cx_white"
-                    android:textSize="14sp"
+                    android:textSize="13sp"
                     android:textStyle="bold" />
             </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="8dp"
+                android:layout_marginBottom="8dp"
+                android:background="#1A38BDF8" />
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <TextView
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="PUBG Global"
+                    android:text="Target Client (Global)"
                     android:textColor="@color/cx_silver"
-                    android:textSize="14sp" />
+                    android:textSize="13sp" />
 
                 <TextView
                     android:id="@+id/txtPubgStatus"
@@ -109,23 +145,30 @@
                     android:layout_height="wrap_content"
                     android:text="Detecting..."
                     android:textColor="@color/cx_white"
-                    android:textSize="14sp"
+                    android:textSize="13sp"
                     android:textStyle="bold" />
             </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="8dp"
+                android:layout_marginBottom="8dp"
+                android:background="#1A38BDF8" />
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <TextView
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="Detected ABI"
+                    android:text="Device / Engine ABI"
                     android:textColor="@color/cx_silver"
-                    android:textSize="14sp" />
+                    android:textSize="13sp" />
 
                 <TextView
                     android:id="@+id/txtAbiStatus"
@@ -133,23 +176,30 @@
                     android:layout_height="wrap_content"
                     android:text="—"
                     android:textColor="@color/cx_silver"
-                    android:textSize="14sp"
+                    android:textSize="13sp"
                     android:textStyle="bold" />
             </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="8dp"
+                android:layout_marginBottom="8dp"
+                android:background="#1A38BDF8" />
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <TextView
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="Daemon Engine"
+                    android:text="Engine Binary Source"
                     android:textColor="@color/cx_silver"
-                    android:textSize="14sp" />
+                    android:textSize="13sp" />
 
                 <TextView
                     android:id="@+id/txtDaemonStatus"
@@ -157,28 +207,80 @@
                     android:layout_height="wrap_content"
                     android:text="Ready"
                     android:textColor="@color/cx_ok"
-                    android:textSize="14sp"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="8dp"
+                android:layout_marginBottom="8dp"
+                android:background="#1A38BDF8" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Security &amp; Transport"
+                    android:textColor="@color/cx_silver"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Rand Unix IPC • HTTPS Only"
+                    android:textColor="@color/cx_ok"
+                    android:textSize="11.5sp"
                     android:textStyle="bold" />
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Mode & Architecture Card -->
+        <!-- Execution Mode & Architecture Card -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
+            android:layout_marginTop="12dp"
             android:background="@drawable/card_dark"
             android:orientation="vertical"
-            android:padding="18dp">
+            android:padding="16dp">
 
-            <TextView
-                android:layout_width="wrap_content"
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:letterSpacing="0.12"
-                android:text="EXECUTION MODE &amp; ABI"
-                android:textColor="@color/cx_accent"
-                android:textSize="11sp"
-                android:textStyle="bold" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:letterSpacing="0.14"
+                    android:text="DEPLOYMENT MODE &amp; ABI"
+                    android:textColor="@color/cx_accent"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnNonRootGuide"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/badge_pill"
+                    android:paddingStart="9dp"
+                    android:paddingTop="3dp"
+                    android:paddingEnd="9dp"
+                    android:paddingBottom="3dp"
+                    android:text="NON-ROOT GUIDE ?"
+                    android:textColor="@color/cx_accent"
+                    android:textSize="9.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
 
             <RadioGroup
                 android:id="@+id/radioMode"
@@ -194,8 +296,9 @@
                     android:layout_weight="1"
                     android:buttonTint="@color/cx_accent"
                     android:checked="true"
-                    android:text="Root Mode"
-                    android:textColor="@color/cx_white" />
+                    android:text="Root"
+                    android:textColor="@color/cx_white"
+                    android:textSize="12.5sp" />
 
                 <RadioButton
                     android:id="@+id/rbNonRootMode"
@@ -203,16 +306,36 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:buttonTint="@color/cx_accent"
-                    android:text="Non-Root Virtual"
-                    android:textColor="@color/cx_white" />
+                    android:text="VM / Non-Root"
+                    android:textColor="@color/cx_white"
+                    android:textSize="12.5sp" />
+
+                <RadioButton
+                    android:id="@+id/rbSandboxMode"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:buttonTint="@color/cx_ok"
+                    android:text="Sandbox"
+                    android:textColor="@color/cx_ok"
+                    android:textSize="12.5sp" />
             </RadioGroup>
+
+            <TextView
+                android:id="@+id/txtModeHint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="Direct native execution via Magisk, KernelSU, APatch, or rooted emulator."
+                android:textColor="@color/cx_muted"
+                android:textSize="11sp" />
 
             <View
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="9dp"
                 android:layout_marginBottom="8dp"
-                android:background="@color/cx_border" />
+                android:background="#1A38BDF8" />
 
             <RadioGroup
                 android:id="@+id/radioArch"
@@ -227,8 +350,9 @@
                     android:layout_weight="1"
                     android:buttonTint="@color/cx_accent"
                     android:checked="true"
-                    android:text="64-Bit (arm64)"
-                    android:textColor="@color/cx_silver" />
+                    android:text="64-Bit (arm64 / x86_64)"
+                    android:textColor="@color/cx_silver"
+                    android:textSize="12sp" />
 
                 <RadioButton
                     android:id="@+id/rb32"
@@ -236,55 +360,69 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:buttonTint="@color/cx_accent"
-                    android:text="32-Bit (armv7)"
-                    android:textColor="@color/cx_silver" />
+                    android:text="32-Bit (armv7 / x86)"
+                    android:textColor="@color/cx_silver"
+                    android:textSize="12sp" />
             </RadioGroup>
         </LinearLayout>
 
-        <!-- Primary Action Button -->
+        <!-- Primary Start CTA -->
         <Button
             android:id="@+id/btnStart"
             android:layout_width="match_parent"
-            android:layout_height="54dp"
-            android:layout_marginTop="20dp"
+            android:layout_height="52dp"
+            android:layout_marginTop="16dp"
             android:background="@drawable/btn_primary"
-            android:letterSpacing="0.08"
-            android:text="START CRYONEX ESP"
+            android:letterSpacing="0.10"
+            android:text="START CRYONEX V1.6"
             android:textColor="@color/cx_bg"
-            android:textSize="15sp"
+            android:textSize="14.5sp"
             android:textStyle="bold" />
 
-        <!-- Secondary Actions Row: Stop + Remote Daemon Update -->
+        <!-- Quick Offline Aim & ESP Sandbox CTA (Zero Root Required) -->
+        <Button
+            android:id="@+id/btnOfflineSandbox"
+            android:layout_width="match_parent"
+            android:layout_height="46dp"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/btn_sandbox"
+            android:letterSpacing="0.07"
+            android:text="LAUNCH OFFLINE AIM &amp; ESP SANDBOX"
+            android:textColor="@color/cx_ok"
+            android:textSize="12.5sp"
+            android:textStyle="bold" />
+
+        <!-- Secondary Row: Stop + Remote Daemon Update -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="10dp"
             android:orientation="horizontal">
 
             <Button
                 android:id="@+id/btnStop"
                 android:layout_width="0dp"
-                android:layout_height="48dp"
+                android:layout_height="46dp"
                 android:layout_marginEnd="6dp"
                 android:layout_weight="1"
                 android:background="@drawable/btn_danger"
                 android:letterSpacing="0.06"
-                android:text="STOP ESP"
+                android:text="STOP ALL"
                 android:textColor="@color/cx_err"
-                android:textSize="13sp"
+                android:textSize="12.5sp"
                 android:textStyle="bold" />
 
             <Button
                 android:id="@+id/btnUpdateDaemon"
                 android:layout_width="0dp"
-                android:layout_height="48dp"
+                android:layout_height="46dp"
                 android:layout_marginStart="6dp"
                 android:layout_weight="1"
                 android:background="@drawable/btn_outline_cyan"
                 android:letterSpacing="0.06"
-                android:text="UPDATE DAEMON"
+                android:text="SYNC ENGINE"
                 android:textColor="@color/cx_accent"
-                android:textSize="13sp"
+                android:textSize="12.5sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
@@ -292,23 +430,23 @@
         <Button
             android:id="@+id/btnTelegram"
             android:layout_width="match_parent"
-            android:layout_height="50dp"
-            android:layout_marginTop="14dp"
+            android:layout_height="46dp"
+            android:layout_marginTop="10dp"
             android:background="@drawable/btn_telegram"
             android:letterSpacing="0.06"
-            android:text="JOIN TELEGRAM  •  @CryonexPubg"
+            android:text="TELEGRAM  •  @CryonexPubg"
             android:textColor="@color/cx_white"
-            android:textSize="13sp"
+            android:textSize="12.5sp"
             android:textStyle="bold" />
 
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
+            android:layout_marginTop="12dp"
             android:gravity="center"
-            android:text="Cryonex V1.4  •  t.me/CryonexPubg"
+            android:text="Cryonex V1.6.0  •  2D Radar • Grounded Bot Guard • t.me/CryonexPubg"
             android:textColor="@color/cx_muted"
-            android:textSize="11sp" />
+            android:textSize="10.5sp" />
 
     </LinearLayout>
 </ScrollView>

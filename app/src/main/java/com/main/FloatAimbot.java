@@ -2,8 +2,11 @@ package com.main;
 
 import android.app.Service;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.IBinder;
 import android.view.Gravity;
@@ -23,10 +26,17 @@ public class FloatAimbot extends Service {
     }
 
     public static native void AimbotPOV(int fov);
+    public static volatile boolean isRunning = false;
+
+    private static final String[] BONE_NAMES = { "HEAD", "CHEST", "PELVIS", "KNEE" };
 
     private WindowManager windowManager;
     private View floatingView;
     private WindowManager.LayoutParams params;
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -34,100 +44,218 @@ public class FloatAimbot extends Service {
     }
 
     @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        return START_NOT_STICKY;
+    }
+
+    @Override
     public void onCreate() {
         super.onCreate();
-        windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        try {
+            CryonexConfig.load(this);
+            windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
 
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        container.setBackgroundColor(Color.parseColor("#E6141821"));
-        container.setPadding(24, 18, 24, 18);
+            LinearLayout container = new LinearLayout(this);
+            container.setOrientation(LinearLayout.VERTICAL);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.parseColor("#F00D121E"));
+            bg.setStroke(dp(1), Color.parseColor("#8838BDF8"));
+            bg.setCornerRadius(dp(14));
+            container.setBackground(bg);
+            container.setPadding(dp(12), dp(10), dp(12), dp(10));
+            container.setMinimumWidth(dp(212));
 
-        TextView header = new TextView(this);
-        header.setText("FOV OVERLAY");
-        header.setTextColor(Color.WHITE);
-        header.setTextSize(13f);
-        container.addView(header);
+            // Draggable Header Row
+            LinearLayout headerRow = new LinearLayout(this);
+            headerRow.setOrientation(LinearLayout.HORIZONTAL);
+            headerRow.setGravity(Gravity.CENTER_VERTICAL);
+            headerRow.setPadding(0, 0, 0, dp(6));
 
-        Switch swFov = new Switch(this);
-        swFov.setText("Show FOV Circle");
-        swFov.setTextColor(Color.parseColor("#DCE2EC"));
-        swFov.setOnCheckedChangeListener((b, checked) -> {
-            try {
-                FloatLogo.SettingValue(12, checked);
-            } catch (Throwable ignored) {}
-        });
-        container.addView(swFov);
+            TextView header = new TextView(this);
+            header.setText("AIM QUICK HUD");
+            header.setTextColor(Color.parseColor("#FF38BDF8"));
+            header.setTextSize(11.5f);
+            header.setTypeface(null, Typeface.BOLD);
+            header.setLetterSpacing(0.08f);
+            header.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            headerRow.addView(header);
 
-        TextView txtVal = new TextView(this);
-        txtVal.setText("FOV: 120");
-        txtVal.setTextColor(Color.parseColor("#A0A8B8"));
-        txtVal.setTextSize(12f);
-        container.addView(txtVal);
+            TextView btnClose = new TextView(this);
+            btnClose.setText("✕");
+            btnClose.setTextColor(Color.parseColor("#FFF87171"));
+            btnClose.setTextSize(13.5f);
+            btnClose.setPadding(dp(8), 0, dp(2), 0);
+            btnClose.setOnClickListener(v -> stopSelf());
+            headerRow.addView(btnClose);
+            container.addView(headerRow);
 
-        SeekBar sb = new SeekBar(this);
-        sb.setMax(400);
-        sb.setProgress(120);
-        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                int clamped = Math.max(20, progress);
-                txtVal.setText("FOV: " + clamped);
-                try {
-                    AimbotPOV(clamped);
-                } catch (Throwable ignored) {}
-            }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
-        });
-        container.addView(sb);
+            // Master Toggle
+            Switch swFov = new Switch(this);
+            swFov.setText("Target Lock Active");
+            swFov.setTextColor(Color.parseColor("#FFE2E8F0"));
+            swFov.setTextSize(11.5f);
+            swFov.setChecked(CryonexConfig.aimVisualEnabled);
+            swFov.setOnCheckedChangeListener((b, checked) -> {
+                CryonexConfig.aimVisualEnabled = checked;
+                CryonexConfig.save(this);
+                try { FloatLogo.SettingValue(12, checked); } catch (Throwable ignored) {}
+            });
+            container.addView(swFov);
 
-        int layoutType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                : WindowManager.LayoutParams.TYPE_PHONE;
+            // Lead Prediction Toggle
+            Switch swLead = new Switch(this);
+            swLead.setText("Velocity Lead");
+            swLead.setTextColor(Color.parseColor("#FFCBD5E1"));
+            swLead.setTextSize(11f);
+            swLead.setChecked(CryonexConfig.aimShowLead);
+            swLead.setOnCheckedChangeListener((b, checked) -> {
+                CryonexConfig.aimShowLead = checked;
+                CryonexConfig.save(this);
+            });
+            container.addView(swLead);
 
-        params = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                layoutType,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                PixelFormat.TRANSLUCENT
-        );
-        params.gravity = Gravity.TOP | Gravity.END;
-        params.x = 24;
-        params.y = 180;
+            // Quick Bone Cycle Pill
+            TextView boneBtn = new TextView(this);
+            int curBone = Math.max(0, Math.min(3, CryonexConfig.aimTargetBone));
+            boneBtn.setText("BONE: " + BONE_NAMES[curBone] + "  ↻");
+            boneBtn.setTextColor(Color.parseColor("#FF080A10"));
+            boneBtn.setTextSize(10.5f);
+            boneBtn.setTypeface(null, Typeface.BOLD);
+            boneBtn.setGravity(Gravity.CENTER);
+            boneBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
+            GradientDrawable bBg = new GradientDrawable();
+            bBg.setColor(Color.parseColor("#FF38BDF8"));
+            bBg.setCornerRadius(dp(8));
+            boneBtn.setBackground(bBg);
+            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            bLp.topMargin = dp(6);
+            bLp.bottomMargin = dp(6);
+            boneBtn.setLayoutParams(bLp);
+            boneBtn.setOnClickListener(v -> {
+                CryonexConfig.aimTargetBone = (CryonexConfig.aimTargetBone + 1) % 4;
+                boneBtn.setText("BONE: " + BONE_NAMES[CryonexConfig.aimTargetBone] + "  ↻");
+                CryonexConfig.save(this);
+                try { FloatLogo.Target(CryonexConfig.aimTargetBone); } catch (Throwable ignored) {}
+            });
+            container.addView(boneBtn);
 
-        header.setOnTouchListener(new View.OnTouchListener() {
-            private int initialX, initialY;
-            private float initialTouchX, initialTouchY;
-            @Override
-            public boolean onTouch(View v, MotionEvent event) {
-                switch (event.getAction()) {
-                    case MotionEvent.ACTION_DOWN:
-                        initialX = params.x;
-                        initialY = params.y;
-                        initialTouchX = event.getRawX();
-                        initialTouchY = event.getRawY();
-                        return true;
-                    case MotionEvent.ACTION_MOVE:
-                        params.x = initialX - (int) (event.getRawX() - initialTouchX);
-                        params.y = initialY + (int) (event.getRawY() - initialTouchY);
-                        windowManager.updateViewLayout(floatingView, params);
-                        return true;
+            // FOV Radius Slider
+            int initFov = Math.max(40, Math.min(400, (int) CryonexConfig.aimFovRadius));
+            TextView txtFov = new TextView(this);
+            txtFov.setText("FOV Radius: " + initFov + "px");
+            txtFov.setTextColor(Color.parseColor("#FF94A3B8"));
+            txtFov.setTextSize(10.5f);
+            container.addView(txtFov);
+
+            SeekBar sbFov = new SeekBar(this);
+            sbFov.setMax(360);
+            sbFov.setProgress(initFov - 40);
+            tintSeekBar(sbFov);
+            sbFov.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override
+                public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                    int val = 40 + progress;
+                    txtFov.setText("FOV Radius: " + val + "px");
+                    CryonexConfig.aimFovRadius = val;
+                    CryonexConfig.save(FloatAimbot.this);
+                    try { AimbotPOV(val); } catch (Throwable ignored) {}
                 }
-                return false;
-            }
-        });
+                @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+                @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+            });
+            container.addView(sbFov);
 
-        floatingView = container;
-        windowManager.addView(floatingView, params);
+            // Smoothness Slider
+            int initSm = Math.max(1, Math.min(20, CryonexConfig.aimSmoothness));
+            TextView txtSm = new TextView(this);
+            txtSm.setText("Smoothness: " + initSm);
+            txtSm.setTextColor(Color.parseColor("#FF94A3B8"));
+            txtSm.setTextSize(10.5f);
+            txtSm.setPadding(0, dp(4), 0, 0);
+            container.addView(txtSm);
+
+            SeekBar sbSm = new SeekBar(this);
+            sbSm.setMax(19);
+            sbSm.setProgress(initSm - 1);
+            tintSeekBar(sbSm);
+            sbSm.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override
+                public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                    int val = 1 + progress;
+                    txtSm.setText("Smoothness: " + val);
+                    CryonexConfig.aimSmoothness = val;
+                    CryonexConfig.save(FloatAimbot.this);
+                }
+                @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+                @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+            });
+            container.addView(sbSm);
+
+            int layoutType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                    : WindowManager.LayoutParams.TYPE_PHONE;
+
+            params = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    layoutType,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                    PixelFormat.TRANSLUCENT
+            );
+            params.gravity = Gravity.TOP | Gravity.END;
+            params.x = dp(14);
+            params.y = dp(90);
+
+            headerRow.setOnTouchListener(new View.OnTouchListener() {
+                private int initialX, initialY;
+                private float initialTouchX, initialTouchY;
+                @Override
+                public boolean onTouch(View v, MotionEvent event) {
+                    switch (event.getAction()) {
+                        case MotionEvent.ACTION_DOWN:
+                            initialX = params.x;
+                            initialY = params.y;
+                            initialTouchX = event.getRawX();
+                            initialTouchY = event.getRawY();
+                            return true;
+                        case MotionEvent.ACTION_MOVE:
+                            params.x = initialX - (int) (event.getRawX() - initialTouchX);
+                            params.y = initialY + (int) (event.getRawY() - initialTouchY);
+                            if (windowManager != null && floatingView != null) {
+                                windowManager.updateViewLayout(floatingView, params);
+                            }
+                            return true;
+                    }
+                    return false;
+                }
+            });
+
+            floatingView = container;
+            windowManager.addView(floatingView, params);
+            isRunning = true;
+        } catch (Throwable t) {
+            stopSelf();
+        }
+    }
+
+    private void tintSeekBar(SeekBar sb) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            ColorStateList accent = ColorStateList.valueOf(Color.parseColor("#FF38BDF8"));
+            sb.setProgressTintList(accent);
+            sb.setThumbTintList(accent);
+        }
     }
 
     @Override
     public void onDestroy() {
         super.onDestroy();
+        isRunning = false;
         if (floatingView != null && windowManager != null) {
-            windowManager.removeView(floatingView);
+            try {
+                windowManager.removeView(floatingView);
+            } catch (Throwable ignored) {}
             floatingView = null;
         }
     }

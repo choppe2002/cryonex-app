@@ -3,8 +3,9 @@
 #include <cstdint>
 
 /**
- * Cryonex PUBG Mobile Global (com.tencent.ig, 64-bit arm64-v8a) Offsets
- * Source: Live MobileDumper-7 v2.2.0 dump + libUE4_dumped.so static verification (v4.7.0, UE 4.18.1)
+ * Cryonex V1.6 PUBG Mobile Global (com.tencent.ig, 64-bit arm64-v8a) Offsets
+ * Source: Live MobileDumper-7 v2.2.0 dump (GObjects-Dump-WithProperties.txt)
+ *         + libUE4_dumped.so static verification (v4.7.0, UE 4.18.1)
  */
 namespace Offsets {
     inline constexpr const char* TARGET_PACKAGE      = "com.tencent.ig";
@@ -27,7 +28,7 @@ namespace Offsets {
     inline constexpr uintptr_t ViewportGameInst    = 0x0080; // UGameViewportClient::GameInstance
     inline constexpr uintptr_t PersistentLevel     = 0x0030; // UWorld::PersistentLevel
     inline constexpr uintptr_t UWorldLevels        = 0x0440; // UWorld::Levels (TArray<ULevel*>)
-    inline constexpr uintptr_t UWorldCurrentLevel  = 0x0468; // UWorld::CurrentLevel (verified)
+    inline constexpr uintptr_t UWorldCurrentLevel  = 0x0468; // UWorld::CurrentLevel
     inline constexpr uintptr_t ULevelActors        = 0x00A0; // ULevel::Actors (TArray<AActor*>, unencrypted)
     inline constexpr uintptr_t ULevelActorsForGC   = 0x00B0; // ULevel::ActorsForGC (TArray<AActor*>)
 
@@ -41,51 +42,71 @@ namespace Offsets {
 
     inline constexpr uintptr_t LocalPlayers            = 0x0048; // UGameInstance::LocalPlayers
     inline constexpr uintptr_t PlayerController        = 0x0030; // UPlayer::PlayerController
-    inline constexpr uintptr_t ControllerPawn          = 0x04B8; // AController::Pawn (verified)
-    inline constexpr uintptr_t ControllerCharacter     = 0x04C8; // AController::Character (verified)
-    inline constexpr uintptr_t AcknowledgedPawn        = 0x0528; // APlayerController::AcknowledgedPawn (verified)
-    inline constexpr uintptr_t PlayerCameraManager     = 0x0548; // APlayerController::PlayerCameraManager (verified)
-    inline constexpr uintptr_t PC_STExtraBaseCharacter = 0x29F8; // ASTExtraPlayerController::STExtraBaseCharacter (verified)
+    inline constexpr uintptr_t ControllerPawn          = 0x04B8; // AController::Pawn
+    inline constexpr uintptr_t ControllerCharacter     = 0x04C8; // AController::Character
+    inline constexpr uintptr_t AcknowledgedPawn        = 0x0528; // APlayerController::AcknowledgedPawn
+    inline constexpr uintptr_t PlayerCameraManager     = 0x0548; // APlayerController::PlayerCameraManager
+    inline constexpr uintptr_t PC_STExtraBaseCharacter = 0x29F8; // ASTExtraPlayerController::STExtraBaseCharacter
 
     // APlayerCameraManager (verified from GObjects-Dump-WithProperties.txt)
     inline constexpr uintptr_t CameraPCOwner        = 0x04B0; // APlayerCameraManager::PCOwner
     inline constexpr uintptr_t CameraCacheTimeStamp = 0x0520; // FCameraCacheEntry::TimeStamp (float)
     inline constexpr uintptr_t CameraCachePOV       = 0x0530; // FCameraCacheEntry::POV (FMinimalViewInfo)
 
-    // AActor / USceneComponent / ACharacter (verified from GObjects-Dump-WithProperties.txt)
-    inline constexpr uintptr_t ActorHidden       = 0x00E8; // AActor::bHidden (bit 0, verified)
-    inline constexpr uintptr_t RootComponent     = 0x0208; // AActor::RootComponent
-    inline constexpr uintptr_t AttachParent      = 0x0188; // USceneComponent::AttachParent
-    inline constexpr uintptr_t RelativeLocation  = 0x01E4; // USceneComponent::RelativeLocation (FVector)
-    inline constexpr uintptr_t CapsuleComponent  = 0x0520; // ACharacter::CapsuleComponent
-    inline constexpr uintptr_t CapsuleHalfHeight = 0x09F8; // UCapsuleComponent::CapsuleHalfHeight (float)
+    // AActor / USceneComponent / UPrimitiveComponent / ACharacter (verified from dump)
+    inline constexpr uintptr_t ActorHidden             = 0x00E8; // AActor::bHidden (bit 0)
+    inline constexpr uintptr_t ActorCollisionByte      = 0x00EC; // bit 1 (0x02): bActorEnableCollision
+    inline constexpr uintptr_t ReplicatedMovement      = 0x0110; // AActor::ReplicatedMovement (FRepMovement: Vel +0x00, Loc +0x18)
+    inline constexpr uintptr_t ActorDestroyedByte      = 0x01DC; // bit 3 (0x08): bActorIsBeingDestroyed
+    inline constexpr uintptr_t RootComponent           = 0x0208; // AActor::RootComponent
+    inline constexpr uintptr_t AttachParent            = 0x0188; // USceneComponent::AttachParent
+    inline constexpr uintptr_t RelativeLocation        = 0x01E4; // USceneComponent::RelativeLocation (FVector)
+    inline constexpr uintptr_t ComponentVelocity       = 0x02C0; // USceneComponent::ComponentVelocity (FVector, cm/s)
+    inline constexpr uintptr_t CompToWorldUpdated      = 0x02CC; // USceneComponent::bComponentToWorldUpdated (bit 0)
+    inline constexpr uintptr_t SceneCompVisByte        = 0x02DC; // USceneComponent: bit 0 bVisible, bit 1 bHiddenInGame
+    inline constexpr uintptr_t PrimLastSubmitTime      = 0x0484; // UPrimitiveComponent::LastSubmitTime (float)
+    inline constexpr uintptr_t PrimLastRenderOnScreen  = 0x048C; // UPrimitiveComponent::LastRenderTimeOnScreen (float)
+    inline constexpr uintptr_t CharacterMovement       = 0x0518; // ACharacter::CharacterMovement
+    inline constexpr uintptr_t MovementMode            = 0x022C; // UCharacterMovementComponent::MovementMode (0=None,1=Walk,2=NavWalk,3=Fall,4=Swim,5=Fly)
+    inline constexpr uintptr_t CurrentFloor            = 0x03A8; // UCharacterMovementComponent::CurrentFloor (FFindFloorResult: +0x00 flags, +0x04 FloorDist)
+    inline constexpr uintptr_t CapsuleComponent        = 0x0520; // ACharacter::CapsuleComponent
+    inline constexpr uintptr_t ReplicatedMovementMode  = 0x0590; // ACharacter::ReplicatedMovementMode (uint8)
+    inline constexpr uintptr_t CapsuleHalfHeight       = 0x09F8; // UCapsuleComponent::CapsuleHalfHeight (float)
 
-    // AUAECharacter / ASTExtraCharacter (verified from GObjects-Dump-WithProperties.txt)
-    inline constexpr uintptr_t PlayerName     = 0x0960; // AUAECharacter::PlayerName (FString: TArray<wchar_t>)
-    inline constexpr uintptr_t TeamID         = 0x09A8; // AUAECharacter::TeamID (int32)
-    inline constexpr uintptr_t bIsAI          = 0x0A50; // AUAECharacter::bIsAI (bool)
-    inline constexpr uintptr_t bEnsure        = 0x0A69; // AUAECharacter::bEnsure (bool)
-    inline constexpr uintptr_t bMEnsure       = 0x0A6A; // AUAECharacter::bMEnsure (ML/Super Bot)
-    inline constexpr uintptr_t bRepEnsure     = 0x0A6B; // AUAECharacter::bRepEnsure (Replicated Bot)
-    inline constexpr uintptr_t bRepMEnsure    = 0x0A6C; // AUAECharacter::bRepMEnsure (Replicated ML Bot)
-    inline constexpr uintptr_t Health         = 0x0E70; // ASTExtraCharacter::Health (float)
-    inline constexpr uintptr_t HealthMax      = 0x0E74; // ASTExtraCharacter::HealthMax (float)
-    inline constexpr uintptr_t bDead          = 0x0E8C; // ASTExtraCharacter::bDead (bit 0)
-    inline constexpr uintptr_t CurrentVehicle = 0x0EC0; // ASTExtraCharacter::CurrentVehicle (ASTExtraVehicleBase*)
+    // AUAECharacter / ASTExtraCharacter / ASTExtraBaseCharacter (verified from dump)
+    inline constexpr uintptr_t PlayerName        = 0x0960; // AUAECharacter::PlayerName (FString: TArray<wchar_t>)
+    inline constexpr uintptr_t TeamID            = 0x09A8; // AUAECharacter::TeamID (int32)
+    inline constexpr uintptr_t bIsAI             = 0x0A50; // AUAECharacter::bIsAI (bool)
+    inline constexpr uintptr_t bEnsure           = 0x0A69; // AUAECharacter::bEnsure (bool)
+    inline constexpr uintptr_t bMEnsure          = 0x0A6A; // AUAECharacter::bMEnsure (ML/Super Bot)
+    inline constexpr uintptr_t bRepEnsure        = 0x0A6B; // AUAECharacter::bRepEnsure (Replicated Bot)
+    inline constexpr uintptr_t bRepMEnsure       = 0x0A6C; // AUAECharacter::bRepMEnsure (Replicated ML Bot)
+    inline constexpr uintptr_t Health            = 0x0E70; // ASTExtraCharacter::Health (float)
+    inline constexpr uintptr_t HealthMax         = 0x0E74; // ASTExtraCharacter::HealthMax (float)
+    inline constexpr uintptr_t bDead             = 0x0E8C; // ASTExtraCharacter::bDead (bool)
+    inline constexpr uintptr_t CurrentVehicle    = 0x0EC0; // ASTExtraCharacter::CurrentVehicle (ASTExtraVehicleBase*)
+    inline constexpr uintptr_t bIsGunADS         = 0x114C; // ASTExtraCharacter::bIsGunADS (bool)
+    inline constexpr uintptr_t bIsWeaponFiring   = 0x18B0; // ASTExtraBaseCharacter::bIsWeaponFiring (bool)
+    inline constexpr uintptr_t PoseState         = 0x18C0; // ASTExtraBaseCharacter::PoseState (uint8)
+    inline constexpr uintptr_t bAIDropToGround   = 0x1DC0; // ASTExtraBaseCharacter::bAIDropToGround (bool: AI sky-spawn drop phase)
+    inline constexpr uintptr_t bIsInObjectPool   = 0x3B0C; // ASTExtraBaseCharacter::bIsInObjectPool (bool: pooled inactive pawn)
+    inline constexpr uintptr_t CharacterHide     = 0x3B30; // ASTExtraBaseCharacter::CharacterHide (+0 bHideIngame, +1 bStopTick, +2 bCloseCollision)
 
     // Skeleton / Mesh (com.tencent.ig v4.7.0 dump + live scan)
     inline constexpr uintptr_t Mesh             = 0x0510; // ACharacter::Mesh (USkeletalMeshComponent*)
-    inline constexpr uintptr_t ComponentToWorld = 0x0210; // USceneComponent::ComponentToWorld (live scan)
-    inline constexpr uintptr_t BoneArray        = 0x0A30; // USkinnedMeshComponent::CachedBoneSpaceTransforms (live scan, count=65)
+    inline constexpr uintptr_t ComponentToWorld = 0x0210; // USceneComponent::ComponentToWorld (FTransform)
+    inline constexpr uintptr_t BoneArray        = 0x0A30; // USkinnedMeshComponent::CachedBoneSpaceTransforms (TArray<FTransform>)
 
-    // Held Weapon & Clip Ammo (com.tencent.ig v4.7.0 dump)
+    // Held Weapon, Clip Ammo & Ballistic Velocity (verified from dump)
     inline constexpr uintptr_t WeaponManagerComponent  = 0x2768; // ASTExtraBaseCharacter::WeaponManagerComponent
     inline constexpr uintptr_t CurrentWeaponReplicated = 0x05E8; // UWeaponManagerComponent::CurrentWeaponReplicated
     inline constexpr uintptr_t CurrentWeaponSimulate   = 0x05F8; // UWeaponManagerComponent::CurrentWeaponSimulate
     inline constexpr uintptr_t CurBulletInClip         = 0x1038; // ASTExtraShootWeapon::CurBulletInClip.CurBulletNumInClip (int32)
     inline constexpr uintptr_t CurMaxBulletInClip      = 0x1050; // ASTExtraShootWeapon::CurMaxBulletNumInOneClip (int32)
+    inline constexpr uintptr_t ShootWeaponEntityComp   = 0x13B8; // ASTExtraShootWeapon::ShootWeaponEntityComp (UShootWeaponEntity*)
+    inline constexpr uintptr_t BulletFireSpeed         = 0x0570; // UShootWeaponEntity::BulletFireSpeed (float, cm/s)
 
-    // Vehicle Health / Fuel / Seats & DeathBox / PickUpWrapper (verified from GObjects-Dump-WithProperties.txt)
+    // Vehicle Health / Fuel / Seats & DeathBox / PickUpWrapper (verified from dump)
     inline constexpr uintptr_t VehicleMesh      = 0x0BE8; // ASTExtraVehicleBase::Mesh
     inline constexpr uintptr_t VehicleSeats     = 0x0BF0; // ASTExtraVehicleBase::VehicleSeats
     inline constexpr uintptr_t SeatList         = 0x0268; // UVehicleSeatComponent::Seats
@@ -101,9 +122,8 @@ namespace Offsets {
     inline constexpr uintptr_t bCanBePickUp     = 0x0614; // APickUpWrapperActor::bCanBePickUp
     inline constexpr uintptr_t bHasBeenPickedUp = 0x0615; // APickUpWrapperActor::bHasBeenPickedUp
     inline constexpr uintptr_t PickUpItemId     = 0x0758; // APickUpWrapperActor::ItemId
-    inline constexpr uintptr_t PoseState        = 0x18C0; // ASTExtraBaseCharacter::PoseState
 
-    // BatchPickupWrapperActor (Classic Match batched ground loot, verified from GObjects-Dump-WithProperties.txt)
+    // BatchPickupWrapperActor (Classic Match batched ground loot, verified from dump)
     inline constexpr uintptr_t BatchDefineIDs   = 0x04C0; // TArray<FItemDefineID> (stride 0x18, TypeSpecificID @ +0x04)
     inline constexpr uintptr_t BatchTransforms  = 0x04E0; // TArray<FTransform> (stride 0x30)
     inline constexpr uintptr_t BatchHiddenFlags = 0x0510; // TArray<uint8_t> (stride 1, !=0 means picked up/hidden)

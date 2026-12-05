@@ -38,6 +38,8 @@ public class SplashActivity extends AppCompatActivity {
     public static native String website();
 
     private TextView statusText;
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private volatile boolean cancelled = false;
 
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
@@ -50,39 +52,38 @@ public class SplashActivity extends AppCompatActivity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER);
-        root.setBackgroundColor(Color.parseColor("#FF0B0D13"));
+        root.setBackgroundColor(Color.parseColor("#FF080A10"));
         root.setPadding(dp(28), dp(28), dp(28), dp(28));
 
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.drawable.cx_logo);
         GradientDrawable logoBg = new GradientDrawable();
-        logoBg.setColor(Color.parseColor("#FF121520"));
+        logoBg.setColor(Color.parseColor("#FF101524"));
         logoBg.setStroke(dp(2), Color.parseColor("#FF38BDF8"));
-        logoBg.setCornerRadius(dp(22));
+        logoBg.setCornerRadius(dp(24));
         logo.setBackground(logoBg);
         logo.setPadding(dp(14), dp(14), dp(14), dp(14));
-        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(96), dp(96));
-        root.addView(logo, logoLp);
+        root.addView(logo, new LinearLayout.LayoutParams(dp(96), dp(96)));
 
         TextView title = new TextView(this);
-        title.setText("CRYONEX V1.4");
+        title.setText("CRYONEX V1.6");
         title.setTextColor(Color.WHITE);
         title.setTextSize(26f);
         title.setTypeface(null, Typeface.BOLD);
-        title.setLetterSpacing(0.16f);
+        title.setLetterSpacing(0.18f);
         title.setGravity(Gravity.CENTER);
         title.setPadding(0, dp(18), 0, dp(4));
         root.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("PUBG Mobile");
+        sub.setText("External Read-Only Overlay  •  V1.6.0");
         sub.setTextColor(Color.parseColor("#FF38BDF8"));
         sub.setTextSize(12f);
         sub.setGravity(Gravity.CENTER);
         root.addView(sub);
 
         statusText = new TextView(this);
-        statusText.setText("Checking server status...");
+        statusText.setText("Initializing runtime...");
         statusText.setTextColor(Color.parseColor("#FF7D899E"));
         statusText.setTextSize(13f);
         statusText.setGravity(Gravity.CENTER);
@@ -105,8 +106,14 @@ public class SplashActivity extends AppCompatActivity {
         root.addView(btnTg, tgLp);
 
         setContentView(root);
-
         new Thread(this::checkVersionAndProceed).start();
+    }
+
+    @Override
+    protected void onDestroy() {
+        cancelled = true;
+        uiHandler.removeCallbacksAndMessages(null);
+        super.onDestroy();
     }
 
     public static String safeTelegramUrl() {
@@ -139,8 +146,8 @@ public class SplashActivity extends AppCompatActivity {
         try {
             String checkUrl = versionCheckURL();
             HttpURLConnection conn = (HttpURLConnection) new URL(checkUrl).openConnection();
-            conn.setConnectTimeout(1800);
-            conn.setReadTimeout(1800);
+            conn.setConnectTimeout(1500);
+            conn.setReadTimeout(1500);
             int code = conn.getResponseCode();
             conn.disconnect();
             msg = (code == 200) ? "Online verified" : "Ready (Local mode)";
@@ -148,10 +155,11 @@ public class SplashActivity extends AppCompatActivity {
             msg = "Ready (Offline mode)";
         }
         final String finalMsg = msg;
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+        uiHandler.postDelayed(() -> {
+            if (cancelled || isFinishing() || isDestroyed()) return;
             statusText.setText(finalMsg);
             startActivity(new Intent(SplashActivity.this, LoaderActivity.class));
             finish();
-        }, 550);
+        }, 450);
     }
 }

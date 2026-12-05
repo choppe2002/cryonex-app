@@ -1,4 +1,4 @@
-// CryonexApp/daemon/Protocol.h — Omega exact Request/Response layout + Cryonex V1.5 binary IPC protocol
+// CryonexApp/daemon/Protocol.h — Omega Request/Response layout + Cryonex V1.6 binary IPC protocol
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -27,12 +27,12 @@ namespace OmegaProto {
     };
 
     struct Options {
-        int32_t aimbotMode;    // +0x00 (0=Head, 1=Chest, 2=Pelvis/Knee)
+        int32_t aimbotMode;    // +0x00 (0=Head, 1=Chest, 2=Pelvis, 3=Knee)
         int32_t openState;     // +0x04 (0=Active/FOV On, -1=Off)
-        int32_t aimingState;   // +0x08 (AimWhen)
-        uint8_t tracingStatus; // +0x0C
+        int32_t aimingState;   // +0x08 (AimWhen: 0=Always, 1=Fire, 2=ADS, 3=ADS+Fire)
+        uint8_t tracingStatus; // +0x0C (bit 0: smoothTracking, bit 1: antiFlickerHold)
         uint8_t pad0[3];
-        int32_t priority;      // +0x10 (AimBy)
+        int32_t priority;      // +0x10 (AimBy: 0=Crosshair, 1=Distance, 2=LowHP)
         uint8_t ignoreKnocked; // +0x14
         uint8_t pad1[3];
         int32_t aimingRange;   // +0x18 (FOV radius in px)
@@ -61,77 +61,65 @@ namespace OmegaProto {
     }; // 0x34 (52 bytes)
 
     struct PlayerWeapon {
-        uint8_t isWeapon; // +0x00 (resp + 0xFC)
+        uint8_t isWeapon; // +0x00
         uint8_t pad[3];
-        int32_t id;       // +0x04 (resp + 0x100)
-        int32_t ammo;     // +0x08 (resp + 0x104)
+        int32_t id;       // +0x04
+        int32_t ammo;     // +0x08
     }; // 0x0C (12 bytes)
 
     struct PlayerBone {
-        uint8_t isBone;   // +0x00 (resp + 0x108)
+        uint8_t isBone;
         uint8_t pad[3];
-        Vec2f neck;       // +0x04 (resp + 0x10C)
-        Vec2f chest;      // +0x0C (resp + 0x114)
-        Vec2f pelvis;     // +0x14 (resp + 0x11C)
-        Vec2f lSh;        // +0x1C (resp + 0x124)
-        Vec2f rSh;        // +0x24 (resp + 0x12C)
-        Vec2f lElb;       // +0x2C (resp + 0x134)
-        Vec2f rElb;       // +0x34 (resp + 0x13C)
-        Vec2f lWr;        // +0x3C (resp + 0x144)
-        Vec2f rWr;        // +0x44 (resp + 0x14C)
-        Vec2f lTh;        // +0x4C (resp + 0x154)
-        Vec2f rTh;        // +0x54 (resp + 0x15C)
-        Vec2f lKn;        // +0x5C (resp + 0x164)
-        Vec2f rKn;        // +0x64 (resp + 0x16C)
-        Vec2f lAn;        // +0x6C (resp + 0x174)
-        Vec2f rAn;        // +0x74 (resp + 0x17C)
+        Vec2f neck, chest, pelvis;
+        Vec2f lSh, rSh, lElb, rElb, lWr, rWr;
+        Vec2f lTh, rTh, lKn, rKn, lAn, rAn;
     }; // 0x7C (124 bytes)
 
     struct PlayerData {
-        char         headNamePad[100]; // +0x00..+0x63
-        char         playerName[100];  // +0x64..+0xC7 (resp + 0x7C..0xDF)
-        int32_t      teamID;           // +0xC8 (resp + 0xE0)
-        float        health;           // +0xCC (resp + 0xE4)
-        float        distance;         // +0xD0 (resp + 0xE8)
-        uint8_t      isBot;            // +0xD4 (resp + 0xEC)
+        char         headNamePad[100];
+        char         playerName[100];
+        int32_t      teamID;
+        float        health;
+        float        distance;
+        uint8_t      isBot;
         uint8_t      pad0[3];
-        Vec3f        headLocation;     // +0xD8 (resp + 0xF0..0xFB)
-        PlayerWeapon weapon;           // +0xE4 (resp + 0xFC..0x107)
-        PlayerBone   bone;             // +0xF0 (resp + 0x108..0x183)
+        Vec3f        headLocation;
+        PlayerWeapon weapon;
+        PlayerBone   bone;
     }; // 0x16C (364 bytes)
 
     struct VehicleData {
-        char  vehicleName[50]; // +0x00..+0x31
-        uint8_t pad[2];        // +0x32..+0x33
-        float distance;        // +0x34
-        Vec3f location;        // +0x38..+0x43 (z == 1.0f -> behind camera)
+        char    vehicleName[50];
+        uint8_t pad[2];
+        float   distance;
+        Vec3f   location;
     }; // 0x44 (68 bytes)
 
     struct ItemData {
-        char  itemName[50];    // +0x00..+0x31
-        uint8_t pad[2];        // +0x32..+0x33
-        float distance;        // +0x34
-        Vec3f location;        // +0x38..+0x43 (z == 1.0f -> behind camera)
+        char    itemName[50];
+        uint8_t pad[2];
+        float   distance;
+        Vec3f   location;
     }; // 0x44 (68 bytes)
 
     struct GrenadeData {
-        int32_t type;          // +0x00
-        float   distance;      // +0x04
-        Vec3f   location;      // +0x08..+0x13 (z == 1.0f -> offscreen warning)
+        int32_t type;
+        float   distance;
+        Vec3f   location;
     }; // 0x14 (20 bytes)
 
     struct Response {
-        uint8_t     success;               // +0x00
-        uint8_t     pad[3];                // +0x01..+0x03
-        int32_t     playerCount;           // +0x04
-        int32_t     vehicleCount;          // +0x08
-        int32_t     itemsCount;            // +0x0C
-        int32_t     grenadeCount;          // +0x10
-        float       fov;                   // +0x14
-        PlayerData  players[MAX_PLAYERS];  // +0x18     (36,400 bytes)
-        VehicleData vehicles[MAX_VEHICLES];// +0x8E48   ( 3,400 bytes)
-        ItemData    items[MAX_ITEMS];      // +0x9B90   (27,200 bytes)
-        GrenadeData grenades[MAX_GRENADES];// +0x105D0  (   200 bytes)
+        uint8_t     success;
+        uint8_t     pad[3];
+        int32_t     playerCount;
+        int32_t     vehicleCount;
+        int32_t     itemsCount;
+        int32_t     grenadeCount;
+        float       fov;
+        PlayerData  players[MAX_PLAYERS];
+        VehicleData vehicles[MAX_VEHICLES];
+        ItemData    items[MAX_ITEMS];
+        GrenadeData grenades[MAX_GRENADES];
     }; // 0x10698 (67,224 bytes)
 #pragma pack(pop)
 
@@ -145,12 +133,11 @@ namespace OmegaProto {
     static_assert(sizeof(Response)    == 0x10698, "OmegaProto::Response must be 67,224 bytes");
 }
 
-// Cryonex V1.5 active frame protocol over randomized abstract Unix Domain Socket
+// Cryonex V1.6 active frame protocol over per-session randomized abstract Unix Domain Socket
 namespace Proto {
-    // Neutral fallback abstract socket name (overridden at runtime with per-session random token)
     inline constexpr const char* UNIX_SOCKET_NAME = "a9c4e71b3d08f2";
     inline constexpr uint16_t PORT = 27015;
-    inline constexpr uint32_t MAGIC = 0x43583135; // "CX15"
+    inline constexpr uint32_t MAGIC = 0x43583136; // "CX16"
     inline constexpr int MAX_PLAYERS  = 64;
     inline constexpr int MAX_VEHICLES = 32;
     inline constexpr int MAX_ITEMS    = 160;
@@ -163,10 +150,15 @@ namespace Proto {
         STATUS_GAME_NOT_FOUND  = 2,
         STATUS_UE4_NOT_FOUND   = 3,
         STATUS_VMATRIX_INVALID = 4,
+        STATUS_NO_PERMISSION   = 5,
+    };
+
+    enum FrameFlagBits : uint32_t {
+        FLAG_LOCAL_FIRING = 1u << 0,
+        FLAG_LOCAL_ADS    = 1u << 1,
     };
 
 #pragma pack(push, 1)
-    // Client -> Daemon control packet (exact 52-byte OmegaProto::Request layout)
     using ClientRequest = OmegaProto::Request;
 
     struct PlayerData {
@@ -178,7 +170,7 @@ namespace Proto {
         int32_t team;
         uint8_t isBot;
         uint8_t isKnocked;
-        char name[22];       // UTF-8 player name (null-terminated)
+        char name[22];       // Null-terminated sanitized ASCII/UTF-8 player name
         float boneX[BONE_COUNT];
         float boneY[BONE_COUNT];
         uint8_t hasBones;
@@ -187,8 +179,12 @@ namespace Proto {
         uint16_t boneMask;
         uint8_t isBehind;    // 1=Behind camera (360 Alert), 0=Front hemisphere
         int16_t weaponAmmo;  // Current bullets in clip (-1 if unknown/melee)
-        uint8_t pad0;
-    }; // 196 bytes
+        uint8_t isVisible;   // 1=Recently rendered on screen (LOS heuristic)
+        float leadX;         // Screen-projected ballistic lead X (0 if stationary/N/A)
+        float leadY;         // Screen-projected ballistic lead Y (0 if stationary/N/A)
+        float radarX;        // Relative right offset in meters for 2D Mini-Radar
+        float radarY;        // Relative forward offset in meters for 2D Mini-Radar
+    }; // 212 bytes
 
     struct WorldObject {
         float x;
@@ -213,14 +209,15 @@ namespace Proto {
         uint32_t itemCount;
         uint32_t grenadeCount;
         float    fov;
+        uint32_t frameFlags; // Bitmask: FLAG_LOCAL_FIRING | FLAG_LOCAL_ADS
         PlayerData  players[MAX_PLAYERS];
         WorldObject vehicles[MAX_VEHICLES];
         WorldObject items[MAX_ITEMS];
         WorldObject grenades[MAX_GRENADES];
-    }; // 28 + (64*196) + (32*48) + (160*48) + (16*48) = 22,556 bytes
+    }; // 32 + (64*212) + (32*48) + (160*48) + (16*48) = 23,584 bytes
 #pragma pack(pop)
 
-    static_assert(sizeof(PlayerData)  == 196,   "Proto::PlayerData must be 196 bytes");
+    static_assert(sizeof(PlayerData)  == 212,   "Proto::PlayerData must be 212 bytes");
     static_assert(sizeof(WorldObject) == 48,    "Proto::WorldObject must be 48 bytes");
-    static_assert(sizeof(FramePacket) == 22556, "Proto::FramePacket must be 22556 bytes");
+    static_assert(sizeof(FramePacket) == 23584, "Proto::FramePacket must be 23584 bytes");
 }

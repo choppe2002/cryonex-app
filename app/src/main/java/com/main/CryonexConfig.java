@@ -5,10 +5,15 @@ import android.content.SharedPreferences;
 import android.graphics.Color;
 
 /**
- * Cryonex V1.4 central configuration — synchronized with cryonex_v14_design.json.
+ * Cryonex V1.6 central configuration — persisted in SharedPreferences.
  */
 public final class CryonexConfig {
     private static final String PREFS = "cryonex_v14_cfg";
+
+    // Execution modes
+    public static final int MODE_ROOT    = 0;
+    public static final int MODE_VM      = 1;
+    public static final int MODE_SANDBOX = 2;
 
     // 1. Visual Settings
     public static volatile boolean showBox = true;
@@ -23,8 +28,11 @@ public final class CryonexConfig {
     public static volatile boolean hpBarTop = true;
     public static volatile boolean showDistance = true;
     public static volatile boolean showPlayerName = true;
+    public static volatile boolean showTeamBadge = true;
     public static volatile boolean showEnemyWeapon = true;
     public static volatile boolean showAlert360 = true;
+    public static volatile boolean showVisibleHighlight = true;
+    public static volatile boolean showGrenadeBanner = true;
     public static volatile boolean fightMode = false;
     public static volatile boolean ignoreBotBox = false;
     public static volatile boolean ignoreBotSkeleton = false;
@@ -32,12 +40,18 @@ public final class CryonexConfig {
     public static volatile boolean ignoreBotHealth = false;
     public static volatile float maxDistance = 400f;
 
-    // 2. Color Settings (from cryonex_v14_design.json)
+    // 2. Tactical 2D Mini-Radar Settings
+    public static volatile boolean showRadar = true;
+    public static volatile float radarRange = 150f;
+    public static volatile int radarSize = 132;
+
+    // 3. Color Settings
     public static volatile int colorAccent   = Color.parseColor("#FF38BDF8");
-    public static volatile int colorMenuBg   = Color.parseColor("#F212141C");
-    public static volatile int colorHudPly   = Color.parseColor("#E61CBA3C");
+    public static volatile int colorMenuBg   = Color.parseColor("#F20E1320");
+    public static volatile int colorHudPly   = Color.parseColor("#E616A34A");
     public static volatile int colorHudBot   = Color.parseColor("#E61E293B");
     public static volatile int colorBox      = Color.WHITE;
+    public static volatile int colorVisible  = Color.parseColor("#FFFACC15");
     public static volatile int colorBot      = Color.parseColor("#FF4ADE80");
     public static volatile int colorAlert    = Color.parseColor("#FFF87171");
     public static volatile int colorRare     = Color.parseColor("#FFFF3838");
@@ -48,7 +62,7 @@ public final class CryonexConfig {
     public static volatile int colorItem     = Color.parseColor("#FFC48AFF");
     public static volatile int colorVehicle  = Color.parseColor("#FF38BDF8");
 
-    // 3. Item Settings
+    // 4. Item Settings
     public static volatile boolean showItems = true;
     public static volatile boolean showItemIcons = true;
     public static volatile boolean showItemNames = true;
@@ -58,19 +72,20 @@ public final class CryonexConfig {
     public static volatile boolean showArmor = true;
     public static volatile float itemMaxDistance = 150f;
 
-    // 4. Vehicle Settings
+    // 5. Vehicle Settings
     public static volatile boolean showVehicles = true;
     public static volatile boolean showVehicleStatus = true;
     public static volatile boolean showPassengerCount = true;
     public static volatile float vehicleMaxDistance = 350f;
 
-    // 5. Performance & Stability Settings
+    // 6. Performance & Stability Settings
     public static volatile int targetFps = 60;
     public static volatile boolean antiFlickerHold = true;
     public static volatile boolean smoothTracking = true;
     public static volatile boolean demoMode = false;
+    public static volatile int execMode = MODE_ROOT;
 
-    // 6. UI Settings
+    // 7. UI Settings
     public static volatile boolean showHudTop = true;
     public static volatile boolean showFps = true;
     public static volatile boolean showCrosshair = false;
@@ -78,25 +93,31 @@ public final class CryonexConfig {
     public static volatile float crosshairSize = 10f;
     public static volatile int menuOpacity = 95;
 
-    // 7. FOV Target Overlay Settings (visual only, no input injection)
+    // 8. Aiming & Target Tracking Overlay Settings (Visual + Offline Sandbox Simulation)
     public static volatile boolean aimVisualEnabled = false;
     public static volatile boolean aimShowFov = true;
     public static volatile boolean aimShowLine = true;
-    public static volatile int aimTargetBone = 0; // 0=Head, 1=Chest, 2=Knee
-    public static volatile float aimFovRadius = 140f;
+    public static volatile boolean aimShowLead = true;
+    public static volatile boolean aimShowTelemetry = true;
+    public static volatile boolean aimQuickWidget = false;
+    public static volatile int aimTargetBone = 0;   // 0=Head, 1=Chest, 2=Pelvis, 3=Knee
+    public static volatile int aimPriority = 0;     // 0=Crosshair, 1=Distance, 2=Low HP
+    public static volatile int aimTriggerMode = 0;  // 0=Always, 1=Firing, 2=ADS, 3=ADS+Fire
+    public static volatile int aimSmoothness = 5;   // 1 (instant) .. 20 (ultra smooth)
+    public static volatile float aimFovRadius = 150f;
     public static volatile float aimMaxDist = 250f;
     public static volatile boolean aimIgnoreKnocked = true;
     public static volatile boolean aimIgnoreBots = false;
 
     public static final int[] PALETTE = {
             Color.WHITE,
-            Color.parseColor("#FF4ADE80"), // Green
-            Color.parseColor("#FFFF3838"), // Red
-            Color.parseColor("#FFC48AFF"), // Purple
-            Color.parseColor("#FF38BDF8"), // Cyan
-            Color.parseColor("#FFFACC15"), // Yellow
-            Color.parseColor("#FFFB923C"), // Orange
-            Color.parseColor("#FFC0C5CE")  // Silver
+            Color.parseColor("#FF4ADE80"), // Emerald
+            Color.parseColor("#FFFF3838"), // Crimson
+            Color.parseColor("#FFC48AFF"), // Violet
+            Color.parseColor("#FF38BDF8"), // Electric Cyan
+            Color.parseColor("#FFFACC15"), // Amber Yellow
+            Color.parseColor("#FFFB923C"), // Sunset Orange
+            Color.parseColor("#FF94A3B8")  // Slate Silver
     };
 
     private CryonexConfig() {}
@@ -115,8 +136,11 @@ public final class CryonexConfig {
         hpBarTop = p.getBoolean("hpBarTop", true);
         showDistance = p.getBoolean("showDistance", true);
         showPlayerName = p.getBoolean("showPlayerName", true);
+        showTeamBadge = p.getBoolean("showTeamBadge", true);
         showEnemyWeapon = p.getBoolean("showEnemyWeapon", true);
         showAlert360 = p.getBoolean("showAlert360", true);
+        showVisibleHighlight = p.getBoolean("showVisibleHighlight", true);
+        showGrenadeBanner = p.getBoolean("showGrenadeBanner", true);
         fightMode = p.getBoolean("fightMode", false);
         ignoreBotBox = p.getBoolean("ignoreBotBox", false);
         ignoreBotSkeleton = p.getBoolean("ignoreBotSkeleton", false);
@@ -124,7 +148,12 @@ public final class CryonexConfig {
         ignoreBotHealth = p.getBoolean("ignoreBotHealth", false);
         maxDistance = p.getFloat("maxDistance", 400f);
 
+        showRadar = p.getBoolean("showRadar", true);
+        radarRange = p.getFloat("radarRange", 150f);
+        radarSize = p.getInt("radarSize", 132);
+
         colorBox = p.getInt("colorBox", Color.WHITE);
+        colorVisible = p.getInt("colorVisible", Color.parseColor("#FFFACC15"));
         colorBot = p.getInt("colorBot", Color.parseColor("#FF4ADE80"));
         colorLine = p.getInt("colorLine", Color.parseColor("#FF4ADE80"));
         colorHead = p.getInt("colorHead", Color.WHITE);
@@ -152,6 +181,7 @@ public final class CryonexConfig {
         antiFlickerHold = p.getBoolean("antiFlickerHold", true);
         smoothTracking = p.getBoolean("smoothTracking", true);
         demoMode = p.getBoolean("demoMode", false);
+        execMode = p.getInt("execMode", MODE_ROOT);
 
         showHudTop = p.getBoolean("showHudTop", true);
         showFps = p.getBoolean("showFps", true);
@@ -163,8 +193,14 @@ public final class CryonexConfig {
         aimVisualEnabled = p.getBoolean("aimVisualEnabled", false);
         aimShowFov = p.getBoolean("aimShowFov", true);
         aimShowLine = p.getBoolean("aimShowLine", true);
+        aimShowLead = p.getBoolean("aimShowLead", true);
+        aimShowTelemetry = p.getBoolean("aimShowTelemetry", true);
+        aimQuickWidget = p.getBoolean("aimQuickWidget", false);
         aimTargetBone = p.getInt("aimTargetBone", 0);
-        aimFovRadius = p.getFloat("aimFovRadius", 140f);
+        aimPriority = p.getInt("aimPriority", 0);
+        aimTriggerMode = p.getInt("aimTriggerMode", 0);
+        aimSmoothness = p.getInt("aimSmoothness", 5);
+        aimFovRadius = p.getFloat("aimFovRadius", 150f);
         aimMaxDist = p.getFloat("aimMaxDist", 250f);
         aimIgnoreKnocked = p.getBoolean("aimIgnoreKnocked", true);
         aimIgnoreBots = p.getBoolean("aimIgnoreBots", false);
@@ -184,15 +220,22 @@ public final class CryonexConfig {
                 .putBoolean("hpBarTop", hpBarTop)
                 .putBoolean("showDistance", showDistance)
                 .putBoolean("showPlayerName", showPlayerName)
+                .putBoolean("showTeamBadge", showTeamBadge)
                 .putBoolean("showEnemyWeapon", showEnemyWeapon)
                 .putBoolean("showAlert360", showAlert360)
+                .putBoolean("showVisibleHighlight", showVisibleHighlight)
+                .putBoolean("showGrenadeBanner", showGrenadeBanner)
                 .putBoolean("fightMode", fightMode)
                 .putBoolean("ignoreBotBox", ignoreBotBox)
                 .putBoolean("ignoreBotSkeleton", ignoreBotSkeleton)
                 .putBoolean("ignoreBotLine", ignoreBotLine)
                 .putBoolean("ignoreBotHealth", ignoreBotHealth)
                 .putFloat("maxDistance", maxDistance)
+                .putBoolean("showRadar", showRadar)
+                .putFloat("radarRange", radarRange)
+                .putInt("radarSize", radarSize)
                 .putInt("colorBox", colorBox)
+                .putInt("colorVisible", colorVisible)
                 .putInt("colorBot", colorBot)
                 .putInt("colorLine", colorLine)
                 .putInt("colorHead", colorHead)
@@ -217,6 +260,7 @@ public final class CryonexConfig {
                 .putBoolean("antiFlickerHold", antiFlickerHold)
                 .putBoolean("smoothTracking", smoothTracking)
                 .putBoolean("demoMode", demoMode)
+                .putInt("execMode", execMode)
                 .putBoolean("showHudTop", showHudTop)
                 .putBoolean("showFps", showFps)
                 .putBoolean("showCrosshair", showCrosshair)
@@ -226,12 +270,86 @@ public final class CryonexConfig {
                 .putBoolean("aimVisualEnabled", aimVisualEnabled)
                 .putBoolean("aimShowFov", aimShowFov)
                 .putBoolean("aimShowLine", aimShowLine)
+                .putBoolean("aimShowLead", aimShowLead)
+                .putBoolean("aimShowTelemetry", aimShowTelemetry)
+                .putBoolean("aimQuickWidget", aimQuickWidget)
                 .putInt("aimTargetBone", aimTargetBone)
+                .putInt("aimPriority", aimPriority)
+                .putInt("aimTriggerMode", aimTriggerMode)
+                .putInt("aimSmoothness", aimSmoothness)
                 .putFloat("aimFovRadius", aimFovRadius)
                 .putFloat("aimMaxDist", aimMaxDist)
                 .putBoolean("aimIgnoreKnocked", aimIgnoreKnocked)
                 .putBoolean("aimIgnoreBots", aimIgnoreBots)
                 .apply();
+    }
+
+    public static void applyPresetClean(Context ctx) {
+        showBox = true;
+        cornerBox = true;
+        boxFill = false;
+        showSkeleton = true;
+        showLine = false;
+        showHead = true;
+        showHealth = true;
+        showPlayerName = true;
+        showTeamBadge = true;
+        showEnemyWeapon = false;
+        showAlert360 = true;
+        showVisibleHighlight = true;
+        showRadar = true;
+        fightMode = false;
+        showItems = true;
+        showItemIcons = true;
+        showItemNames = false;
+        showVehicles = true;
+        save(ctx);
+    }
+
+    public static void applyPresetCombat(Context ctx) {
+        showBox = true;
+        cornerBox = true;
+        boxFill = false;
+        showSkeleton = true;
+        showLine = true;
+        showHead = true;
+        showHealth = true;
+        showPlayerName = true;
+        showTeamBadge = true;
+        showEnemyWeapon = true;
+        showAlert360 = true;
+        showVisibleHighlight = true;
+        showRadar = true;
+        fightMode = true;
+        aimVisualEnabled = true;
+        aimShowFov = true;
+        aimShowLine = true;
+        aimShowLead = true;
+        save(ctx);
+    }
+
+    public static void applyPresetFullIntel(Context ctx) {
+        showBox = true;
+        cornerBox = false;
+        boxFill = true;
+        showSkeleton = true;
+        showLine = true;
+        showHead = true;
+        showHealth = true;
+        showPlayerName = true;
+        showTeamBadge = true;
+        showEnemyWeapon = true;
+        showAlert360 = true;
+        showVisibleHighlight = true;
+        showRadar = true;
+        fightMode = false;
+        showItems = true;
+        showItemIcons = true;
+        showItemNames = true;
+        showVehicles = true;
+        showVehicleStatus = true;
+        showPassengerCount = true;
+        save(ctx);
     }
 
     public static void reset(Context ctx) {

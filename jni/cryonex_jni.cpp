@@ -1,7 +1,8 @@
-// CryonexApp/jni/cryonex_jni.cpp — JNI bridge (randomized Unix socket, Omega ClientRequest sync, 360 Alert)
+// CryonexApp/jni/cryonex_jni.cpp — Cryonex V1.6 JNI bridge (thread-safe lifecycle, zero-leak cached arrays, sanitized UTF-8, instant ClientRequest sync)
 #include <jni.h>
 #include <android/log.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -41,10 +42,12 @@ struct EspSettings {
     std::atomic<bool> espFovCircle{false};
     std::atomic<bool> espAlert360{true};
     std::atomic<bool> fightMode{false};
+    std::atomic<bool> antiFlickerHold{true};
+    std::atomic<bool> smoothTracking{true};
 
-    // UI/overlay state only (no live memory-write or input injection)
-    std::atomic<int> aimbotFov{120};
-    std::atomic<int> aimRange{150};
+    // Overlay targeting state (read-only external telemetry; no live game memory writes or touch injection)
+    std::atomic<int> aimbotFov{140};
+    std::atomic<int> aimRange{250};
     std::atomic<int> aimTarget{0};
     std::atomic<int> aimWhen{0};
     std::atomic<int> aimBy{0};
@@ -52,11 +55,14 @@ struct EspSettings {
 
 EspSettings gSettings;
 
+std::mutex gLifecycleMutex;
 std::mutex gSockNameMutex;
 std::string gSocketName{Proto::UNIX_SOCKET_NAME};
 
+// Double-buffered frame handoff minimizes lock hold time between ReceiverLoop and UI DrawESP
 std::mutex gFrameMutex;
-Proto::FramePacket gLatestFrame{};
+Proto::FramePacket gFrames[2]{};
+int gReadIdx = 0;
 std::atomic<bool> gHasFrame{false};
 std::atomic<int> gConnStatus{-1};
 std::atomic<bool> gRunning{false};
@@ -83,6 +89,10 @@ void SendClientRequest(int fd, int screenW, int screenH) {
     req.options.aimbotMode = gSettings.aimTarget.load();
     req.options.openState = gSettings.espFovCircle.load() ? 0 : -1;
     req.options.aimingState = gSettings.aimWhen.load();
+    uint8_t traceFlags = 0x80u; // non-zero sentinel indicating valid bitflags
+    if (gSettings.smoothTracking.load()) traceFlags |= 0x01u;
+    if (gSettings.antiFlickerHold.load()) traceFlags |= 0x02u;
+    req.options.tracingStatus = traceFlags;
     req.options.priority = gSettings.aimBy.load();
     req.options.aimingRange = gSettings.aimbotFov.load();
     req.screenWidth = screenW;
@@ -90,9 +100,46 @@ void SendClientRequest(int fd, int screenW, int screenH) {
     (void)send(fd, &req, sizeof(req), MSG_NOSIGNAL | MSG_DONTWAIT);
 }
 
+void NotifySettingsChanged() {
+    int fd = gSockFd.load();
+    int sw = gLastScreenW.load();
+    int sh = gLastScreenH.load();
+    if (fd >= 0 && sw > 0 && sh > 0) {
+        SendClientRequest(fd, sw, sh);
+    }
+}
+
+// Guarantees strict null-terminated ASCII/Modified-UTF8 safety so ART NewStringUTF NEVER aborts
+void SanitizeString(const char* src, size_t srcCap, char* dst, size_t dstCap, const char* fallback) {
+    if (dstCap == 0) return;
+    size_t pos = 0;
+    if (src) {
+        for (size_t i = 0; i < srcCap && pos + 1 < dstCap; ++i) {
+            unsigned char c = static_cast<unsigned char>(src[i]);
+            if (c == 0) break;
+            if (c >= 32 && c < 127) {
+                dst[pos++] = static_cast<char>(c);
+            } else if (c >= 128) {
+                dst[pos++] = '?';
+            }
+        }
+    }
+    if (pos == 0 && fallback) {
+        strncpy(dst, fallback, dstCap - 1);
+        dst[dstCap - 1] = '\0';
+        return;
+    }
+    dst[pos] = '\0';
+}
+
 int ConnectUnixDaemon() {
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return -1;
+
+    struct timeval tv{};
+    tv.tv_sec = 2;
+    tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
     std::string sockName;
     {
@@ -117,14 +164,13 @@ int ConnectUnixDaemon() {
 }
 
 void ReceiverLoop() {
-    Proto::FramePacket tmp{};
     int emptyHold = 0;
 
     while (gRunning.load()) {
         int fd = ConnectUnixDaemon();
         if (fd < 0) {
             gConnStatus.store(-1);
-            usleep(200000);
+            usleep(180000);
             continue;
         }
         gSockFd.store(fd);
@@ -137,6 +183,8 @@ void ReceiverLoop() {
         }
 
         while (gRunning.load()) {
+            int writeIdx = 1 - gReadIdx;
+            Proto::FramePacket& tmp = gFrames[writeIdx];
             if (!RecvAll(fd, &tmp, sizeof(tmp))) {
                 break;
             }
@@ -144,27 +192,33 @@ void ReceiverLoop() {
                 continue;
             }
 
-            {
-                std::lock_guard<std::mutex> lk(gFrameMutex);
-                // Anti-flicker hold: survive transient STATUS_VMATRIX_INVALID or brief 0-player spikes
-                if (tmp.status != Proto::STATUS_OK && gHasFrame.load() &&
-                    gLatestFrame.status == Proto::STATUS_OK && emptyHold < 16) {
-                    emptyHold++;
-                } else if (tmp.status == Proto::STATUS_OK && tmp.playerCount == 0 &&
-                    gHasFrame.load() && gLatestFrame.playerCount > 0 && emptyHold < 18) {
-                    emptyHold++;
-                    gLatestFrame.vehicleCount = tmp.vehicleCount;
-                    memcpy(gLatestFrame.vehicles, tmp.vehicles, sizeof(tmp.vehicles));
-                    gLatestFrame.itemCount = tmp.itemCount;
-                    memcpy(gLatestFrame.items, tmp.items, sizeof(tmp.items));
-                    gLatestFrame.grenadeCount = tmp.grenadeCount;
-                    memcpy(gLatestFrame.grenades, tmp.grenades, sizeof(tmp.grenades));
-                } else {
-                    emptyHold = 0;
-                    gLatestFrame = tmp;
-                    gHasFrame.store(true);
-                    gConnStatus.store(static_cast<int>(tmp.status));
-                }
+            const bool holdEnabled = gSettings.antiFlickerHold.load();
+            const int maxHold = holdEnabled ? 24 : 0;
+
+            std::lock_guard<std::mutex> lk(gFrameMutex);
+            Proto::FramePacket& cur = gFrames[gReadIdx];
+            // Never hold stale players if permission denied or game exited
+            bool fatalStatus = (tmp.status == Proto::STATUS_GAME_NOT_FOUND ||
+                                tmp.status == Proto::STATUS_NO_PERMISSION);
+
+            if (!fatalStatus && tmp.status != Proto::STATUS_OK && gHasFrame.load() &&
+                cur.status == Proto::STATUS_OK && emptyHold < maxHold) {
+                emptyHold++;
+            } else if (tmp.status == Proto::STATUS_OK && tmp.playerCount == 0 &&
+                       gHasFrame.load() && cur.playerCount > 0 && emptyHold < maxHold) {
+                emptyHold++;
+                cur.vehicleCount = tmp.vehicleCount;
+                memcpy(cur.vehicles, tmp.vehicles, sizeof(tmp.vehicles));
+                cur.itemCount = tmp.itemCount;
+                memcpy(cur.items, tmp.items, sizeof(tmp.items));
+                cur.grenadeCount = tmp.grenadeCount;
+                memcpy(cur.grenades, tmp.grenades, sizeof(tmp.grenades));
+                cur.frameFlags = tmp.frameFlags;
+            } else {
+                emptyHold = 0;
+                gReadIdx = writeIdx;
+                gHasFrame.store(true);
+                gConnStatus.store(static_cast<int>(tmp.status));
             }
         }
 
@@ -177,7 +231,7 @@ void ReceiverLoop() {
     }
 }
 
-struct CachedMethods {
+struct CachedJni {
     jmethodID drawHud{nullptr};
     jmethodID drawPlayer{nullptr};
     jmethodID drawAlert360{nullptr};
@@ -187,44 +241,74 @@ struct CachedMethods {
     jmethodID drawCircle{nullptr};
     jmethodID getWidth{nullptr};
     jmethodID getHeight{nullptr};
+    jfloatArray boneXGlobal{nullptr};
+    jfloatArray boneYGlobal{nullptr};
     bool initialized{false};
 };
 
-CachedMethods gMethods;
+CachedJni gJni;
 
-void EnsureMethods(JNIEnv* env, jobject espView) {
-    if (gMethods.initialized) return;
+jmethodID SafeGetMethod(JNIEnv* env, jclass cls, const char* name, const char* sig) {
+    jmethodID id = env->GetMethodID(cls, name, sig);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return nullptr;
+    }
+    return id;
+}
+
+void EnsureJni(JNIEnv* env, jobject espView) {
+    if (gJni.initialized) return;
     jclass cls = env->GetObjectClass(espView);
     if (!cls) return;
-    gMethods.drawHud = env->GetMethodID(cls, "DrawHud", "(Landroid/graphics/Canvas;III)V");
-    gMethods.drawPlayer = env->GetMethodID(
-        cls, "DrawPlayer",
-        "(Landroid/graphics/Canvas;FFFFFIZZILjava/lang/String;Ljava/lang/String;[F[FII)V");
-    gMethods.drawAlert360 = env->GetMethodID(
-        cls, "DrawAlert360",
-        "(Landroid/graphics/Canvas;FFFZZ)V");
-    gMethods.drawVehicle = env->GetMethodID(
-        cls, "DrawVehicle",
+
+    gJni.drawHud = SafeGetMethod(env, cls, "DrawHud", "(Landroid/graphics/Canvas;IIII)V");
+    gJni.drawPlayer = SafeGetMethod(
+        env, cls, "DrawPlayer",
+        "(Landroid/graphics/Canvas;FFFFFIZZILjava/lang/String;Ljava/lang/String;[F[FIIZFFFF)V");
+    gJni.drawAlert360 = SafeGetMethod(
+        env, cls, "DrawAlert360",
+        "(Landroid/graphics/Canvas;FFFZZFF)V");
+    gJni.drawVehicle = SafeGetMethod(
+        env, cls, "DrawVehicle",
         "(Landroid/graphics/Canvas;Ljava/lang/String;FFFFFII)V");
-    gMethods.drawItem = env->GetMethodID(
-        cls, "DrawItem",
+    gJni.drawItem = SafeGetMethod(
+        env, cls, "DrawItem",
         "(Landroid/graphics/Canvas;Ljava/lang/String;IIFFF)V");
-    gMethods.drawGrenade = env->GetMethodID(
-        cls, "DrawGrenade",
+    gJni.drawGrenade = SafeGetMethod(
+        env, cls, "DrawGrenade",
         "(Landroid/graphics/Canvas;Ljava/lang/String;FFF)V");
-    gMethods.drawCircle = env->GetMethodID(
-        cls, "DrawCircle",
+    gJni.drawCircle = SafeGetMethod(
+        env, cls, "DrawCircle",
         "(Landroid/graphics/Canvas;IIIIFFFF)V");
-    gMethods.getWidth = env->GetMethodID(cls, "getWidth", "()I");
-    gMethods.getHeight = env->GetMethodID(cls, "getHeight", "()I");
+    gJni.getWidth = SafeGetMethod(env, cls, "getWidth", "()I");
+    gJni.getHeight = SafeGetMethod(env, cls, "getHeight", "()I");
     env->DeleteLocalRef(cls);
-    gMethods.initialized = true;
+
+    if (!gJni.boneXGlobal) {
+        jfloatArray localX = env->NewFloatArray(Proto::BONE_COUNT);
+        if (localX) {
+            gJni.boneXGlobal = static_cast<jfloatArray>(env->NewGlobalRef(localX));
+            env->DeleteLocalRef(localX);
+        }
+    }
+    if (!gJni.boneYGlobal) {
+        jfloatArray localY = env->NewFloatArray(Proto::BONE_COUNT);
+        if (localY) {
+            gJni.boneYGlobal = static_cast<jfloatArray>(env->NewGlobalRef(localY));
+            env->DeleteLocalRef(localY);
+        }
+    }
+
+    if (gJni.drawHud && gJni.drawPlayer && gJni.getWidth && gJni.getHeight) {
+        gJni.initialized = true;
+    }
 }
 
 void DrawESP(JNIEnv* env, jobject espView, jobject canvas) {
-    EnsureMethods(env, espView);
-    int screenW = gMethods.getWidth ? env->CallIntMethod(espView, gMethods.getWidth) : 0;
-    int screenH = gMethods.getHeight ? env->CallIntMethod(espView, gMethods.getHeight) : 0;
+    EnsureJni(env, espView);
+    int screenW = gJni.getWidth ? env->CallIntMethod(espView, gJni.getWidth) : 0;
+    int screenH = gJni.getHeight ? env->CallIntMethod(espView, gJni.getHeight) : 0;
     if (screenW <= 0 || screenH <= 0) return;
 
     if (screenW != gLastScreenW.load() || screenH != gLastScreenH.load()) {
@@ -234,34 +318,25 @@ void DrawESP(JNIEnv* env, jobject espView, jobject canvas) {
         if (fd >= 0) SendClientRequest(fd, screenW, screenH);
     }
 
-    if (gSettings.espFovCircle.load() && gMethods.drawCircle) {
-        float fov = static_cast<float>(gSettings.aimbotFov.load());
-        if (fov >= 20.0f && fov <= 600.0f) {
-            env->CallVoidMethod(espView, gMethods.drawCircle, canvas,
-                                200, 56, 189, 248, 2.2f,
-                                screenW * 0.5f, screenH * 0.5f, fov);
-        }
-    }
-
-    Proto::FramePacket pkt{};
+    static thread_local Proto::FramePacket pkt{};
     bool hasFrame = false;
     int connSt = gConnStatus.load();
     {
         std::lock_guard<std::mutex> lk(gFrameMutex);
         if (gHasFrame.load()) {
-            pkt = gLatestFrame;
+            pkt = gFrames[gReadIdx];
             hasFrame = true;
         }
     }
 
     if (!hasFrame || pkt.status != Proto::STATUS_OK) {
-        if (gMethods.drawHud) {
-            env->CallVoidMethod(espView, gMethods.drawHud, canvas, connSt, 0, 0);
+        if (gJni.drawHud) {
+            env->CallVoidMethod(espView, gJni.drawHud, canvas, connSt, 0, 0, 0);
+            if (env->ExceptionCheck()) env->ExceptionClear();
         }
         return;
     }
 
-    // Count ALL nearby 360-degree enemies (front + behind camera) so HUD never drops when turning!
     uint32_t pCount = pkt.playerCount <= Proto::MAX_PLAYERS ? pkt.playerCount : Proto::MAX_PLAYERS;
     int realPlayers = 0;
     int botPlayers = 0;
@@ -270,108 +345,163 @@ void DrawESP(JNIEnv* env, jobject espView, jobject canvas) {
         else realPlayers++;
     }
 
-    if (gMethods.drawHud) {
-        env->CallVoidMethod(espView, gMethods.drawHud, canvas, 0, realPlayers, botPlayers);
+    if (gJni.drawHud) {
+        env->CallVoidMethod(espView, gJni.drawHud, canvas, 0, realPlayers, botPlayers,
+                            static_cast<jint>(pkt.frameFlags));
+        if (env->ExceptionCheck()) env->ExceptionClear();
     }
 
+    char safeBuf1[32]{};
+    char safeBuf2[32]{};
+
     // 1. Grenades (always active even in Fight Mode)
-    if (gSettings.espGrenadeWarning.load() && gMethods.drawGrenade) {
+    if (gSettings.espGrenadeWarning.load() && gJni.drawGrenade) {
         uint32_t gCount = pkt.grenadeCount <= Proto::MAX_GRENADES ? pkt.grenadeCount : Proto::MAX_GRENADES;
-        for (uint32_t i = 0; i < gCount; ++i) {
-            const auto& gr = pkt.grenades[i];
-            if (!std::isfinite(gr.x) || !std::isfinite(gr.y)) continue;
-            float gx = gr.x;
-            float gy = gr.y;
-            if (gr.isBehind) {
-                gx = screenW * 0.5f;
-                gy = screenH * 0.16f + static_cast<float>(i) * 28.0f;
+        if (gCount > 0 && env->PushLocalFrame(32) == 0) {
+            for (uint32_t i = 0; i < gCount; ++i) {
+                const auto& gr = pkt.grenades[i];
+                if (!std::isfinite(gr.x) || !std::isfinite(gr.y)) continue;
+                float gx = gr.x;
+                float gy = gr.y;
+                if (gr.isBehind) {
+                    gx = screenW * 0.5f;
+                    gy = screenH * 0.16f + static_cast<float>(i) * 28.0f;
+                }
+                SanitizeString(gr.label, sizeof(gr.label), safeBuf1, sizeof(safeBuf1), "GRENADE");
+                jstring jlbl = env->NewStringUTF(safeBuf1);
+                if (jlbl) {
+                    env->CallVoidMethod(espView, gJni.drawGrenade, canvas, jlbl, gr.dist, gx, gy);
+                    env->DeleteLocalRef(jlbl);
+                }
+                if (env->ExceptionCheck()) env->ExceptionClear();
             }
-            jstring jlbl = env->NewStringUTF(gr.label[0] ? gr.label : "GRENADE");
-            env->CallVoidMethod(espView, gMethods.drawGrenade, canvas, jlbl, gr.dist, gx, gy);
-            env->DeleteLocalRef(jlbl);
+            env->PopLocalFrame(nullptr);
         }
     }
 
     bool fightMode = gSettings.fightMode.load();
 
-    // 2. Vehicles (hidden when Fight Mode is active)
-    if (!fightMode && gSettings.espVehicle.load() && gMethods.drawVehicle) {
+    // 2. Vehicles (hidden in Fight Mode)
+    if (!fightMode && gSettings.espVehicle.load() && gJni.drawVehicle) {
         uint32_t vCount = pkt.vehicleCount <= Proto::MAX_VEHICLES ? pkt.vehicleCount : Proto::MAX_VEHICLES;
-        for (uint32_t i = 0; i < vCount; ++i) {
-            const auto& v = pkt.vehicles[i];
-            if (!std::isfinite(v.x) || !std::isfinite(v.y)) continue;
-            jstring jlbl = env->NewStringUTF(v.label[0] ? v.label : "Vehicle");
-            env->CallVoidMethod(espView, gMethods.drawVehicle, canvas, jlbl,
-                                v.dist, v.x, v.y, v.hp, v.fuel,
-                                static_cast<jint>(v.passengers), static_cast<jint>(v.maxSeats));
-            env->DeleteLocalRef(jlbl);
+        if (vCount > 0 && env->PushLocalFrame(64) == 0) {
+            for (uint32_t i = 0; i < vCount; ++i) {
+                const auto& v = pkt.vehicles[i];
+                if (!std::isfinite(v.x) || !std::isfinite(v.y)) continue;
+                SanitizeString(v.label, sizeof(v.label), safeBuf1, sizeof(safeBuf1), "Vehicle");
+                jstring jlbl = env->NewStringUTF(safeBuf1);
+                if (jlbl) {
+                    env->CallVoidMethod(espView, gJni.drawVehicle, canvas, jlbl,
+                                        v.dist, v.x, v.y, v.hp, v.fuel,
+                                        static_cast<jint>(v.passengers), static_cast<jint>(v.maxSeats));
+                    env->DeleteLocalRef(jlbl);
+                }
+                if (env->ExceptionCheck()) env->ExceptionClear();
+            }
+            env->PopLocalFrame(nullptr);
         }
     }
 
-    // 3. Loot Items (hidden when Fight Mode is active)
-    if (!fightMode && gSettings.espItems.load() && gMethods.drawItem) {
+    // 3. Loot Items (hidden in Fight Mode)
+    if (!fightMode && gSettings.espItems.load() && gJni.drawItem) {
         uint32_t iCount = pkt.itemCount <= Proto::MAX_ITEMS ? pkt.itemCount : Proto::MAX_ITEMS;
-        for (uint32_t i = 0; i < iCount; ++i) {
-            const auto& it = pkt.items[i];
-            if (!std::isfinite(it.x) || !std::isfinite(it.y)) continue;
-            jstring jlbl = env->NewStringUTF(it.label[0] ? it.label : "Item");
-            env->CallVoidMethod(espView, gMethods.drawItem, canvas, jlbl,
-                                static_cast<jint>(it.itemId), static_cast<jint>(it.category),
-                                it.dist, it.x, it.y);
-            env->DeleteLocalRef(jlbl);
+        if (iCount > 0 && env->PushLocalFrame(64) == 0) {
+            for (uint32_t i = 0; i < iCount; ++i) {
+                const auto& it = pkt.items[i];
+                if (!std::isfinite(it.x) || !std::isfinite(it.y)) continue;
+                SanitizeString(it.label, sizeof(it.label), safeBuf1, sizeof(safeBuf1), "Item");
+                jstring jlbl = env->NewStringUTF(safeBuf1);
+                if (jlbl) {
+                    env->CallVoidMethod(espView, gJni.drawItem, canvas, jlbl,
+                                        static_cast<jint>(it.itemId), static_cast<jint>(it.category),
+                                        it.dist, it.x, it.y);
+                    env->DeleteLocalRef(jlbl);
+                }
+                if (env->ExceptionCheck()) env->ExceptionClear();
+            }
+            env->PopLocalFrame(nullptr);
         }
     }
 
-    // 4. Players + Omega 360-Degree Off-Screen Alert
-    if (pCount > 0) {
-        jfloatArray jBoneX = gMethods.drawPlayer ? env->NewFloatArray(Proto::BONE_COUNT) : nullptr;
-        jfloatArray jBoneY = gMethods.drawPlayer ? env->NewFloatArray(Proto::BONE_COUNT) : nullptr;
+    // 4. Players + 360-Degree Off-Screen Alert + 2D Mini-Radar coords
+    if (pCount > 0 && env->PushLocalFrame(64) == 0) {
+        jfloatArray jBoneX = gJni.boneXGlobal;
+        jfloatArray jBoneY = gJni.boneYGlobal;
         float marginX = screenW * 0.08f;
 
         for (uint32_t i = 0; i < pCount; ++i) {
             const auto& p = pkt.players[i];
             if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.h)) continue;
+            float rx = std::isfinite(p.radarX) ? p.radarX : 0.0f;
+            float ry = std::isfinite(p.radarY) ? p.radarY : 0.0f;
 
             bool offScreen = (p.isBehind != 0) ||
                              (p.x < -marginX) || (p.x > screenW + marginX) ||
                              (p.y + p.h < -40.0f) || (p.y > screenH + 40.0f);
 
             if (offScreen) {
-                if (gSettings.espAlert360.load() && gMethods.drawAlert360) {
+                if (gJni.drawAlert360) {
                     env->CallVoidMethod(
-                        espView, gMethods.drawAlert360, canvas,
+                        espView, gJni.drawAlert360, canvas,
                         p.x, p.y, p.dist,
                         p.isBot ? JNI_TRUE : JNI_FALSE,
-                        p.isBehind ? JNI_TRUE : JNI_FALSE);
+                        p.isBehind ? JNI_TRUE : JNI_FALSE,
+                        rx, ry);
+                    if (env->ExceptionCheck()) env->ExceptionClear();
                 }
                 continue;
             }
 
-            if (!gMethods.drawPlayer || p.h <= 2.0f) continue;
+            if (!gJni.drawPlayer || p.h <= 2.0f) continue;
 
             if (jBoneX && jBoneY && p.hasBones && p.boneMask != 0) {
                 env->SetFloatArrayRegion(jBoneX, 0, Proto::BONE_COUNT, p.boneX);
                 env->SetFloatArrayRegion(jBoneY, 0, Proto::BONE_COUNT, p.boneY);
             }
-            jstring jName = env->NewStringUTF(p.name);
-            jstring jWpn = env->NewStringUTF(p.weapon);
-            env->CallVoidMethod(
-                espView, gMethods.drawPlayer, canvas,
-                p.x, p.y, p.h, p.health, p.dist,
-                static_cast<jint>(p.team),
-                p.isBot ? JNI_TRUE : JNI_FALSE,
-                p.isKnocked ? JNI_TRUE : JNI_FALSE,
-                static_cast<jint>(p.pose),
-                jName, jWpn,
-                jBoneX, jBoneY,
-                static_cast<jint>(p.hasBones ? p.boneMask : 0),
-                static_cast<jint>(p.weaponAmmo));
-            env->DeleteLocalRef(jName);
-            env->DeleteLocalRef(jWpn);
+            SanitizeString(p.name, sizeof(p.name), safeBuf1, sizeof(safeBuf1), "");
+            SanitizeString(p.weapon, sizeof(p.weapon), safeBuf2, sizeof(safeBuf2), "");
+            jstring jName = env->NewStringUTF(safeBuf1);
+            jstring jWpn = env->NewStringUTF(safeBuf2);
+            if (jName && jWpn) {
+                env->CallVoidMethod(
+                    espView, gJni.drawPlayer, canvas,
+                    p.x, p.y, p.h, p.health, p.dist,
+                    static_cast<jint>(p.team),
+                    p.isBot ? JNI_TRUE : JNI_FALSE,
+                    p.isKnocked ? JNI_TRUE : JNI_FALSE,
+                    static_cast<jint>(p.pose),
+                    jName, jWpn,
+                    jBoneX, jBoneY,
+                    static_cast<jint>(p.hasBones ? p.boneMask : 0),
+                    static_cast<jint>(p.weaponAmmo),
+                    p.isVisible ? JNI_TRUE : JNI_FALSE,
+                    std::isfinite(p.leadX) ? p.leadX : 0.0f,
+                    std::isfinite(p.leadY) ? p.leadY : 0.0f,
+                    rx, ry);
+            }
+            if (jName) env->DeleteLocalRef(jName);
+            if (jWpn) env->DeleteLocalRef(jWpn);
+            if (env->ExceptionCheck()) env->ExceptionClear();
         }
-        if (jBoneX) env->DeleteLocalRef(jBoneX);
-        if (jBoneY) env->DeleteLocalRef(jBoneY);
+        env->PopLocalFrame(nullptr);
     }
+}
+
+void StartReceiverLocked() {
+    if (gRunning.load()) {
+        // Re-connect cleanly if socket name changed while already running
+        int fd = gSockFd.exchange(-1);
+        if (fd >= 0) {
+            shutdown(fd, SHUT_RDWR);
+            close(fd);
+        }
+        return;
+    }
+    if (gRecvThread.joinable()) {
+        gRecvThread.join();
+    }
+    gRunning.store(true);
+    gRecvThread = std::thread(ReceiverLoop);
 }
 
 } // namespace
@@ -388,24 +518,26 @@ Java_com_main_Overlay_getReadyWithSocket(JNIEnv* env, jclass, jint /*typeofgame*
         }
         if (s) env->ReleaseStringUTFChars(jSockName, s);
     }
-    if (gRunning.exchange(true)) {
-        return JNI_TRUE;
-    }
-    gRecvThread = std::thread(ReceiverLoop);
+    std::lock_guard<std::mutex> lk(gLifecycleMutex);
+    StartReceiverLocked();
     return JNI_TRUE;
 }
 
 JNIEXPORT jboolean JNICALL
 Java_com_main_Overlay_getReady(JNIEnv*, jclass, jint /*typeofgame*/) {
-    if (gRunning.exchange(true)) {
-        return JNI_TRUE;
-    }
-    gRecvThread = std::thread(ReceiverLoop);
+    std::lock_guard<std::mutex> lk(gLifecycleMutex);
+    StartReceiverLocked();
     return JNI_TRUE;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_main_Overlay_getConnectionStatus(JNIEnv*, jclass) {
+    return static_cast<jint>(gConnStatus.load());
 }
 
 JNIEXPORT void JNICALL
 Java_com_main_Overlay_Close(JNIEnv*, jclass) {
+    std::lock_guard<std::mutex> lk(gLifecycleMutex);
     gRunning.store(false);
     int fd = gSockFd.exchange(-1);
     if (fd >= 0) {
@@ -440,9 +572,11 @@ Java_com_main_FloatLogo_SettingValue(JNIEnv*, jclass, jint code, jboolean value)
         case 9: gSettings.espItems.store(v); break;
         case 10: gSettings.espGrenadeWarning.store(v); break;
         case 11: gSettings.espEnemyCount.store(v); break;
-        case 12: gSettings.espFovCircle.store(v); break;
+        case 12: gSettings.espFovCircle.store(v); NotifySettingsChanged(); break;
         case 13: gSettings.espAlert360.store(v); break;
         case 14: gSettings.fightMode.store(v); break;
+        case 15: gSettings.antiFlickerHold.store(v); NotifySettingsChanged(); break;
+        case 16: gSettings.smoothTracking.store(v); NotifySettingsChanged(); break;
         default: break;
     }
 }
@@ -455,26 +589,31 @@ Java_com_main_FloatLogo_SettingMemory(JNIEnv*, jclass, jint /*code*/, jboolean /
 JNIEXPORT void JNICALL
 Java_com_main_FloatAimbot_AimbotPOV(JNIEnv*, jclass, jint fov) {
     gSettings.aimbotFov.store(fov);
+    NotifySettingsChanged();
 }
 
 JNIEXPORT void JNICALL
 Java_com_main_FloatLogo_Range(JNIEnv*, jclass, jint range) {
     gSettings.aimRange.store(range);
+    NotifySettingsChanged();
 }
 
 JNIEXPORT void JNICALL
 Java_com_main_FloatLogo_Target(JNIEnv*, jclass, jint target) {
     gSettings.aimTarget.store(target);
+    NotifySettingsChanged();
 }
 
 JNIEXPORT void JNICALL
 Java_com_main_FloatLogo_AimWhen(JNIEnv*, jclass, jint when) {
     gSettings.aimWhen.store(when);
+    NotifySettingsChanged();
 }
 
 JNIEXPORT void JNICALL
 Java_com_main_FloatLogo_AimBy(JNIEnv*, jclass, jint by) {
     gSettings.aimBy.store(by);
+    NotifySettingsChanged();
 }
 
 JNIEXPORT jstring JNICALL

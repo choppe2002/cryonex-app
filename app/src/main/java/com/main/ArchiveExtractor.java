@@ -11,7 +11,13 @@ import java.net.URL;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
+/**
+ * Hardened executable extractor & HTTPS-only ELF downloader.
+ * - Enforces HTTPS transport, 16 MB max size cap, ELF magic verification, and strict Zip Slip guard.
+ */
 public final class ArchiveExtractor {
+    private static final long MAX_DOWNLOAD_BYTES = 16L * 1024L * 1024L;
+
     public interface ProgressCallback {
         void onProgress(int percent, long downloadedBytes, long totalBytes);
     }
@@ -41,11 +47,10 @@ public final class ArchiveExtractor {
         return outFile;
     }
 
-    /**
-     * Downloads a native ELF daemon binary from a remote GitHub Release or server URL,
-     * validates the ELF header (0x7F 'E' 'L' 'F') before replacing the local binary, and marks it executable.
-     */
     public static File downloadExecutable(Context ctx, String remoteUrl, String outName, ProgressCallback cb) throws IOException {
+        if (remoteUrl == null || !remoteUrl.startsWith("https://")) {
+            throw new IOException("Blocked insecure non-HTTPS URL");
+        }
         HttpURLConnection conn = null;
         File tmpFile = new File(ctx.getFilesDir(), outName + ".dl.tmp");
         File outFile = new File(ctx.getFilesDir(), outName);
@@ -55,7 +60,7 @@ public final class ArchiveExtractor {
             conn.setInstanceFollowRedirects(true);
             conn.setConnectTimeout(4500);
             conn.setReadTimeout(12000);
-            conn.setRequestProperty("User-Agent", "CryonexApp/1.4");
+            conn.setRequestProperty("User-Agent", "CryonexApp/1.6");
 
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) {
@@ -63,6 +68,9 @@ public final class ArchiveExtractor {
             }
 
             long total = conn.getContentLengthLong();
+            if (total > MAX_DOWNLOAD_BYTES) {
+                throw new IOException("Remote binary exceeds 16 MB safety limit");
+            }
             long downloaded = 0;
             byte[] magic = new byte[4];
             int magicGot = 0;
@@ -72,13 +80,16 @@ public final class ArchiveExtractor {
                 byte[] buf = new byte[16384];
                 int n;
                 while ((n = in.read(buf)) > 0) {
+                    downloaded += n;
+                    if (downloaded > MAX_DOWNLOAD_BYTES) {
+                        throw new IOException("Download exceeded 16 MB safety limit");
+                    }
                     if (magicGot < 4) {
                         int copy = Math.min(4 - magicGot, n);
                         System.arraycopy(buf, 0, magic, magicGot, copy);
                         magicGot += copy;
                     }
                     out.write(buf, 0, n);
-                    downloaded += n;
                     if (cb != null) {
                         int pct = (total > 0) ? (int) Math.min(100, (downloaded * 100L) / total) : -1;
                         cb.onProgress(pct, downloaded, total);
@@ -118,12 +129,14 @@ public final class ArchiveExtractor {
             targetDir.mkdirs();
         }
         String canonicalDest = targetDir.getCanonicalPath();
+        String canonicalPrefix = canonicalDest.endsWith(File.separator) ? canonicalDest : (canonicalDest + File.separator);
         try (ZipInputStream zis = new ZipInputStream(zipStream)) {
             ZipEntry entry;
             byte[] buf = new byte[16384];
             while ((entry = zis.getNextEntry()) != null) {
                 File out = new File(targetDir, entry.getName());
-                if (!out.getCanonicalPath().startsWith(canonicalDest)) {
+                String outCanon = out.getCanonicalPath();
+                if (!outCanon.equals(canonicalDest) && !outCanon.startsWith(canonicalPrefix)) {
                     throw new IOException("Blocked Zip Slip entry: " + entry.getName());
                 }
                 if (entry.isDirectory()) {

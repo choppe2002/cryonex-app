@@ -15,7 +15,16 @@ import com.esp.ESPView;
 
 import java.io.File;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
+/**
+ * Cryonex V1.6 Overlay Window Service.
+ * - Serializes daemon start/stop lifecycle via single-thread executor + session generation guard
+ * - Properly tracks and cleans up non-root child processes (zero zombie daemon leaks)
+ * - Strictly quotes shell paths and supports instant Offline Sandbox mode without root
+ */
 public class Overlay extends Service {
     static {
         try {
@@ -25,8 +34,15 @@ public class Overlay extends Service {
 
     public static native boolean getReady(int typeofgame);
     public static native boolean getReadyWithSocket(int typeofgame, String sockName);
+    public static native int getConnectionStatus();
     public static native void DrawOn(ESPView espView, Canvas canvas);
     public static native void Close();
+
+    public static volatile boolean isRunning = false;
+
+    private static final ExecutorService DAEMON_EXEC = Executors.newSingleThreadExecutor();
+    private static final AtomicInteger SESSION_GEN = new AtomicInteger(0);
+    private static volatile Process nonRootProcess = null;
 
     private ESPView overlayView;
     private WindowManager windowManager;
@@ -34,6 +50,36 @@ public class Overlay extends Service {
     private static String randomHex(int len) {
         String s = UUID.randomUUID().toString().replace("-", "");
         return s.length() >= len ? s.substring(0, len) : s;
+    }
+
+    private static String shellQuote(String s) {
+        if (s == null) return "''";
+        return "'" + s.replace("'", "'\"'\"'") + "'";
+    }
+
+    private static boolean isSafeToken(String s) {
+        return s != null && s.matches("[a-zA-Z0-9_.-]{3,64}");
+    }
+
+    public static int safeConnectionStatus() {
+        try {
+            return getConnectionStatus();
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    private static void destroyNonRootDaemon() {
+        Process proc = nonRootProcess;
+        nonRootProcess = null;
+        if (proc != null) {
+            try {
+                proc.destroy();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && proc.isAlive()) {
+                    proc.destroyForcibly();
+                }
+            } catch (Throwable ignored) {}
+        }
     }
 
     @Override
@@ -77,64 +123,79 @@ public class Overlay extends Service {
             }
             params.gravity = Gravity.TOP | Gravity.START;
             windowManager.addView(overlayView, params);
+            isRunning = true;
 
-            // Launch daemon with per-session randomized abstract Unix socket name & binary name
+            // In Offline Sandbox mode, ESPView renders the animated test range directly — no daemon needed!
+            if (CryonexConfig.demoMode || CryonexConfig.execMode == CryonexConfig.MODE_SANDBOX) {
+                CryonexConfig.demoMode = true;
+                return;
+            }
+
             DisplayMetrics dm = new DisplayMetrics();
             windowManager.getDefaultDisplay().getRealMetrics(dm);
             final int w = Math.max(dm.widthPixels, dm.heightPixels);
             final int h = Math.min(dm.widthPixels, dm.heightPixels);
 
             SharedPreferences prefs = getSharedPreferences("cryonex_prefs", MODE_PRIVATE);
+            String defaultBin = LoaderActivity.getDaemonNameForAbi();
             String savedPath = prefs.getString("daemonPath", MainActivity.daemonPath);
-            if (savedPath == null || savedPath.isEmpty()) {
-                savedPath = new File(getFilesDir(), "sock64").getAbsolutePath();
+            if (savedPath == null || savedPath.isEmpty() || !new File(savedPath).exists()) {
+                savedPath = new File(getFilesDir(), defaultBin).getAbsolutePath();
             }
             final String daemonPath = savedPath;
-            final boolean nonRootMode = prefs.getBoolean("nonRootMode", false);
+            final boolean nonRootMode = (CryonexConfig.execMode == CryonexConfig.MODE_VM)
+                    || prefs.getBoolean("nonRootMode", false);
             final String nativeBin = new File(getApplicationInfo().nativeLibraryDir, "libsock64.so").getAbsolutePath();
             final String sessionSock = randomHex(14);
             final String prevActiveBin = prefs.getString("activeDaemonBin", "");
             final String newRandBin = new File(getFilesDir(), "svc_" + randomHex(8)).getAbsolutePath();
+            final int myGen = SESSION_GEN.incrementAndGet();
 
-            new Thread(() -> {
+            DAEMON_EXEC.execute(() -> {
+                if (SESSION_GEN.get() != myGen) return;
                 try {
-                    try {
-                        FloatLogo.SettingValue(13, CryonexConfig.showAlert360);
-                        FloatLogo.SettingValue(14, CryonexConfig.fightMode);
-                    } catch (Throwable ignored) {}
+                    FloatLogo.syncSettingsToNative();
+                    destroyNonRootDaemon();
 
                     if (nonRootMode) {
+                        // Prefer nativeLibraryDir (SELinux-allowed executable mapping on Android 10+)
                         String execBin = new File(nativeBin).exists() ? nativeBin : daemonPath;
-                        Runtime.getRuntime().exec(new String[]{
-                                execBin, String.valueOf(w), String.valueOf(h), sessionSock
-                        });
+                        if (new File(execBin).exists()) {
+                            nonRootProcess = Runtime.getRuntime().exec(new String[]{
+                                    execBin, String.valueOf(w), String.valueOf(h), sessionSock
+                            });
+                        }
                     } else {
                         StringBuilder killCmd = new StringBuilder();
-                        killCmd.append("pkill -9 -f sock64 2>/dev/null; killall -9 sock64 libsock64.so 2>/dev/null; ");
+                        killCmd.append("pkill -9 -f sock64 2>/dev/null; killall -9 sock64 sock_x86_64 libsock64.so 2>/dev/null; ");
                         if (prevActiveBin != null && !prevActiveBin.isEmpty()) {
                             String prevName = new File(prevActiveBin).getName();
-                            killCmd.append("pkill -9 -f ").append(prevName).append(" 2>/dev/null; ");
-                            killCmd.append("rm -f ").append(prevActiveBin).append(" 2>/dev/null; ");
+                            if (isSafeToken(prevName)) {
+                                killCmd.append("pkill -9 -f ").append(shellQuote(prevName)).append(" 2>/dev/null; ");
+                                killCmd.append("rm -f ").append(shellQuote(prevActiveBin)).append(" 2>/dev/null; ");
+                            }
                         }
                         killCmd.append("true");
                         Process pKill = Runtime.getRuntime().exec(new String[]{"su", "-c", killCmd.toString()});
                         pKill.waitFor();
 
+                        if (SESSION_GEN.get() != myGen) return;
                         prefs.edit().putString("activeDaemonBin", newRandBin).apply();
-                        Runtime.getRuntime().exec(new String[]{
-                                "su", "-c",
-                                "cp " + daemonPath + " " + newRandBin
-                                        + " && chmod 755 " + newRandBin
-                                        + " && " + newRandBin + " " + w + " " + h + " " + sessionSock
-                                        + " >/dev/null 2>&1 &"
-                        });
+                        String launchCmd = "cp " + shellQuote(daemonPath) + " " + shellQuote(newRandBin)
+                                + " && chmod 755 " + shellQuote(newRandBin)
+                                + " && " + shellQuote(newRandBin) + " " + w + " " + h + " " + shellQuote(sessionSock)
+                                + " >/dev/null 2>&1 &";
+                        Runtime.getRuntime().exec(new String[]{"su", "-c", launchCmd});
                     }
+
                     Thread.sleep(160L);
-                    getReadyWithSocket(1, sessionSock);
+                    if (SESSION_GEN.get() == myGen) {
+                        getReadyWithSocket(1, sessionSock);
+                    }
                 } catch (Throwable e) {
                     e.printStackTrace();
                 }
-            }).start();
+            });
         } catch (Throwable t) {
             android.widget.Toast.makeText(this, "Overlay error: " + t.getMessage(), android.widget.Toast.LENGTH_LONG).show();
             stopSelf();
@@ -144,31 +205,46 @@ public class Overlay extends Service {
     @Override
     public void onDestroy() {
         super.onDestroy();
+        isRunning = false;
+        final int stopGen = SESSION_GEN.incrementAndGet();
+
         try {
             Close();
         } catch (Throwable ignored) {}
+
         if (overlayView != null) {
             overlayView.shutdown();
             if (windowManager != null) {
-                windowManager.removeView(overlayView);
+                try {
+                    windowManager.removeView(overlayView);
+                } catch (IllegalArgumentException ignored) {}
             }
             overlayView = null;
         }
-        final String activeBin = getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
-                .getString("activeDaemonBin", "");
-        new Thread(() -> {
+
+        SharedPreferences prefs = getSharedPreferences("cryonex_prefs", MODE_PRIVATE);
+        final String activeBin = prefs.getString("activeDaemonBin", "");
+        final boolean nonRootMode = (CryonexConfig.execMode == CryonexConfig.MODE_VM)
+                || prefs.getBoolean("nonRootMode", false);
+
+        DAEMON_EXEC.execute(() -> {
+            if (SESSION_GEN.get() != stopGen) return;
+            destroyNonRootDaemon();
+            if (nonRootMode || CryonexConfig.execMode == CryonexConfig.MODE_SANDBOX) return;
             try {
                 StringBuilder cmd = new StringBuilder(
-                        "pkill -9 -f sock64 2>/dev/null; killall -9 sock64 libsock64.so 2>/dev/null; ");
+                        "pkill -9 -f sock64 2>/dev/null; killall -9 sock64 sock_x86_64 libsock64.so 2>/dev/null; ");
                 if (activeBin != null && !activeBin.isEmpty()) {
                     String bn = new File(activeBin).getName();
-                    cmd.append("pkill -9 -f ").append(bn).append(" 2>/dev/null; ");
-                    cmd.append("rm -f ").append(activeBin).append(" 2>/dev/null; ");
+                    if (isSafeToken(bn)) {
+                        cmd.append("pkill -9 -f ").append(shellQuote(bn)).append(" 2>/dev/null; ");
+                        cmd.append("rm -f ").append(shellQuote(activeBin)).append(" 2>/dev/null; ");
+                    }
                 }
                 cmd.append("true");
                 Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd.toString()});
                 p.waitFor();
             } catch (Exception ignored) {}
-        }).start();
+        });
     }
 }

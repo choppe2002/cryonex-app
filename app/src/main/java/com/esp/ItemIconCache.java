@@ -310,9 +310,11 @@ public final class ItemIconCache {
         else if (low.contains("tuk")) resName = "tuktuk";
         else if (low.contains("snowbike")) resName = "snowbike";
         else if (low.contains("snowmobile")) resName = "snow_mobile";
-        else if (low.contains("boat")) resName = "boat";
+        else if (low.contains("aquarail")) resName = "aquarail";
+        else if (low.contains("boat")) resName = "big_boat";
         else if (low.contains("brdm")) resName = "brdm";
-        else if (low.contains("minibus")) resName = "minibus";
+        else if (low.contains("minibus")) resName = "mini_bus";
+        else if (low.contains("niva")) resName = "lada_niva";
         else if (low.contains("glider") || low.contains("plane")) resName = "plane";
 
         if (resName != null) {
