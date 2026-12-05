@@ -98,11 +98,11 @@ public final class CryonexConfig {
     public static volatile boolean aimShowLead = true;
     public static volatile boolean aimShowTelemetry = true;
     public static volatile boolean aimQuickWidget = false;
-    public static volatile int aimTargetBone = 0;   // 0=Head, 1=Chest, 2=Pelvis, 3=Knee
+    public static volatile int aimTargetBone = 1;   // 0=Head, 1=Chest, 2=Pelvis, 3=Knee
     public static volatile int aimPriority = 0;     // 0=Crosshair, 1=Distance, 2=Low HP
-    public static volatile int aimTriggerMode = 0;  // 0=Always, 1=Firing, 2=ADS, 3=ADS+Fire
-    public static volatile int aimSmoothness = 5;   // 1 (instant) .. 20 (ultra smooth)
-    public static volatile float aimFovRadius = 150f;
+    public static volatile int aimTriggerMode = 3;  // 0=Always, 1=Firing, 2=ADS, 3=ADS+Fire
+    public static volatile int aimSmoothness = 8;   // 1 (instant) .. 20 (ultra smooth)
+    public static volatile float aimFovRadius = 120f;
     public static volatile float aimMaxDist = 250f;
     public static volatile boolean aimIgnoreKnocked = true;
     public static volatile boolean aimIgnoreBots = false;
@@ -239,11 +239,11 @@ public final class CryonexConfig {
         aimShowLead = p.getBoolean("aimShowLead", true);
         aimShowTelemetry = p.getBoolean("aimShowTelemetry", true);
         aimQuickWidget = p.getBoolean("aimQuickWidget", false);
-        aimTargetBone = p.getInt("aimTargetBone", 0);
+        aimTargetBone = p.getInt("aimTargetBone", 1);
         aimPriority = p.getInt("aimPriority", 0);
-        aimTriggerMode = p.getInt("aimTriggerMode", 0);
-        aimSmoothness = p.getInt("aimSmoothness", 5);
-        aimFovRadius = p.getFloat("aimFovRadius", 150f);
+        aimTriggerMode = p.getInt("aimTriggerMode", 3);
+        aimSmoothness = p.getInt("aimSmoothness", 8);
+        aimFovRadius = p.getFloat("aimFovRadius", 120f);
         aimMaxDist = p.getFloat("aimMaxDist", 250f);
         aimIgnoreKnocked = p.getBoolean("aimIgnoreKnocked", true);
         aimIgnoreBots = p.getBoolean("aimIgnoreBots", false);

@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/uaz,@drawable/dacia,@drawable/buggy,@drawable/mirado,@drawable/rony,@drawable/pickup,@drawable/motocycle_cart,@drawable/motocycle,@drawable/scooter,@drawable/tuktuk,@drawable/snowbike,@drawable/snow_mobile,@drawable/aquarail,@drawable/big_boat,@drawable/brdm,@drawable/mini_bus,@drawable/lada_niva,@drawable/plane" />

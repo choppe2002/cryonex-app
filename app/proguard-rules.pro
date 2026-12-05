@@ -1,0 +1,50 @@
+# CryonexApp R8 / ProGuard release build configuration
+
+# Preserve JNI native method signatures
+-keepclasseswithmembernames,includedescriptorclasses class * {
+    native <methods>;
+}
+
+-keep class com.main.Overlay {
+    native <methods>;
+}
+-keep class com.main.FloatLogo {
+    native <methods>;
+}
+-keep class com.main.FloatAimbot {
+    native <methods>;
+}
+-keep class com.main.AuthManager {
+    native <methods>;
+}
+-keep class com.main.SplashActivity {
+    native <methods>;
+}
+
+# Preserve ESPView callbacks invoked from native JNI via GetMethodID
+-keep class com.esp.ESPView {
+    public void DrawHud(...);
+    public void DrawPlayer(...);
+    public void DrawAlert360(...);
+    public void DrawVehicle(...);
+    public void DrawItem(...);
+    public void DrawGrenade(...);
+    public void DrawCircle(...);
+    public void DrawLine(...);
+    public void DrawRect(...);
+    public void DrawFilledRect(...);
+    public void DrawText(...);
+    public int getWidth();
+    public int getHeight();
+}
+
+# Preserve Android manifest entrypoints
+-keep public class * extends android.app.Activity
+-keep public class * extends android.app.Service
+
+# Strip verbose debug log calls in release builds
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}
