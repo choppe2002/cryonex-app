@@ -552,19 +552,19 @@ public class FloatLogo extends Service {
     }
 
     private void startForegroundNotification() {
-        String channelId = "cryonex_overlay";
+        String channelId = "display_sync";
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel ch = new NotificationChannel(
-                    channelId, "Cryonex Overlay", NotificationManager.IMPORTANCE_LOW);
+                    channelId, "Display Sync", NotificationManager.IMPORTANCE_LOW);
             NotificationManager nm = getSystemService(NotificationManager.class);
             if (nm != null) nm.createNotificationChannel(ch);
         }
         Notification.Builder nb = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(this, channelId)
                 : new Notification.Builder(this);
-        Notification n = nb.setContentTitle("Cryonex V1.6 Active")
-                .setContentText("External read-only overlay service running")
-                .setSmallIcon(R.drawable.cx_logo)
+        Notification n = nb.setContentTitle("Display Calibration")
+                .setContentText("Display service active")
+                .setSmallIcon(android.R.drawable.ic_menu_compass)
                 .setOngoing(true)
                 .build();
         startForeground(101, n);

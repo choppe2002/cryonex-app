@@ -39,6 +39,7 @@ static void HandleSignal(int) {
 }
 
 static void LogMsg(const char* msg) {
+#ifdef CRYONEX_DEBUG_LOG
     if (!gEnableDebugLog) return;
     FILE* f = fopen("/storage/emulated/0/Cryonex_log.txt", "a");
     if (!f) return;
@@ -47,6 +48,9 @@ static void LogMsg(const char* msg) {
     strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", localtime(&now));
     fprintf(f, "[%s] %s\n", ts, msg);
     fclose(f);
+#else
+    (void)msg;
+#endif
 }
 
 static bool SendAll(int fd, const void* buf, size_t len) {
@@ -824,6 +828,7 @@ static std::atomic<bool> gScanVehicles{true};
 static void DumpClassesSnapshot(const std::unordered_map<std::string, std::pair<int, const char*>>& clsCounts,
                                 uintptr_t uWorld, int totalLevels, int dynLevels,
                                 size_t nPly, size_t nVeh, size_t nItems, int nBatch) {
+#ifdef CRYONEX_DEBUG_LOG
     if (!gEnableDebugLog) return;
     FILE* f = fopen("/storage/emulated/0/Cryonex_classes.txt", "w");
     if (!f) return;
@@ -839,6 +844,10 @@ static void DumpClassesSnapshot(const std::unordered_map<std::string, std::pair<
         fprintf(f, "[%s] %4d  %s\n", sorted[i].second.second, sorted[i].second.first, sorted[i].first.c_str());
     }
     fclose(f);
+#else
+    (void)clsCounts; (void)uWorld; (void)totalLevels; (void)dynLevels;
+    (void)nPly; (void)nVeh; (void)nItems; (void)nBatch;
+#endif
 }
 
 static const char* KindTag(ActorKind k) {
@@ -2596,10 +2605,11 @@ int main(int argc, char** argv) {
                 LogMsg(logBuf);
             }
             if (!SendAll(client, &pkt, sizeof(pkt))) break;
-            // 50 Hz (20ms) pacing eliminates kernel mmap_lock contention -> normal 20ms ping & zero audio stutter!
+            // ~50 Hz pacing with light jitter (18.8..21.2ms) to smooth scheduling and kernel contention
+            int64_t targetUs = 18800LL + static_cast<int64_t>((frameTick * 1103515245u + 12345u) % 2401u);
             int64_t elapsedUs = monotonicUs() - frameStartUs;
-            if (elapsedUs < 20000LL) {
-                usleep(static_cast<useconds_t>(20000LL - elapsedUs));
+            if (elapsedUs < targetUs) {
+                usleep(static_cast<useconds_t>(targetUs - elapsedUs));
             }
         }
         touchAim.Close();

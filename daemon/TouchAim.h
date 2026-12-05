@@ -1,4 +1,4 @@
-// CryonexApp/daemon/TouchAim.h — Universal EVIOCGRAB Multi-Touch Proxy + Angle-Based Closed-Loop Calibrator
+// CryonexApp/daemon/TouchAim.h — Hardened Hardware-Cloned EVIOCGRAB Multi-Touch Proxy + Angle-Based Calibrator
 #pragma once
 
 #include "Math.h"
@@ -18,21 +18,21 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
 /**
- * Universal Android Multi-Touch Injection Engine:
- *  - Primary Backend (BACKEND_UINPUT = 1): Opens the real hardware touchscreen with EVIOCGRAB,
- *    clones its exact ABS_MT ranges into a single virtual uinput device, and runs a low-latency
- *    multiplexer thread forwarding physical fingers (slots 0..8) alongside the virtual aim finger
- *    (slot 9) under ONE InputDevice ID and unified BTN_TOUCH state.
- *    Result: zero ACTION_CANCEL on automatic weapons, full simultaneous manual camera/movement,
- *    and universal compatibility across MT-B and MT-A Android panels & emulators.
- *  - Fallback Backend (BACKEND_EVDEV = 2): Direct evdev injection if /dev/uinput is unavailable.
+ * Hardened Universal Android Multi-Touch Engine:
+ *  - Clones the real hardware touchscreen's exact EVIOCGNAME, EVIOCGID (bus/vendor/product/version),
+ *    EVIOCGPHYS (UI_SET_PHYS), and ABS_MT axis descriptors 1:1 into a single uinput device.
+ *  - Grabs the physical panel with EVIOCGRAB and multiplexes physical fingers + virtual tracking
+ *    onto dynamically allocated lowest-free MT-B slots with sequential natural tracking IDs,
+ *    unified BTN_TOUCH state, and subtle humanized micro-variance.
  */
 class TouchAim {
 public:
@@ -40,8 +40,15 @@ public:
     static constexpr uint8_t BACKEND_UINPUT = 1;
     static constexpr uint8_t BACKEND_EVDEV  = 2;
 
-    static constexpr int32_t kVirtSlot      = 9;
-    static constexpr float   kBasePxPerDeg  = 2.5f;
+    static constexpr int32_t kMaxSlots     = 10;
+    static constexpr float   kBasePxPerDeg = 2.5f;
+
+    TouchAim() {
+        struct timespec ts{};
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        mRngState = static_cast<uint32_t>(ts.tv_nsec ^ (ts.tv_sec << 13) ^ 0x9E3779B9u);
+        if (mRngState == 0) mRngState = 0x13579BDFu;
+    }
 
     ~TouchAim() { Close(); }
 
@@ -78,19 +85,16 @@ public:
         if (mBackend == BACKEND_UINPUT) {
             {
                 std::lock_guard<std::mutex> lk(mEmitMtx);
-                // Cleanly lift any active slots before destroying virtual device
-                for (int i = 0; i < kVirtSlot; ++i) {
-                    if (mPhysTrackId[i] >= 0) {
+                for (int i = 0; i < kMaxSlots; ++i) {
+                    if (mOutSlotOwner[i] != OWNER_NONE) {
                         EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, i);
                         EmitRaw(mUinputFd, EV_ABS, ABS_MT_TRACKING_ID, -1);
-                        mPhysTrackId[i] = -1;
+                        mOutSlotOwner[i] = OWNER_NONE;
                     }
+                    mPhysToOutSlot[i] = -1;
                 }
-                if (mVirtDown) {
-                    EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, kVirtSlot);
-                    EmitRaw(mUinputFd, EV_ABS, ABS_MT_TRACKING_ID, -1);
-                    mVirtDown = false;
-                }
+                mVirtDown = false;
+                mActiveVirtSlot = -1;
                 if (mLastBtnTouch) {
                     EmitRaw(mUinputFd, EV_KEY, BTN_TOUCH, 0);
                     EmitRaw(mUinputFd, EV_KEY, BTN_TOOL_FINGER, 0);
@@ -127,15 +131,17 @@ public:
         std::lock_guard<std::mutex> lk(mEmitMtx);
         if (!mVirtDown) return;
 
-        if (mBackend == BACKEND_UINPUT && mUinputFd >= 0) {
-            if (mLastEmittedSlot != kVirtSlot) {
-                EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, kVirtSlot);
-                mLastEmittedSlot = kVirtSlot;
+        if (mBackend == BACKEND_UINPUT && mUinputFd >= 0 && mActiveVirtSlot >= 0) {
+            if (mLastEmittedSlot != mActiveVirtSlot) {
+                EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, mActiveVirtSlot);
+                mLastEmittedSlot = mActiveVirtSlot;
             }
             EmitRaw(mUinputFd, EV_ABS, ABS_MT_TRACKING_ID, -1);
+            mOutSlotOwner[mActiveVirtSlot] = OWNER_NONE;
+            mActiveVirtSlot = -1;
             mVirtDown = false;
 
-            if (CountPhysActiveLocked() == 0 && mLastBtnTouch) {
+            if (CountOutActiveLocked() == 0 && mLastBtnTouch) {
                 EmitRaw(mUinputFd, EV_KEY, BTN_TOUCH, 0);
                 EmitRaw(mUinputFd, EV_KEY, BTN_TOOL_FINGER, 0);
                 mLastBtnTouch = false;
@@ -146,8 +152,10 @@ public:
             EmitRaw(mRealFd, EV_ABS, ABS_MT_TRACKING_ID, -1);
             EmitRaw(mRealFd, EV_SYN, SYN_REPORT, 0);
             mVirtDown = false;
+            mActiveVirtSlot = -1;
         } else {
             mVirtDown = false;
+            mActiveVirtSlot = -1;
         }
     }
 
@@ -190,7 +198,6 @@ public:
         }
     }
 
-    // Non-blocking frame-by-frame closed-loop camera-verified calibration & test swipe
     void TickCalibration(bool povValid, const MinimalViewInfo& pov, const ViewBasis& basis,
                          float screenW, float screenH, const Proto::TouchAimConfig& cfg) {
         if (!IsCalibrating()) return;
@@ -206,7 +213,6 @@ public:
         ax = std::clamp(ax, 140.0f, std::max(141.0f, screenW - 140.0f));
         ay = std::clamp(ay, 120.0f, std::max(121.0f, screenH - 120.0f));
 
-        // --- QUICK TEST SWIPE (cmd == 3): +64px right then -64px back ---
         if (mCalibState == Proto::CALIB_TESTING) {
             mCalibTick++;
             if (mCalibTick == 1) {
@@ -232,7 +238,6 @@ public:
             return;
         }
 
-        // --- AUTO-CALIBRATION requires live game camera POV ---
         if (!povValid || !basis.valid || basis.projScale <= 10.0f) {
             mCalibTick++;
             if (mCalibTick > 40) {
@@ -358,7 +363,6 @@ public:
             if (degPerPxX < 0.002f) degPerPxX = degPerPxY;
             if (degPerPxY < 0.002f) degPerPxY = degPerPxX;
 
-            // Convert measured deg/px into FOV-normalized gain relative to kBasePxPerDeg (2.5 px/deg @ 80 deg FOV)
             float fovFactor = ComputeFovGainFactor(mCalibFov);
             float measuredPxPerDegX = 1.0f / degPerPxX;
             float measuredPxPerDegY = 1.0f / degPerPxY;
@@ -378,7 +382,7 @@ public:
         }
     }
 
-    // Angle-based closed-loop tracking step with FOV scope compensation & anti-overshoot damping
+    // Angle-based closed-loop tracking step with FOV scope compensation, anti-overshoot & humanized micro-variance
     void AimStep(float targetX, float targetY, float cx, float cy,
                  float screenW, float screenH, float povFov, float projScale,
                  const Proto::TouchAimConfig& cfg, bool isFiring) {
@@ -410,24 +414,24 @@ public:
             return;
         }
 
-        // Convert screen offset into exact camera angular error (degrees)
         static constexpr float kRad2Deg = 180.0f / 3.14159265358979323846f;
         float errYawDeg   = std::atan2(errX, projScale) * kRad2Deg;
         float errPitchDeg = std::atan2(-errY, projScale) * kRad2Deg;
 
-        // Effective touch pixels per degree (automatically adapts across Hipfire, Red Dot, 2x, 3x, 4x, 6x, 8x)
         float fovFactor = ComputeFovGainFactor(povFov);
         float pxPerDegX = scaleX * kBasePxPerDeg * fovFactor;
         float pxPerDegY = scaleY * kBasePxPerDeg * fovFactor;
 
         float smooth = static_cast<float>(std::clamp<int>(cfg.smoothness, 1, 20));
-        // Critically damped step fraction (max 0.78 even at smoothness=1 to prevent discrete-time oscillation)
         float stepFactor = std::min(0.78f, 1.0f / (1.0f + (smooth - 1.0f) * 0.55f));
 
-        float desiredDx = (errDist > deadzone) ? (errYawDeg * pxPerDegX * stepFactor) : 0.0f;
-        float desiredDy = (errDist > deadzone) ? (-errPitchDeg * pxPerDegY * stepFactor) : 0.0f;
+        // Organic human-like speed modulation (0.92..1.08) + sub-pixel micro-variance
+        float modX = 0.92f + RandUnit() * 0.16f;
+        float modY = 0.92f + RandUnit() * 0.16f;
 
-        // Anti-overshoot sign-reversal damper: eliminates crosshair left-right / up-down oscillation
+        float desiredDx = (errDist > deadzone) ? (errYawDeg * pxPerDegX * stepFactor * modX) : 0.0f;
+        float desiredDy = (errDist > deadzone) ? (-errPitchDeg * pxPerDegY * stepFactor * modY) : 0.0f;
+
         if (mHasPrevErr) {
             if (errX * mPrevErrX < 0.0f) desiredDx *= 0.45f;
             if (errY * mPrevErrY < 0.0f) desiredDy *= 0.45f;
@@ -438,9 +442,15 @@ public:
 
         desiredDy += recoilY;
 
-        // Smooth velocity cap per 20ms tick (28px @ 50Hz = ~550 deg/s max — fast lock, zero wild whip)
         float stepMag = std::hypot(desiredDx, desiredDy);
+        if (stepMag > 1.2f) {
+            // Subtle organic micro-tremor so drag path never forms a perfectly straight synthetic vector
+            desiredDx += (RandUnit() - 0.5f) * 0.65f;
+            desiredDy += (RandUnit() - 0.5f) * 0.65f;
+        }
+
         constexpr float kMaxStepPx = 28.0f;
+        stepMag = std::hypot(desiredDx, desiredDy);
         if (stepMag > kMaxStepPx) {
             float s = kMaxStepPx / stepMag;
             desiredDx *= s;
@@ -459,7 +469,10 @@ public:
         float maxRad = std::clamp(cfg.dragRadiusPx, 50.0f, 280.0f);
 
         if (!mVirtDown) {
-            TouchDownScreen(ax, ay, screenW, screenH, cfg.displayRot);
+            // Slight natural touchdown offset around anchor center (±8px) so touchdown point isn't identical every time
+            float startX = ax + (RandUnit() - 0.5f) * 16.0f;
+            float startY = ay + (RandUnit() - 0.5f) * 16.0f;
+            TouchDownScreen(startX, startY, screenW, screenH, cfg.displayRot);
         }
 
         float nextX = mCurScrX + scrDx;
@@ -494,7 +507,18 @@ public:
     }
 
 private:
-    static constexpr const char* kVirtualDevName = "cryonex_vts";
+    static constexpr uint8_t OWNER_NONE = 0;
+    static constexpr uint8_t OWNER_PHYS = 1;
+    static constexpr uint8_t OWNER_VIRT = 2;
+
+    float RandUnit() {
+        uint32_t x = mRngState;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        mRngState = x ? x : 0x2468ACE1u;
+        return static_cast<float>(mRngState & 0xFFFFu) / 65535.0f;
+    }
 
     static float ComputeFovGainFactor(float povFov) {
         float fov = std::clamp(povFov, 10.0f, 100.0f);
@@ -519,19 +543,49 @@ private:
         return ((bits[code / kBitsPerLong] >> (code % kBitsPerLong)) & 1UL) != 0;
     }
 
-    int CountPhysActiveLocked() const {
+    int CountOutActiveLocked() const {
         int cnt = 0;
-        for (int i = 0; i < kVirtSlot; ++i) {
-            if (mPhysTrackId[i] >= 0) cnt++;
+        for (int i = 0; i < kMaxSlots; ++i) {
+            if (mOutSlotOwner[i] != OWNER_NONE) cnt++;
         }
         return cnt;
+    }
+
+    // Pick lowest free slot in [0..kMaxSlots-1] (preferring 1..8 when 0 is free or used naturally)
+    int AllocFreeOutSlotLocked(int preferSlot) const {
+        if (preferSlot >= 0 && preferSlot < kMaxSlots && mOutSlotOwner[preferSlot] == OWNER_NONE) {
+            return preferSlot;
+        }
+        for (int i = 0; i < kMaxSlots; ++i) {
+            if (mOutSlotOwner[i] == OWNER_NONE) return i;
+        }
+        return -1;
+    }
+
+    int32_t NextNaturalTrackIdLocked() {
+        mNextTrackId++;
+        if (mNextTrackId > 60000 || mNextTrackId < 10) mNextTrackId = 100;
+        return mNextTrackId;
     }
 
     void ProbeRealTouchDevice() {
         DIR* dir = opendir("/dev/input");
         if (!dir) return;
 
+        // Collect and sort event nodes by ascending number so boot-time physical panel ALWAYS beats runtime uinput clones
+        std::vector<int> eventNums;
         struct dirent* ent = nullptr;
+        while ((ent = readdir(dir)) != nullptr) {
+            if (strncmp(ent->d_name, "event", 5) != 0) continue;
+            char* endPtr = nullptr;
+            long num = strtol(ent->d_name + 5, &endPtr, 10);
+            if (endPtr && *endPtr == '\0' && num >= 0 && num < 256) {
+                eventNums.push_back(static_cast<int>(num));
+            }
+        }
+        closedir(dir);
+        std::sort(eventNums.begin(), eventNums.end());
+
         char path[256]{};
         constexpr size_t kBitsPerLong = sizeof(unsigned long) * 8;
         constexpr size_t kAbsLongs  = (ABS_MAX + kBitsPerLong) / kBitsPerLong;
@@ -542,16 +596,15 @@ private:
 
         int bestScore = -1;
 
-        while ((ent = readdir(dir)) != nullptr) {
-            if (strncmp(ent->d_name, "event", 5) != 0) continue;
-            snprintf(path, sizeof(path), "/dev/input/%s", ent->d_name);
+        for (int evNum : eventNums) {
+            snprintf(path, sizeof(path), "/dev/input/event%d", evNum);
             int fd = open(path, O_RDONLY | O_NONBLOCK);
             if (fd < 0) continue;
 
             char devName[128]{};
             if (ioctl(fd, EVIOCGNAME(sizeof(devName) - 1), devName) >= 0) {
-                if (strstr(devName, kVirtualDevName) != nullptr ||
-                    strstr(devName, "fts_ts_aux") != nullptr) {
+                if (strstr(devName, "fts_ts_aux") != nullptr ||
+                    strstr(devName, "cryonex") != nullptr) {
                     close(fd);
                     continue;
                 }
@@ -575,9 +628,27 @@ private:
                         score += 50;
                     }
 #endif
+                    // Strictly '>' ensures lowest event number wins on tie (real hardware beats later clones)
                     if (score > bestScore) {
                         bestScore = score;
                         mEvdevPath = path;
+                        mRealName = (devName[0] != '\0') ? devName : "sec_touchscreen";
+
+                        struct input_id devId{};
+                        if (ioctl(fd, EVIOCGID, &devId) == 0) {
+                            mRealId = devId;
+                            mHasRealId = true;
+                        } else {
+                            mHasRealId = false;
+                        }
+
+                        char physBuf[128]{};
+                        if (ioctl(fd, EVIOCGPHYS(sizeof(physBuf) - 1), physBuf) > 0) {
+                            mRealPhys = physBuf;
+                        } else {
+                            mRealPhys.clear();
+                        }
+
                         mAbsX = absX;
                         mAbsY = absY;
                         mPanelMinX = absX.minimum;
@@ -609,7 +680,6 @@ private:
             }
             close(fd);
         }
-        closedir(dir);
     }
 
     bool InitUinputProxy(float screenW, float screenH) {
@@ -652,6 +722,11 @@ private:
 #if defined(UI_SET_PROPBIT) && defined(INPUT_PROP_DIRECT)
         (void)ioctl(ufd, UI_SET_PROPBIT, INPUT_PROP_DIRECT);
 #endif
+#ifdef UI_SET_PHYS
+        if (!mRealPhys.empty()) {
+            (void)ioctl(ufd, UI_SET_PHYS, mRealPhys.c_str());
+        }
+#endif
         ok = ok && (ioctl(ufd, UI_SET_ABSBIT, ABS_MT_SLOT) == 0);
         ok = ok && (ioctl(ufd, UI_SET_ABSBIT, ABS_MT_TRACKING_ID) == 0);
         ok = ok && (ioctl(ufd, UI_SET_ABSBIT, ABS_MT_POSITION_X) == 0);
@@ -660,15 +735,21 @@ private:
         if (mHasWidthMajor) (void)ioctl(ufd, UI_SET_ABSBIT, ABS_MT_WIDTH_MAJOR);
         if (mHasPressure)   (void)ioctl(ufd, UI_SET_ABSBIT, ABS_MT_PRESSURE);
 
+        // Clone real physical touchscreen identity 1:1 (exact name, bus, vendor, product, version)
         struct uinput_user_dev uidev{};
-        snprintf(uidev.name, UINPUT_MAX_NAME_SIZE, "%s", kVirtualDevName);
-        uidev.id.bustype = BUS_VIRTUAL;
-        uidev.id.vendor  = 0x18D1;
-        uidev.id.product = 0x4EE8;
-        uidev.id.version = 2;
+        const char* cloneName = mRealName.empty() ? "sec_touchscreen" : mRealName.c_str();
+        snprintf(uidev.name, UINPUT_MAX_NAME_SIZE, "%s", cloneName);
+        if (mHasRealId) {
+            uidev.id = mRealId;
+        } else {
+            uidev.id.bustype = BUS_I2C;
+            uidev.id.vendor  = 0x0000;
+            uidev.id.product = 0x0000;
+            uidev.id.version = 0x0000;
+        }
 
         uidev.absmin[ABS_MT_SLOT]        = 0;
-        uidev.absmax[ABS_MT_SLOT]        = kVirtSlot;
+        uidev.absmax[ABS_MT_SLOT]        = kMaxSlots - 1;
         uidev.absmin[ABS_MT_TRACKING_ID] = 0;
         uidev.absmax[ABS_MT_TRACKING_ID] = 65535;
         uidev.absmin[ABS_MT_POSITION_X]  = minX;
@@ -699,7 +780,6 @@ private:
             return false;
         }
 
-        // Let Android EventHub bind the new virtual touchscreen before grabbing the hardware node
         usleep(100000);
 
         if (ioctl(realFd, EVIOCGRAB, 1) != 0) {
@@ -709,15 +789,19 @@ private:
             return false;
         }
 
-        for (int i = 0; i < kVirtSlot; ++i) mPhysTrackId[i] = -1;
+        for (int i = 0; i < kMaxSlots; ++i) {
+            mOutSlotOwner[i] = OWNER_NONE;
+            mPhysToOutSlot[i] = -1;
+        }
         mVirtDown = false;
+        mActiveVirtSlot = -1;
         mLastBtnTouch = false;
         mLastEmittedSlot = -1;
         mCurPhysSlot = 0;
         if (mHasMtSlot) {
             struct input_absinfo curSlot{};
             if (ioctl(realFd, EVIOCGABS(ABS_MT_SLOT), &curSlot) == 0 &&
-                curSlot.value >= 0 && curSlot.value < kVirtSlot) {
+                curSlot.value >= 0 && curSlot.value < kMaxSlots) {
                 mCurPhysSlot = curSlot.value;
             }
         }
@@ -745,7 +829,6 @@ private:
         return true;
     }
 
-    // Low-latency background multiplexer: forwards all physical touches (slots 0..8) into mUinputFd
     void ProxyLoop() {
         struct input_event evBuf[64]{};
         std::vector<struct input_event> frame;
@@ -789,17 +872,19 @@ private:
     void ResetPhysicalSlots() {
         std::lock_guard<std::mutex> lk(mEmitMtx);
         bool changed = false;
-        for (int i = 0; i < kVirtSlot; ++i) {
-            if (mPhysTrackId[i] >= 0) {
-                EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, i);
+        for (int p = 0; p < kMaxSlots; ++p) {
+            int outS = mPhysToOutSlot[p];
+            if (outS >= 0 && outS < kMaxSlots && mOutSlotOwner[outS] == OWNER_PHYS) {
+                EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, outS);
                 EmitRaw(mUinputFd, EV_ABS, ABS_MT_TRACKING_ID, -1);
-                mPhysTrackId[i] = -1;
-                mLastEmittedSlot = i;
+                mOutSlotOwner[outS] = OWNER_NONE;
+                mLastEmittedSlot = outS;
                 changed = true;
             }
+            mPhysToOutSlot[p] = -1;
         }
         if (changed) {
-            bool anyDown = mVirtDown;
+            bool anyDown = (CountOutActiveLocked() > 0);
             if (anyDown != mLastBtnTouch) {
                 EmitRaw(mUinputFd, EV_KEY, BTN_TOUCH, anyDown ? 1 : 0);
                 EmitRaw(mUinputFd, EV_KEY, BTN_TOOL_FINGER, anyDown ? 1 : 0);
@@ -814,51 +899,76 @@ private:
         if (mUinputFd < 0) return;
 
         bool emittedAny = false;
-        int32_t slot = mCurPhysSlot;
+        int32_t pSlot = mCurPhysSlot;
 
         for (const auto& ev : frame) {
             if (ev.type == EV_KEY && (ev.code == BTN_TOUCH || ev.code == BTN_TOOL_FINGER)) {
-                continue; // Unified BTN_TOUCH synthesized below
+                continue;
             }
             if (ev.type == EV_ABS && ev.code == ABS_MT_SLOT) {
-                slot = ev.value;
-                mCurPhysSlot = slot;
+                pSlot = ev.value;
+                mCurPhysSlot = pSlot;
                 continue;
             }
             if (ev.type == EV_ABS && ev.code >= ABS_MT_SLOT && ev.code <= ABS_MT_TOOL_Y) {
-                if (slot < 0 || slot >= kVirtSlot) continue; // Keep virtual slot 9 isolated
-
-                if (mLastEmittedSlot != slot) {
-                    EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, slot);
-                    mLastEmittedSlot = slot;
-                }
+                if (pSlot < 0 || pSlot >= kMaxSlots) continue;
 
                 if (ev.code == ABS_MT_TRACKING_ID) {
-                    int32_t tid = ev.value;
-                    if (tid >= 0) {
-                        if (tid >= 60000) tid = (tid % 59998) + 1;
-                        mPhysTrackId[slot] = tid;
+                    if (ev.value >= 0) {
+                        int outS = mPhysToOutSlot[pSlot];
+                        if (outS < 0) {
+                            outS = AllocFreeOutSlotLocked(pSlot);
+                            if (outS < 0) continue;
+                            mPhysToOutSlot[pSlot] = outS;
+                            mOutSlotOwner[outS] = OWNER_PHYS;
+                        }
+                        if (mLastEmittedSlot != outS) {
+                            EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, outS);
+                            mLastEmittedSlot = outS;
+                        }
+                        int32_t tid = ev.value;
+                        if (tid >= mNextTrackId && tid < 58000) mNextTrackId = tid + 1;
+                        if (tid == mVirtTrackId) tid = NextNaturalTrackIdLocked();
+                        EmitRaw(mUinputFd, EV_ABS, ABS_MT_TRACKING_ID, tid);
+                        emittedAny = true;
                     } else {
-                        if (mPhysTrackId[slot] < 0) continue; // Already lifted
-                        mPhysTrackId[slot] = -1;
+                        int outS = mPhysToOutSlot[pSlot];
+                        if (outS < 0) continue;
+                        if (mLastEmittedSlot != outS) {
+                            EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, outS);
+                            mLastEmittedSlot = outS;
+                        }
+                        EmitRaw(mUinputFd, EV_ABS, ABS_MT_TRACKING_ID, -1);
+                        mOutSlotOwner[outS] = OWNER_NONE;
+                        mPhysToOutSlot[pSlot] = -1;
+                        emittedAny = true;
                     }
-                    EmitRaw(mUinputFd, EV_ABS, ABS_MT_TRACKING_ID, tid);
-                    emittedAny = true;
                     continue;
                 }
 
-                // If finger was already down when EVIOCGRAB engaged, open a tracking ID first
-                if ((ev.code == ABS_MT_POSITION_X || ev.code == ABS_MT_POSITION_Y) && mPhysTrackId[slot] < 0) {
-                    int32_t synthId = 50000 + slot;
-                    mPhysTrackId[slot] = synthId;
-                    EmitRaw(mUinputFd, EV_ABS, ABS_MT_TRACKING_ID, synthId);
+                // Ensure an active output slot exists if physical finger was already down before EVIOCGRAB
+                int outS = mPhysToOutSlot[pSlot];
+                if (outS < 0 && (ev.code == ABS_MT_POSITION_X || ev.code == ABS_MT_POSITION_Y)) {
+                    outS = AllocFreeOutSlotLocked(pSlot);
+                    if (outS < 0) continue;
+                    mPhysToOutSlot[pSlot] = outS;
+                    mOutSlotOwner[outS] = OWNER_PHYS;
+                    if (mLastEmittedSlot != outS) {
+                        EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, outS);
+                        mLastEmittedSlot = outS;
+                    }
+                    EmitRaw(mUinputFd, EV_ABS, ABS_MT_TRACKING_ID, NextNaturalTrackIdLocked());
                 }
+                if (outS < 0) continue;
 
-                // Only forward ABS_MT codes registered on our uinput clone
                 if (ev.code == ABS_MT_POSITION_X || ev.code == ABS_MT_POSITION_Y ||
                     (ev.code == ABS_MT_TOUCH_MAJOR && mHasTouchMajor) ||
                     (ev.code == ABS_MT_WIDTH_MAJOR && mHasWidthMajor) ||
                     (ev.code == ABS_MT_PRESSURE && mHasPressure)) {
+                    if (mLastEmittedSlot != outS) {
+                        EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, outS);
+                        mLastEmittedSlot = outS;
+                    }
                     EmitRaw(mUinputFd, ev.type, ev.code, ev.value);
                     emittedAny = true;
                 }
@@ -871,7 +981,7 @@ private:
             }
         }
 
-        bool anyDown = (CountPhysActiveLocked() > 0) || mVirtDown;
+        bool anyDown = (CountOutActiveLocked() > 0);
         if (anyDown != mLastBtnTouch) {
             EmitRaw(mUinputFd, EV_KEY, BTN_TOUCH, anyDown ? 1 : 0);
             EmitRaw(mUinputFd, EV_KEY, BTN_TOOL_FINGER, anyDown ? 1 : 0);
@@ -883,30 +993,27 @@ private:
         }
     }
 
-    // Translates MT Protocol A panels (no ABS_MT_SLOT) into clean MT-B slots 0..8
     void ForwardPhysFrameMtA(const std::vector<struct input_event>& frame) {
         struct Contact {
             bool hasX = false, hasY = false;
             int32_t x = 0, y = 0;
-            int32_t id = -1;
         };
-        Contact contacts[kVirtSlot]{};
+        Contact contacts[kMaxSlots]{};
         int cCount = 0;
         Contact cur{};
 
         for (const auto& ev : frame) {
             if (ev.type == EV_SYN && ev.code == SYN_MT_REPORT) {
-                if ((cur.hasX || cur.hasY) && cCount < kVirtSlot) {
+                if ((cur.hasX || cur.hasY) && cCount < kMaxSlots - 1) {
                     contacts[cCount++] = cur;
                 }
                 cur = Contact{};
             } else if (ev.type == EV_ABS) {
                 if (ev.code == ABS_MT_POSITION_X) { cur.x = ev.value; cur.hasX = true; }
                 else if (ev.code == ABS_MT_POSITION_Y) { cur.y = ev.value; cur.hasY = true; }
-                else if (ev.code == ABS_MT_TRACKING_ID) { cur.id = ev.value; }
             }
         }
-        if ((cur.hasX || cur.hasY) && cCount < kVirtSlot) {
+        if ((cur.hasX || cur.hasY) && cCount < kMaxSlots - 1) {
             contacts[cCount++] = cur;
         }
 
@@ -914,30 +1021,39 @@ private:
         if (mUinputFd < 0) return;
 
         for (int i = 0; i < cCount; ++i) {
-            if (mLastEmittedSlot != i) {
-                EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, i);
-                mLastEmittedSlot = i;
+            int outS = mPhysToOutSlot[i];
+            bool isNew = false;
+            if (outS < 0) {
+                outS = AllocFreeOutSlotLocked(i);
+                if (outS < 0) continue;
+                mPhysToOutSlot[i] = outS;
+                mOutSlotOwner[outS] = OWNER_PHYS;
+                isNew = true;
             }
-            if (mPhysTrackId[i] < 0) {
-                int32_t tid = (contacts[i].id >= 0 && contacts[i].id < 60000) ? contacts[i].id : (40000 + i);
-                mPhysTrackId[i] = tid;
-                EmitRaw(mUinputFd, EV_ABS, ABS_MT_TRACKING_ID, tid);
+            if (mLastEmittedSlot != outS) {
+                EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, outS);
+                mLastEmittedSlot = outS;
+            }
+            if (isNew) {
+                EmitRaw(mUinputFd, EV_ABS, ABS_MT_TRACKING_ID, NextNaturalTrackIdLocked());
             }
             if (contacts[i].hasX) EmitRaw(mUinputFd, EV_ABS, ABS_MT_POSITION_X, contacts[i].x);
             if (contacts[i].hasY) EmitRaw(mUinputFd, EV_ABS, ABS_MT_POSITION_Y, contacts[i].y);
         }
-        for (int i = cCount; i < kVirtSlot; ++i) {
-            if (mPhysTrackId[i] >= 0) {
-                if (mLastEmittedSlot != i) {
-                    EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, i);
-                    mLastEmittedSlot = i;
+        for (int i = cCount; i < kMaxSlots; ++i) {
+            int outS = mPhysToOutSlot[i];
+            if (outS >= 0) {
+                if (mLastEmittedSlot != outS) {
+                    EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, outS);
+                    mLastEmittedSlot = outS;
                 }
                 EmitRaw(mUinputFd, EV_ABS, ABS_MT_TRACKING_ID, -1);
-                mPhysTrackId[i] = -1;
+                mOutSlotOwner[outS] = OWNER_NONE;
+                mPhysToOutSlot[i] = -1;
             }
         }
 
-        bool anyDown = (CountPhysActiveLocked() > 0) || mVirtDown;
+        bool anyDown = (CountOutActiveLocked() > 0);
         if (anyDown != mLastBtnTouch) {
             EmitRaw(mUinputFd, EV_KEY, BTN_TOUCH, anyDown ? 1 : 0);
             EmitRaw(mUinputFd, EV_KEY, BTN_TOOL_FINGER, anyDown ? 1 : 0);
@@ -946,7 +1062,6 @@ private:
         EmitRaw(mUinputFd, EV_SYN, SYN_REPORT, 0);
     }
 
-    // Automatic orientation resolution across all phones, tablets, and emulators
     int ResolveAutoRotation(uint8_t displayRot, float screenW, float screenH) const {
         int32_t spanX = mPanelMaxX - mPanelMinX;
         int32_t spanY = mPanelMaxY - mPanelMinY;
@@ -954,12 +1069,12 @@ private:
         bool screenIsLandscape = (screenW > screenH);
 
         if (panelIsPortrait && screenIsLandscape) {
-            if (displayRot == 3) return 3; // Reverse landscape (ROTATION_270)
-            return 1;                      // Standard landscape (ROTATION_90)
+            if (displayRot == 3) return 3;
+            return 1;
         }
         if (!panelIsPortrait && screenIsLandscape) {
             if (displayRot == 2) return 2;
-            return 0;                      // Landscape-native panel (emulator / tablet)
+            return 0;
         }
         if (displayRot <= 3) return static_cast<int>(displayRot);
         return 0;
@@ -996,18 +1111,29 @@ private:
         ScreenToPanel(sx, sy, screenW, screenH, displayRot, px, py);
 
         std::lock_guard<std::mutex> lk(mEmitMtx);
-        mVirtTrackId = (mVirtTrackId >= 65000) ? 60001 : (mVirtTrackId + 1);
+        mVirtTrackId = NextNaturalTrackIdLocked();
 
         if (mBackend == BACKEND_UINPUT && mUinputFd >= 0) {
-            if (mLastEmittedSlot != kVirtSlot) {
-                EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, kVirtSlot);
-                mLastEmittedSlot = kVirtSlot;
+            int slot = AllocFreeOutSlotLocked(1);
+            if (slot < 0) return;
+            mActiveVirtSlot = slot;
+            mOutSlotOwner[slot] = OWNER_VIRT;
+
+            if (mLastEmittedSlot != slot) {
+                EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, slot);
+                mLastEmittedSlot = slot;
             }
             EmitRaw(mUinputFd, EV_ABS, ABS_MT_TRACKING_ID, mVirtTrackId);
             EmitRaw(mUinputFd, EV_ABS, ABS_MT_POSITION_X, px);
             EmitRaw(mUinputFd, EV_ABS, ABS_MT_POSITION_Y, py);
-            if (mHasTouchMajor) EmitRaw(mUinputFd, EV_ABS, ABS_MT_TOUCH_MAJOR, std::clamp(12, mAbsTouchMajor.minimum, mAbsTouchMajor.maximum));
-            if (mHasPressure)   EmitRaw(mUinputFd, EV_ABS, ABS_MT_PRESSURE, std::clamp(40, mAbsPressure.minimum, mAbsPressure.maximum));
+            if (mHasTouchMajor) {
+                int maj = 10 + static_cast<int>(RandUnit() * 6.0f);
+                EmitRaw(mUinputFd, EV_ABS, ABS_MT_TOUCH_MAJOR, std::clamp(maj, mAbsTouchMajor.minimum, mAbsTouchMajor.maximum));
+            }
+            if (mHasPressure) {
+                int prs = 36 + static_cast<int>(RandUnit() * 14.0f);
+                EmitRaw(mUinputFd, EV_ABS, ABS_MT_PRESSURE, std::clamp(prs, mAbsPressure.minimum, mAbsPressure.maximum));
+            }
             mVirtDown = true;
             if (!mLastBtnTouch) {
                 EmitRaw(mUinputFd, EV_KEY, BTN_TOUCH, 1);
@@ -1016,6 +1142,7 @@ private:
             }
             EmitRaw(mUinputFd, EV_SYN, SYN_REPORT, 0);
         } else if (mBackend == BACKEND_EVDEV && mRealFd >= 0) {
+            mActiveVirtSlot = mEvdevSlot;
             EmitRaw(mRealFd, EV_ABS, ABS_MT_SLOT, mEvdevSlot);
             EmitRaw(mRealFd, EV_ABS, ABS_MT_TRACKING_ID, mVirtTrackId);
             EmitRaw(mRealFd, EV_ABS, ABS_MT_POSITION_X, px);
@@ -1034,12 +1161,12 @@ private:
         ScreenToPanel(sx, sy, screenW, screenH, displayRot, px, py);
 
         std::lock_guard<std::mutex> lk(mEmitMtx);
-        if (!mVirtDown) return;
+        if (!mVirtDown || mActiveVirtSlot < 0) return;
 
         if (mBackend == BACKEND_UINPUT && mUinputFd >= 0) {
-            if (mLastEmittedSlot != kVirtSlot) {
-                EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, kVirtSlot);
-                mLastEmittedSlot = kVirtSlot;
+            if (mLastEmittedSlot != mActiveVirtSlot) {
+                EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, mActiveVirtSlot);
+                mLastEmittedSlot = mActiveVirtSlot;
             }
             EmitRaw(mUinputFd, EV_ABS, ABS_MT_POSITION_X, px);
             EmitRaw(mUinputFd, EV_ABS, ABS_MT_POSITION_Y, py);
@@ -1073,6 +1200,10 @@ private:
     uint8_t mBackend = BACKEND_NONE;
     bool mPanelProbed = false;
     std::string mEvdevPath;
+    std::string mRealName;
+    std::string mRealPhys;
+    struct input_id mRealId{};
+    bool mHasRealId = false;
 
     struct input_absinfo mAbsX{};
     struct input_absinfo mAbsY{};
@@ -1090,16 +1221,19 @@ private:
     int32_t mPanelMinY = 0;
     int32_t mPanelMaxY = 0;
     int32_t mEvdevSlot = 9;
-    int32_t mVirtTrackId = 60001;
+    int32_t mNextTrackId = 128;
+    int32_t mVirtTrackId = 128;
     int mWarmupTicks = 0;
     int mReanchorPauseTicks = 0;
 
     std::mutex mEmitMtx;
     std::atomic<bool> mProxyRunning{false};
     std::thread mProxyThread;
-    int32_t mPhysTrackId[kVirtSlot]{ -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+    uint8_t mOutSlotOwner[kMaxSlots]{};
+    int32_t mPhysToOutSlot[kMaxSlots]{ -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
     int32_t mCurPhysSlot = 0;
     int32_t mLastEmittedSlot = -1;
+    int32_t mActiveVirtSlot = -1;
     bool mVirtDown = false;
     bool mLastBtnTouch = false;
 
@@ -1108,8 +1242,8 @@ private:
     bool  mHasPrevErr = false;
     float mPrevErrX = 0.0f;
     float mPrevErrY = 0.0f;
+    uint32_t mRngState = 0x13579BDFu;
 
-    // Closed-loop calibration state
     uint8_t  mCalibState = Proto::CALIB_IDLE;
     uint32_t mLastSeenSeq = 0;
     uint32_t mActiveSeq = 0;
