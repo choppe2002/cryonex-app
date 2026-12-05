@@ -2,6 +2,7 @@ package com.main;
 
 import android.app.Service;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.PixelFormat;
 import android.os.Build;
@@ -13,6 +14,7 @@ import android.view.WindowManager;
 import com.esp.ESPView;
 
 import java.io.File;
+import java.util.UUID;
 
 public class Overlay extends Service {
     static {
@@ -22,11 +24,17 @@ public class Overlay extends Service {
     }
 
     public static native boolean getReady(int typeofgame);
+    public static native boolean getReadyWithSocket(int typeofgame, String sockName);
     public static native void DrawOn(ESPView espView, Canvas canvas);
     public static native void Close();
 
     private ESPView overlayView;
     private WindowManager windowManager;
+
+    private static String randomHex(int len) {
+        String s = UUID.randomUUID().toString().replace("-", "");
+        return s.length() >= len ? s.substring(0, len) : s;
+    }
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -42,6 +50,7 @@ public class Overlay extends Service {
     public void onCreate() {
         super.onCreate();
         try {
+            CryonexConfig.load(this);
             windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
             overlayView = new ESPView(this);
 
@@ -69,39 +78,59 @@ public class Overlay extends Service {
             params.gravity = Gravity.TOP | Gravity.START;
             windowManager.addView(overlayView, params);
 
-            // Launch Cryonex C++ sock64 daemon cleanly (kill old instance synchronously first so OFF->ON never races!)
+            // Launch daemon with per-session randomized abstract Unix socket name & binary name
             DisplayMetrics dm = new DisplayMetrics();
             windowManager.getDefaultDisplay().getRealMetrics(dm);
             final int w = Math.max(dm.widthPixels, dm.heightPixels);
             final int h = Math.min(dm.widthPixels, dm.heightPixels);
 
-            String savedPath = getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
-                    .getString("daemonPath", MainActivity.daemonPath);
+            SharedPreferences prefs = getSharedPreferences("cryonex_prefs", MODE_PRIVATE);
+            String savedPath = prefs.getString("daemonPath", MainActivity.daemonPath);
             if (savedPath == null || savedPath.isEmpty()) {
                 savedPath = new File(getFilesDir(), "sock64").getAbsolutePath();
             }
             final String daemonPath = savedPath;
-            final boolean nonRootMode = getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
-                    .getBoolean("nonRootMode", false);
+            final boolean nonRootMode = prefs.getBoolean("nonRootMode", false);
             final String nativeBin = new File(getApplicationInfo().nativeLibraryDir, "libsock64.so").getAbsolutePath();
+            final String sessionSock = randomHex(14);
+            final String prevActiveBin = prefs.getString("activeDaemonBin", "");
+            final String newRandBin = new File(getFilesDir(), "svc_" + randomHex(8)).getAbsolutePath();
 
             new Thread(() -> {
                 try {
+                    try {
+                        FloatLogo.SettingValue(13, CryonexConfig.showAlert360);
+                        FloatLogo.SettingValue(14, CryonexConfig.fightMode);
+                    } catch (Throwable ignored) {}
+
                     if (nonRootMode) {
                         String execBin = new File(nativeBin).exists() ? nativeBin : daemonPath;
-                        Runtime.getRuntime().exec(new String[]{ execBin, String.valueOf(w), String.valueOf(h) });
-                    } else {
-                        Process pKill = Runtime.getRuntime().exec(new String[]{
-                                "su", "-c", "pkill -9 -f sock64 2>/dev/null; killall -9 sock64 libsock64.so 2>/dev/null; true"
+                        Runtime.getRuntime().exec(new String[]{
+                                execBin, String.valueOf(w), String.valueOf(h), sessionSock
                         });
+                    } else {
+                        StringBuilder killCmd = new StringBuilder();
+                        killCmd.append("pkill -9 -f sock64 2>/dev/null; killall -9 sock64 libsock64.so 2>/dev/null; ");
+                        if (prevActiveBin != null && !prevActiveBin.isEmpty()) {
+                            String prevName = new File(prevActiveBin).getName();
+                            killCmd.append("pkill -9 -f ").append(prevName).append(" 2>/dev/null; ");
+                            killCmd.append("rm -f ").append(prevActiveBin).append(" 2>/dev/null; ");
+                        }
+                        killCmd.append("true");
+                        Process pKill = Runtime.getRuntime().exec(new String[]{"su", "-c", killCmd.toString()});
                         pKill.waitFor();
+
+                        prefs.edit().putString("activeDaemonBin", newRandBin).apply();
                         Runtime.getRuntime().exec(new String[]{
                                 "su", "-c",
-                                "chmod 755 " + daemonPath + " && " + daemonPath + " " + w + " " + h + " >/dev/null 2>&1 &"
+                                "cp " + daemonPath + " " + newRandBin
+                                        + " && chmod 755 " + newRandBin
+                                        + " && " + newRandBin + " " + w + " " + h + " " + sessionSock
+                                        + " >/dev/null 2>&1 &"
                         });
                     }
-                    Thread.sleep(150L);
-                    getReady(1);
+                    Thread.sleep(160L);
+                    getReadyWithSocket(1, sessionSock);
                 } catch (Throwable e) {
                     e.printStackTrace();
                 }
@@ -125,11 +154,19 @@ public class Overlay extends Service {
             }
             overlayView = null;
         }
+        final String activeBin = getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
+                .getString("activeDaemonBin", "");
         new Thread(() -> {
             try {
-                Process p = Runtime.getRuntime().exec(new String[]{
-                        "su", "-c", "pkill -9 -f sock64 2>/dev/null; killall -9 sock64 libsock64.so 2>/dev/null; true"
-                });
+                StringBuilder cmd = new StringBuilder(
+                        "pkill -9 -f sock64 2>/dev/null; killall -9 sock64 libsock64.so 2>/dev/null; ");
+                if (activeBin != null && !activeBin.isEmpty()) {
+                    String bn = new File(activeBin).getName();
+                    cmd.append("pkill -9 -f ").append(bn).append(" 2>/dev/null; ");
+                    cmd.append("rm -f ").append(activeBin).append(" 2>/dev/null; ");
+                }
+                cmd.append("true");
+                Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd.toString()});
                 p.waitFor();
             } catch (Exception ignored) {}
         }).start();

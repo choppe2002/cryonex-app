@@ -13,15 +13,23 @@ public final class CryonexConfig {
     // 1. Visual Settings
     public static volatile boolean showBox = true;
     public static volatile boolean cornerBox = true;
+    public static volatile boolean boxFill = false;
     public static volatile boolean showSkeleton = true;
     public static volatile boolean showLine = true;
     public static volatile boolean lineFromBottom = false;
+    public static volatile boolean lineFromMiddle = false;
     public static volatile boolean showHead = true;
     public static volatile boolean showHealth = true;
     public static volatile boolean hpBarTop = true;
     public static volatile boolean showDistance = true;
     public static volatile boolean showPlayerName = true;
     public static volatile boolean showEnemyWeapon = true;
+    public static volatile boolean showAlert360 = true;
+    public static volatile boolean fightMode = false;
+    public static volatile boolean ignoreBotBox = false;
+    public static volatile boolean ignoreBotSkeleton = false;
+    public static volatile boolean ignoreBotLine = false;
+    public static volatile boolean ignoreBotHealth = false;
     public static volatile float maxDistance = 400f;
 
     // 2. Color Settings (from cryonex_v14_design.json)
@@ -97,15 +105,23 @@ public final class CryonexConfig {
         SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         showBox = p.getBoolean("showBox", true);
         cornerBox = p.getBoolean("cornerBox", true);
+        boxFill = p.getBoolean("boxFill", false);
         showSkeleton = p.getBoolean("showSkeleton", true);
         showLine = p.getBoolean("showLine", true);
         lineFromBottom = p.getBoolean("lineFromBottom", false);
+        lineFromMiddle = p.getBoolean("lineFromMiddle", false);
         showHead = p.getBoolean("showHead", true);
         showHealth = p.getBoolean("showHealth", true);
         hpBarTop = p.getBoolean("hpBarTop", true);
         showDistance = p.getBoolean("showDistance", true);
         showPlayerName = p.getBoolean("showPlayerName", true);
         showEnemyWeapon = p.getBoolean("showEnemyWeapon", true);
+        showAlert360 = p.getBoolean("showAlert360", true);
+        fightMode = p.getBoolean("fightMode", false);
+        ignoreBotBox = p.getBoolean("ignoreBotBox", false);
+        ignoreBotSkeleton = p.getBoolean("ignoreBotSkeleton", false);
+        ignoreBotLine = p.getBoolean("ignoreBotLine", false);
+        ignoreBotHealth = p.getBoolean("ignoreBotHealth", false);
         maxDistance = p.getFloat("maxDistance", 400f);
 
         colorBox = p.getInt("colorBox", Color.WHITE);
@@ -158,15 +174,23 @@ public final class CryonexConfig {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putBoolean("showBox", showBox)
                 .putBoolean("cornerBox", cornerBox)
+                .putBoolean("boxFill", boxFill)
                 .putBoolean("showSkeleton", showSkeleton)
                 .putBoolean("showLine", showLine)
                 .putBoolean("lineFromBottom", lineFromBottom)
+                .putBoolean("lineFromMiddle", lineFromMiddle)
                 .putBoolean("showHead", showHead)
                 .putBoolean("showHealth", showHealth)
                 .putBoolean("hpBarTop", hpBarTop)
                 .putBoolean("showDistance", showDistance)
                 .putBoolean("showPlayerName", showPlayerName)
                 .putBoolean("showEnemyWeapon", showEnemyWeapon)
+                .putBoolean("showAlert360", showAlert360)
+                .putBoolean("fightMode", fightMode)
+                .putBoolean("ignoreBotBox", ignoreBotBox)
+                .putBoolean("ignoreBotSkeleton", ignoreBotSkeleton)
+                .putBoolean("ignoreBotLine", ignoreBotLine)
+                .putBoolean("ignoreBotHealth", ignoreBotHealth)
                 .putFloat("maxDistance", maxDistance)
                 .putInt("colorBox", colorBox)
                 .putInt("colorBot", colorBot)

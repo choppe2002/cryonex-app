@@ -25,7 +25,10 @@
 #include <unordered_set>
 #include <vector>
 
+static bool gEnableDebugLog = false;
+
 static void LogMsg(const char* msg) {
+    if (!gEnableDebugLog) return;
     FILE* f = fopen("/storage/emulated/0/Cryonex_log.txt", "a");
     if (!f) return;
     time_t now = time(nullptr);
@@ -51,6 +54,114 @@ static bool ReadBytes(pid_t pid, uintptr_t addr, void* out, size_t size) {
     struct iovec local  = { out, size };
     struct iovec remote = { reinterpret_cast<void*>(addr), size };
     return process_vm_readv(pid, &local, 1, &remote, 1, 0) == static_cast<ssize_t>(size);
+}
+
+static bool TryReadValidActorsTArray(pid_t pid, uintptr_t tarrayAddr, uintptr_t& outData, int32_t& outCount) {
+    if (!Memory::IsValidPtr(tarrayAddr)) return false;
+    uintptr_t data = 0;
+    int32_t num = 0, maxCap = 0;
+    if (!Memory::Read(pid, tarrayAddr, data) ||
+        !Memory::Read(pid, tarrayAddr + sizeof(uintptr_t), num) ||
+        !Memory::Read(pid, tarrayAddr + sizeof(uintptr_t) + 4, maxCap)) {
+        return false;
+    }
+    if (!Memory::IsValidPtr(data) || num <= 0 || num > 131072 || maxCap < num || maxCap > 262144) {
+        return false;
+    }
+    outData = data;
+    outCount = num;
+    return true;
+}
+
+// Verified against libUE4_dumped.so v4.7.0 (0x0ADE5AB8..0x085CCE10):
+// Decrypts ULevel::Actors across all 5 polymorphic encryption modes (Reloc 0x448 + Enc_1..Enc_4).
+static bool DecryptActorsArray(pid_t pid, uintptr_t uLevel, uintptr_t& outData, int32_t& outCount) {
+    if (!Memory::IsValidPtr(uLevel)) return false;
+
+    int32_t encFlag = 0;
+    Memory::Read(pid, uLevel + Offsets::ULevelActorsEncFlag, encFlag);
+
+    // Fast path: unencrypted ULevel::Actors (+0xA0)
+    if (encFlag == 0 && TryReadValidActorsTArray(pid, uLevel + Offsets::ULevelActors, outData, outCount)) {
+        return true;
+    }
+
+#if INTPTR_MAX == INT64_MAX
+    // Case 1 (Enc_1 @ +0x458): 0xA0-byte scatter table (uint8_t tbl[0x80] + uint32_t idx[8] @ +0x80)
+    {
+        uintptr_t tblPtr = 0;
+        if (Memory::Read(pid, uLevel + Offsets::ULevelEnc_1, tblPtr) && Memory::IsValidPtr(tblPtr)) {
+            uint8_t block[0xA0]{};
+            if (ReadBytes(pid, tblPtr, block, sizeof(block))) {
+                uint32_t idx[8]{};
+                memcpy(idx, block + 0x80, sizeof(idx));
+                bool okIdx = true;
+                uint64_t decPtr = 0;
+                for (int k = 0; k < 8; ++k) {
+                    if (idx[k] >= 0x80u) { okIdx = false; break; }
+                    decPtr |= static_cast<uint64_t>(block[idx[k]]) << (k * 8);
+                }
+                if (okIdx && TryReadValidActorsTArray(pid, static_cast<uintptr_t>(decPtr), outData, outCount)) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    // Case 2 (Enc_2 @ +0x460): boxed uint64_t, per-byte +0xFC mod 256 (no cross-byte carry)
+    {
+        uintptr_t box = 0;
+        uint64_t raw = 0;
+        if (Memory::Read(pid, uLevel + Offsets::ULevelEnc_2, box) && Memory::IsValidPtr(box) &&
+            Memory::Read(pid, box, raw)) {
+            uint64_t decPtr = 0;
+            for (int k = 0; k < 8; ++k) {
+                uint64_t b = ((raw >> (k * 8)) + 0xFCULL) & 0xFFULL;
+                decPtr |= (b << (k * 8));
+            }
+            if (TryReadValidActorsTArray(pid, static_cast<uintptr_t>(decPtr), outData, outCount)) {
+                return true;
+            }
+        }
+    }
+
+    // Case 3 (Enc_3 @ +0x468): boxed uint64_t, 64-bit ROR 56 == (raw >> 56) | (raw << 8)
+    {
+        uintptr_t box = 0;
+        uint64_t raw = 0;
+        if (Memory::Read(pid, uLevel + Offsets::ULevelEnc_3, box) && Memory::IsValidPtr(box) &&
+            Memory::Read(pid, box, raw)) {
+            uint64_t decPtr = (raw >> 56) | (raw << 8);
+            if (TryReadValidActorsTArray(pid, static_cast<uintptr_t>(decPtr), outData, outCount)) {
+                return true;
+            }
+        }
+    }
+
+    // Case 4 (Enc_4 @ +0x470): boxed uint64_t, XOR 0x00CDCD00ULL
+    {
+        uintptr_t box = 0;
+        uint64_t raw = 0;
+        if (Memory::Read(pid, uLevel + Offsets::ULevelEnc_4, box) && Memory::IsValidPtr(box) &&
+            Memory::Read(pid, box, raw)) {
+            uint64_t decPtr = raw ^ 0x00CDCD00ULL;
+            if (TryReadValidActorsTArray(pid, static_cast<uintptr_t>(decPtr), outData, outCount)) {
+                return true;
+            }
+        }
+    }
+#endif
+
+    // Case 0 (Relocated inline TArray @ +0x448)
+    if (TryReadValidActorsTArray(pid, uLevel + Offsets::ULevelActorsReloc, outData, outCount)) {
+        return true;
+    }
+
+    // Fallback: unencrypted Actors (+0xA0) & ActorsForGC (+0xB0)
+    if (TryReadValidActorsTArray(pid, uLevel + Offsets::ULevelActors, outData, outCount)) {
+        return true;
+    }
+    return TryReadValidActorsTArray(pid, uLevel + Offsets::ULevelActorsForGC, outData, outCount);
 }
 
 static uintptr_t ResolveGNames(pid_t pid, uintptr_t ue4) {
@@ -629,6 +740,7 @@ static std::atomic<bool> gHasCamPos{false};
 static void DumpClassesSnapshot(const std::unordered_map<std::string, std::pair<int, const char*>>& clsCounts,
                                 uintptr_t uWorld, int totalLevels, int dynLevels,
                                 size_t nPly, size_t nVeh, size_t nItems, int nBatch) {
+    if (!gEnableDebugLog) return;
     FILE* f = fopen("/storage/emulated/0/Cryonex_classes.txt", "w");
     if (!f) return;
     fprintf(f, "=== Cryonex V1.4 Live Class Dump (uWorld=0x%lx lvls=%d dynLvls=%d ply=%zu veh=%zu item=%zu batch=%d) ===\n",
@@ -762,9 +874,11 @@ static void ScannerThread() {
         // Never blacklist a level permanently because Erangel sub-levels populate AFTER leaving Spawn Island!
         Vec3 refCamPos = { gCamX.load(), gCamY.load(), gCamZ.load() };
         bool hasRefPos = gHasCamPos.load() && IsValidWorldPos(refCamPos);
-        bool movedFarFromDump = hasRefPos && (!hasDumpedWorld || DistMeters(refCamPos, lastDumpPos) > 450.0f);
-        bool scanAllSubLevels = ((scanTick % 4) == 0) || movedFarFromDump;
-        bool doClassDump = (scanAllSubLevels && scanTick >= 4 && movedFarFromDump);
+        bool movedFarFromDump = gEnableDebugLog && hasRefPos && (!hasDumpedWorld || DistMeters(refCamPos, lastDumpPos) > 450.0f);
+        // Scan all UWorld::Levels every tick (ignoredActors makes static actors cost 0 syscalls,
+        // and DecryptActorsArray reads encrypted sub-levels directly -> zero post-landing eviction flicker!)
+        bool scanAllSubLevels = true;
+        bool doClassDump = (gEnableDebugLog && scanTick >= 4 && movedFarFromDump);
         scanTick++;
 
         // Prevent ignoredActors from growing unbounded across a long match
@@ -979,20 +1093,12 @@ static void ScannerThread() {
             }
         };
 
-        // 1. Chunked ULevel::Actors (0x00A0) + ActorsForGC (0x00B0) scan (resilient to partial page boundaries)
+        // 1. Chunked ULevel::Actors scan with DecryptActorsArray (Enc_1..Enc_4 + Reloc 0x448 + ActorsForGC)
         for (size_t li = 0; li < levelList.size(); ++li) {
             uintptr_t lvl = levelList[li];
             uintptr_t actorsPtr = 0;
             int32_t actorsCount = 0;
-            bool okArr = Memory::Read(pid, lvl + Offsets::ULevelActors, actorsPtr) &&
-                         Memory::Read(pid, lvl + Offsets::ULevelActors + 8, actorsCount) &&
-                         Memory::IsValidPtr(actorsPtr) && actorsCount > 0 && actorsCount <= 131072;
-            if (!okArr) {
-                okArr = Memory::Read(pid, lvl + Offsets::ULevelActors + 0x10, actorsPtr) &&
-                        Memory::Read(pid, lvl + Offsets::ULevelActors + 0x18, actorsCount) &&
-                        Memory::IsValidPtr(actorsPtr) && actorsCount > 0 && actorsCount <= 131072;
-            }
-            if (!okArr) continue;
+            if (!DecryptActorsArray(pid, lvl, actorsPtr, actorsCount)) continue;
 
             for (int32_t base = 0; base < actorsCount; base += 512) {
                 int32_t chunkN = std::min<int32_t>(512, actorsCount - base);
@@ -1136,12 +1242,20 @@ static void ScannerThread() {
 int main(int argc, char** argv) {
     float screenW = 2400.0f;
     float screenH = 1080.0f;
+    std::string sockName = Proto::UNIX_SOCKET_NAME;
     if (argc >= 3) {
         screenW = static_cast<float>(atof(argv[1]));
         screenH = static_cast<float>(atof(argv[2]));
     }
+    for (int i = 3; i < argc; ++i) {
+        if (strcmp(argv[i], "--debug-log") == 0) {
+            gEnableDebugLog = true;
+        } else if (argv[i][0] != '-' && strlen(argv[i]) >= 4 && strlen(argv[i]) < 96) {
+            sockName = argv[i];
+        }
+    }
 
-    LogMsg("Cryonex sock64 V1.4 (PersistentLevel + BatchPickupWrapperActor + Pet/Ghost Filter) starting...");
+    LogMsg("Cryonex daemon V1.5 (DecryptActorsArray Enc_1..Enc_4 + 360 Alert + Randomized Socket) starting...");
 
     int srv = socket(AF_UNIX, SOCK_STREAM, 0);
     if (srv < 0) return 1;
@@ -1149,8 +1263,9 @@ int main(int argc, char** argv) {
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
     addr.sun_path[0] = '\0';
-    size_t nameLen = strlen(Proto::UNIX_SOCKET_NAME);
-    memcpy(addr.sun_path + 1, Proto::UNIX_SOCKET_NAME, nameLen);
+    size_t nameLen = sockName.size();
+    if (nameLen > sizeof(addr.sun_path) - 2) nameLen = sizeof(addr.sun_path) - 2;
+    memcpy(addr.sun_path + 1, sockName.data(), nameLen);
     socklen_t addrLen = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + nameLen);
 
     // Retry bind() up to 20 times (2 seconds) in case previous sock64 instance is still exiting
@@ -1185,6 +1300,7 @@ int main(int argc, char** argv) {
             bool nameLoaded = false;
             char name[22]{};
             char weapon[20]{};
+            int16_t ammo = -1;
             int missFrames = 0;
             bool seenThisFrame = false;
             Vec3 boneWorld[Proto::BONE_COUNT]{};
@@ -1211,6 +1327,19 @@ int main(int argc, char** argv) {
 
         while (true) {
             frameTick++;
+            // Non-blocking drain of any Omega-layout ClientRequest (52 bytes) sent by JNI client
+            Proto::ClientRequest creq{};
+            ssize_t rReq = recv(client, &creq, sizeof(creq), MSG_DONTWAIT);
+            if (rReq == static_cast<ssize_t>(sizeof(creq)) && creq.mode == 1) {
+                if (creq.screenWidth >= 320 && creq.screenWidth <= 8192 &&
+                    creq.screenHeight >= 320 && creq.screenHeight <= 8192) {
+                    screenW = static_cast<float>(creq.screenWidth);
+                    screenH = static_cast<float>(creq.screenHeight);
+                }
+            } else if (rReq == 0) {
+                break;
+            }
+
             memset(&pkt, 0, sizeof(pkt));
             pkt.magic = Proto::MAGIC;
 
@@ -1426,6 +1555,7 @@ int main(int argc, char** argv) {
                         tr.halfH = capH;
                     }
                     uintptr_t wpnMgr = 0, curWpn = 0;
+                    tr.ammo = -1;
                     if (gNames && Offsets::WeaponManagerComponent != 0 && Offsets::CurrentWeaponReplicated != 0
                         && Memory::Read(pid, actor + Offsets::WeaponManagerComponent, wpnMgr) && Memory::IsValidPtr(wpnMgr)
                         && Memory::Read(pid, wpnMgr + Offsets::CurrentWeaponReplicated, curWpn) && Memory::IsValidPtr(curWpn)) {
@@ -1433,6 +1563,12 @@ int main(int argc, char** argv) {
                         if (Memory::Read(pid, curWpn + Offsets::UObjectName, wpnNameIdx)) {
                             std::string wpnNm = GetFName(pid, gNames, wpnNameIdx);
                             if (!wpnNm.empty()) CleanWeaponName(wpnNm, tr.weapon);
+                        }
+                        int32_t clipAmmo = -1;
+                        if (Offsets::CurBulletInClip != 0 &&
+                            Memory::Read(pid, curWpn + Offsets::CurBulletInClip, clipAmmo) &&
+                            clipAmmo >= 0 && clipAmmo <= 999) {
+                            tr.ammo = static_cast<int16_t>(clipAmmo);
                         }
                     }
                 }
@@ -1451,7 +1587,7 @@ int main(int argc, char** argv) {
                 if (!tr.seenThisFrame) {
                     tr.missFrames++;
                     uint8_t dead = 0;
-                    if (tr.missFrames > 28 || (Memory::Read(pid, actor + Offsets::bDead, dead) && ((dead & 1) != 0))) {
+                    if (tr.missFrames > 36 || (Memory::Read(pid, actor + Offsets::bDead, dead) && ((dead & 1) != 0))) {
                         it = trackMap.erase(it);
                         continue;
                     }
@@ -1476,6 +1612,7 @@ int main(int argc, char** argv) {
 
             constexpr float kDeg2Rad = 3.14159265358979323846f / 180.0f;
             float fovTan = std::tan(pov.fov * 0.5f * kDeg2Rad);
+            pkt.fov = pov.fov;
             uint32_t outIdx = 0;
             for (uintptr_t actor : emitActors) {
                 if (outIdx >= Proto::MAX_PLAYERS) break;
@@ -1486,24 +1623,28 @@ int main(int argc, char** argv) {
                 if (dist < 1.2f || dist > 500.0f) continue;
 
                 Vec2 headScr{}, footScr{};
+                bool isBehind = false;
                 Vec3 headPos = { tr.pos.x, tr.pos.y, tr.pos.z + tr.halfH };
                 Vec3 footPos = { tr.pos.x, tr.pos.y, tr.pos.z - tr.halfH };
-                bool okHead = WorldToScreenPOV(headPos, pov, screenW, screenH, headScr);
-                bool okFoot = WorldToScreenPOV(footPos, pov, screenW, screenH, footScr);
+                if (!WorldToScreen360(headPos, pov, screenW, screenH, headScr, isBehind)) continue;
 
                 float boxH = 0.0f;
-                if (okHead && okFoot) {
-                    boxH = footScr.y - headScr.y;
-                } else if (okHead && fovTan > 0.001f) {
-                    boxH = ((tr.halfH * 2.0f) * (screenW * 0.5f / fovTan)) / (dist * 100.0f);
+                if (!isBehind) {
+                    bool okFoot = WorldToScreenPOV(footPos, pov, screenW, screenH, footScr);
+                    if (okFoot) {
+                        boxH = footScr.y - headScr.y;
+                    } else if (fovTan > 0.001f) {
+                        boxH = ((tr.halfH * 2.0f) * (screenW * 0.5f / fovTan)) / (dist * 100.0f);
+                    }
+                    if (boxH < 3.0f || boxH > screenH * 1.8f) {
+                        isBehind = true;
+                        boxH = 24.0f;
+                    } else if (boxH < 8.0f) {
+                        boxH = 8.0f;
+                    }
                 } else {
-                    continue;
+                    boxH = 24.0f;
                 }
-                if (boxH < 3.0f || boxH > screenH * 1.8f) continue;
-                if (boxH < 8.0f) boxH = 8.0f;
-                // Reject extreme off-screen projections so wild snaplines never shoot across the screen
-                if (headScr.x < -screenW * 0.35f || headScr.x > screenW * 1.35f ||
-                    headScr.y < -screenH * 0.35f || headScr.y > screenH * 1.35f) continue;
 
                 Proto::PlayerData& p = pkt.players[outIdx++];
                 p.x = headScr.x;
@@ -1515,16 +1656,32 @@ int main(int argc, char** argv) {
                 p.isBot = tr.isBot;
                 p.isKnocked = tr.isKnocked;
                 p.pose = tr.pose;
+                p.isBehind = isBehind ? 1 : 0;
+                p.weaponAmmo = tr.ammo;
                 memcpy(p.name, tr.name, sizeof(p.name));
                 memcpy(p.weapon, tr.weapon, sizeof(p.weapon));
 
-                // Batch-read 65 bones ONLY for on-screen enemies within 220m + world-space bone hold (zero skeleton flash!)
+                // Batch-read 65 bones ONLY for on-screen front enemies within 220m + Omega joint sanity filter
                 p.hasBones = 0;
                 p.boneMask = 0;
-                bool onScreen = (headScr.x >= -60.0f && headScr.x <= screenW + 60.0f &&
+                bool onScreen = (!isBehind &&
+                                 headScr.x >= -60.0f && headScr.x <= screenW + 60.0f &&
                                  headScr.y >= -60.0f && headScr.y <= screenH + 60.0f);
                 if (onScreen && dist <= 220.0f &&
                     Offsets::Mesh != 0 && Offsets::ComponentToWorld != 0 && Offsets::BoneArray != 0) {
+                    float scale = std::clamp(screenH / 900.0f, 0.75f, 2.2f);
+                    float boxW = boxH * 0.5f;
+                    float padX = std::max(scale * 110.0f, boxW * 2.2f);
+                    float padTop = std::max(scale * 80.0f, boxH * 0.55f);
+                    float padBot = std::max(scale * 100.0f, boxH * 0.65f);
+                    float minX = headScr.x - padX, maxX = headScr.x + padX;
+                    float minY = headScr.y - padTop, maxY = headScr.y + boxH + padBot;
+                    auto isValidJoint = [&](const Vec2& pt) -> bool {
+                        if (!std::isfinite(pt.x) || !std::isfinite(pt.y)) return false;
+                        if (std::fabs(pt.x) < 0.01f && std::fabs(pt.y) < 0.01f) return false;
+                        return pt.x >= minX && pt.x <= maxX && pt.y >= minY && pt.y <= maxY;
+                    };
+
                     bool gotFreshBones = false;
                     uintptr_t mesh = 0, boneArr = 0;
                     int32_t boneCount = 0;
@@ -1549,10 +1706,19 @@ int main(int argc, char** argv) {
                                 tr.boneWorld[b] = bw;
                                 wMask |= static_cast<uint16_t>(1u << b);
                                 Vec2 bScr{};
-                                if (WorldToScreenPOV(bw, pov, screenW, screenH, bScr)) {
+                                if (WorldToScreenPOV(bw, pov, screenW, screenH, bScr) && isValidJoint(bScr)) {
                                     p.boneX[b] = bScr.x;
                                     p.boneY[b] = bScr.y;
                                     sMask |= static_cast<uint16_t>(1u << b);
+                                }
+                            }
+                            // Omega neck-chest synthesis if neck (1) and chest (2) collapse within 2px
+                            if ((sMask & (1u << 1)) && (sMask & (1u << 2)) && (sMask & (1u << 3))) {
+                                float dx = p.boneX[1] - p.boneX[2];
+                                float dy = p.boneY[1] - p.boneY[2];
+                                if (std::sqrt(dx * dx + dy * dy) < 2.0f) {
+                                    p.boneX[2] = p.boneX[1] + (p.boneX[3] - p.boneX[1]) * 0.38f;
+                                    p.boneY[2] = p.boneY[1] + (p.boneY[3] - p.boneY[1]) * 0.38f;
                                 }
                             }
                             if (wMask != 0) {
@@ -1571,7 +1737,7 @@ int main(int argc, char** argv) {
                         for (int b = 0; b < Proto::BONE_COUNT; ++b) {
                             if (((tr.boneWorldMask >> b) & 1u) == 0) continue;
                             Vec2 bScr{};
-                            if (WorldToScreenPOV(tr.boneWorld[b], pov, screenW, screenH, bScr)) {
+                            if (WorldToScreenPOV(tr.boneWorld[b], pov, screenW, screenH, bScr) && isValidJoint(bScr)) {
                                 p.boneX[b] = bScr.x;
                                 p.boneY[b] = bScr.y;
                                 sMask |= static_cast<uint16_t>(1u << b);
@@ -1664,7 +1830,7 @@ int main(int argc, char** argv) {
             for (uint32_t i = 0; i < iCnt; ++i) pkt.items[i] = candItems[i];
             pkt.itemCount = iCnt;
 
-            // 4. Live Grenades
+            // 4. Live Grenades (including behind-camera throwable warning)
             uint32_t gIdx = 0;
             for (const auto& gr : localGrenades) {
                 if (gIdx >= Proto::MAX_GRENADES) break;
@@ -1673,10 +1839,11 @@ int main(int argc, char** argv) {
                 float dist = DistMeters(pov.location, pos);
                 if (dist > 120.0f) continue;
                 Vec2 scr{};
-                if (!WorldToScreenPOV(pos, pov, screenW, screenH, scr)) continue;
-                if (scr.x < -80.0f || scr.x > screenW + 80.0f || scr.y < -80.0f || scr.y > screenH + 80.0f) continue;
+                bool grBehind = false;
+                if (!WorldToScreen360(pos, pov, screenW, screenH, scr, grBehind)) continue;
                 Proto::WorldObject& wo = pkt.grenades[gIdx++];
                 wo.x = scr.x; wo.y = scr.y; wo.dist = dist; wo.category = 5;
+                wo.isBehind = grBehind ? 1 : 0;
                 memcpy(wo.label, gr.label, sizeof(wo.label));
             }
             pkt.grenadeCount = gIdx;

@@ -26,31 +26,31 @@ jobs:
                    app/src/main/jniLibs/x86 \
                    app/src/main/jniLibs/x86_64
 
-          # 1. Compile Unix-socket daemons for all 4 ABIs
-          "$NDK_BIN/aarch64-linux-android29-clang++" -O2 -std=c++20 -static-libstdc++ -fPIE -pie \
+          # 1. Compile stripped Unix-socket daemons for all 4 ABIs (no sdcard logging in release)
+          "$NDK_BIN/aarch64-linux-android29-clang++" -O2 -s -DNDEBUG -fvisibility=hidden -std=c++20 -static-libstdc++ -fPIE -pie \
             -o app/src/main/assets/sock64 daemon/Main.cpp
           cp app/src/main/assets/sock64 app/src/main/jniLibs/arm64-v8a/libsock64.so
 
-          "$NDK_BIN/armv7a-linux-androideabi29-clang++" -O2 -std=c++20 -static-libstdc++ -fPIE -pie \
+          "$NDK_BIN/armv7a-linux-androideabi29-clang++" -O2 -s -DNDEBUG -fvisibility=hidden -std=c++20 -static-libstdc++ -fPIE -pie \
             -o app/src/main/assets/sock daemon/Main.cpp
           cp app/src/main/assets/sock app/src/main/jniLibs/armeabi-v7a/libsock64.so
 
-          "$NDK_BIN/i686-linux-android29-clang++" -O2 -std=c++20 -static-libstdc++ -fPIE -pie \
+          "$NDK_BIN/i686-linux-android29-clang++" -O2 -s -DNDEBUG -fvisibility=hidden -std=c++20 -static-libstdc++ -fPIE -pie \
             -o app/src/main/assets/sock_x86 daemon/Main.cpp
           cp app/src/main/assets/sock_x86 app/src/main/jniLibs/x86/libsock64.so
 
-          "$NDK_BIN/x86_64-linux-android29-clang++" -O2 -std=c++20 -static-libstdc++ -fPIE -pie \
+          "$NDK_BIN/x86_64-linux-android29-clang++" -O2 -s -DNDEBUG -fvisibility=hidden -std=c++20 -static-libstdc++ -fPIE -pie \
             -o app/src/main/assets/sock_x86_64 daemon/Main.cpp
           cp app/src/main/assets/sock_x86_64 app/src/main/jniLibs/x86_64/libsock64.so
 
-          # 2. Compile libcryonex.so JNI native bridge for all 4 ABIs
-          "$NDK_BIN/aarch64-linux-android29-clang++" -O2 -std=c++20 -shared -fPIC -static-libstdc++ -llog \
+          # 2. Compile stripped libcryonex.so JNI native bridge for all 4 ABIs
+          "$NDK_BIN/aarch64-linux-android29-clang++" -O2 -s -DNDEBUG -std=c++20 -shared -fPIC -static-libstdc++ -llog \
             -o app/src/main/jniLibs/arm64-v8a/libcryonex.so jni/cryonex_jni.cpp
-          "$NDK_BIN/armv7a-linux-androideabi29-clang++" -O2 -std=c++20 -shared -fPIC -static-libstdc++ -llog \
+          "$NDK_BIN/armv7a-linux-androideabi29-clang++" -O2 -s -DNDEBUG -std=c++20 -shared -fPIC -static-libstdc++ -llog \
             -o app/src/main/jniLibs/armeabi-v7a/libcryonex.so jni/cryonex_jni.cpp
-          "$NDK_BIN/i686-linux-android29-clang++" -O2 -std=c++20 -shared -fPIC -static-libstdc++ -llog \
+          "$NDK_BIN/i686-linux-android29-clang++" -O2 -s -DNDEBUG -std=c++20 -shared -fPIC -static-libstdc++ -llog \
             -o app/src/main/jniLibs/x86/libcryonex.so jni/cryonex_jni.cpp
-          "$NDK_BIN/x86_64-linux-android29-clang++" -O2 -std=c++20 -shared -fPIC -static-libstdc++ -llog \
+          "$NDK_BIN/x86_64-linux-android29-clang++" -O2 -s -DNDEBUG -std=c++20 -shared -fPIC -static-libstdc++ -llog \
             -o app/src/main/jniLibs/x86_64/libcryonex.so jni/cryonex_jni.cpp
 
           ls -lh app/src/main/assets/sock* app/src/main/jniLibs/*/libcryonex.so

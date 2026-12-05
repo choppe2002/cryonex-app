@@ -231,16 +231,33 @@ public class FloatLogo extends Service {
         addHeader(tabs[0], "Visual Settings");
         addToggle(tabs[0], "ESP Box", CryonexConfig.showBox, c -> { CryonexConfig.showBox = c; save(); });
         addToggle(tabs[0], "Corner Box Style", CryonexConfig.cornerBox, c -> { CryonexConfig.cornerBox = c; save(); });
+        addToggle(tabs[0], "Box Fill", CryonexConfig.boxFill, c -> { CryonexConfig.boxFill = c; save(); });
         addToggle(tabs[0], "Skeleton", CryonexConfig.showSkeleton, c -> { CryonexConfig.showSkeleton = c; save(); });
         addToggle(tabs[0], "Head Circle", CryonexConfig.showHead, c -> { CryonexConfig.showHead = c; save(); });
         addToggle(tabs[0], "Health Bar", CryonexConfig.showHealth, c -> { CryonexConfig.showHealth = c; save(); });
         addToggle(tabs[0], "Health Bar On Top", CryonexConfig.hpBarTop, c -> { CryonexConfig.hpBarTop = c; save(); });
         addToggle(tabs[0], "Player Names & Knocked", CryonexConfig.showPlayerName, c -> { CryonexConfig.showPlayerName = c; save(); });
-        addToggle(tabs[0], "Enemy Weapon", CryonexConfig.showEnemyWeapon, c -> { CryonexConfig.showEnemyWeapon = c; save(); });
+        addToggle(tabs[0], "Enemy Weapon & Ammo", CryonexConfig.showEnemyWeapon, c -> { CryonexConfig.showEnemyWeapon = c; save(); });
+        addToggle(tabs[0], "360° Off-Screen Alert", CryonexConfig.showAlert360, c -> {
+            CryonexConfig.showAlert360 = c;
+            try { SettingValue(13, c); } catch (Throwable ignored) {}
+            save();
+        });
+        addToggle(tabs[0], "Fight Mode (Hide Loot/Veh)", CryonexConfig.fightMode, c -> {
+            CryonexConfig.fightMode = c;
+            try { SettingValue(14, c); } catch (Throwable ignored) {}
+            save();
+        });
         addToggle(tabs[0], "Snaplines", CryonexConfig.showLine, c -> { CryonexConfig.showLine = c; save(); });
+        addToggle(tabs[0], "Line From Middle", CryonexConfig.lineFromMiddle, c -> { CryonexConfig.lineFromMiddle = c; save(); });
         addToggle(tabs[0], "Line From Bottom", CryonexConfig.lineFromBottom, c -> { CryonexConfig.lineFromBottom = c; save(); });
         addToggle(tabs[0], "Distance Labels", CryonexConfig.showDistance, c -> { CryonexConfig.showDistance = c; save(); });
         addSlider(tabs[0], "Max Distance", 100, 500, (int) CryonexConfig.maxDistance, "m", v -> { CryonexConfig.maxDistance = v; save(); });
+        addHeader(tabs[0], "Bot Filters");
+        addToggle(tabs[0], "Ignore Bot Box", CryonexConfig.ignoreBotBox, c -> { CryonexConfig.ignoreBotBox = c; save(); });
+        addToggle(tabs[0], "Ignore Bot Skeleton", CryonexConfig.ignoreBotSkeleton, c -> { CryonexConfig.ignoreBotSkeleton = c; save(); });
+        addToggle(tabs[0], "Ignore Bot Line", CryonexConfig.ignoreBotLine, c -> { CryonexConfig.ignoreBotLine = c; save(); });
+        addToggle(tabs[0], "Ignore Bot Health", CryonexConfig.ignoreBotHealth, c -> { CryonexConfig.ignoreBotHealth = c; save(); });
 
         // TAB 1: TARGET FOV OVERLAY (Visual Only)
         addHeader(tabs[1], "Target FOV Overlay");

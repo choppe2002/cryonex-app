@@ -1,4 +1,6 @@
+// CryonexApp/daemon/Math.h — UE4 3D-to-2D POV projection, 360 off-screen math, and bone transforms
 #pragma once
+#include <algorithm>
 #include <cmath>
 
 struct Vec3 {
@@ -25,7 +27,7 @@ inline float DistMeters(const Vec3& a, const Vec3& b) {
     return std::sqrt(dx * dx + dy * dy + dz * dz) * 0.01f; // UE4 cm -> meters
 }
 
-// UE4 POV (Location, Rotation, FOV) -> Screen Coordinates
+// UE4 POV (Location, Rotation, FOV) -> Screen Coordinates (front hemisphere only)
 inline bool WorldToScreenPOV(const Vec3& world, const MinimalViewInfo& pov, float screenW, float screenH, Vec2& out) {
     if (!IsFiniteVec3(world) || !IsFiniteVec3(pov.location) || !IsFiniteVec3(pov.rotation)) return false;
     if (!std::isfinite(pov.fov) || pov.fov < 10.0f || pov.fov > 160.0f) return false;
@@ -55,6 +57,51 @@ inline bool WorldToScreenPOV(const Vec3& world, const MinimalViewInfo& pov, floa
     float halfH = screenH * 0.5f;
     float fovTan = std::tan(pov.fov * 0.5f * DEG2RAD);
     if (fovTan <= 0.001f) return false;
+
+    out.x = halfW + (tx * (halfW / fovTan)) / tz;
+    out.y = halfH - (ty * (halfW / fovTan)) / tz;
+    return std::isfinite(out.x) && std::isfinite(out.y);
+}
+
+// Omega-style 360-degree projection: projects front-hemisphere enemies normally and maps behind-camera
+// enemies (tz < 1.0f -> outBehind = true) onto left/right screen edge coordinates for 360 Alert & HUD counts.
+inline bool WorldToScreen360(const Vec3& world, const MinimalViewInfo& pov, float screenW, float screenH,
+                             Vec2& out, bool& outBehind) {
+    outBehind = false;
+    if (!IsFiniteVec3(world) || !IsFiniteVec3(pov.location) || !IsFiniteVec3(pov.rotation)) return false;
+    if (!std::isfinite(pov.fov) || pov.fov < 10.0f || pov.fov > 160.0f) return false;
+
+    constexpr float DEG2RAD = 3.14159265358979323846f / 180.0f;
+    float radPitch = pov.rotation.x * DEG2RAD;
+    float radYaw   = pov.rotation.y * DEG2RAD;
+    float radRoll  = pov.rotation.z * DEG2RAD;
+
+    float sp = std::sin(radPitch), cp = std::cos(radPitch);
+    float sy = std::sin(radYaw),   cy = std::cos(radYaw);
+    float sr = std::sin(radRoll),  cr = std::cos(radRoll);
+
+    Vec3 axisX = { cp * cy, cp * sy, sp };
+    Vec3 axisY = { sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, -sr * cp };
+    Vec3 axisZ = { -(cr * sp * cy + sr * sy), cy * sr - cr * sp * sy, cr * cp };
+
+    Vec3 delta = { world.x - pov.location.x, world.y - pov.location.y, world.z - pov.location.z };
+    float tx = delta.x * axisY.x + delta.y * axisY.y + delta.z * axisY.z;
+    float ty = delta.x * axisZ.x + delta.y * axisZ.y + delta.z * axisZ.z;
+    float tz = delta.x * axisX.x + delta.y * axisX.y + delta.z * axisX.z;
+
+    float halfW = screenW * 0.5f;
+    float halfH = screenH * 0.5f;
+    float fovTan = std::tan(pov.fov * 0.5f * DEG2RAD);
+    if (fovTan <= 0.001f) return false;
+
+    if (tz < 1.0f) {
+        outBehind = true;
+        float horizDist = std::sqrt(tx * tx + tz * tz);
+        if (horizDist < 1.0f) horizDist = 1.0f;
+        out.x = (tx < 0.0f) ? 0.0f : screenW;
+        out.y = std::clamp(halfH - (ty / horizDist) * halfH, 48.0f, screenH - 48.0f);
+        return std::isfinite(out.x) && std::isfinite(out.y);
+    }
 
     out.x = halfW + (tx * (halfW / fovTan)) / tz;
     out.y = halfH - (ty * (halfW / fovTan)) / tz;

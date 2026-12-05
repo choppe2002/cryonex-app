@@ -1,9 +1,10 @@
+// CryonexApp/daemon/Offsets.h — com.tencent.ig v4.7.0 (UE 4.18.1, arm64-v8a)
 #pragma once
 #include <cstdint>
 
 /**
  * Cryonex PUBG Mobile Global (com.tencent.ig, 64-bit arm64-v8a) Offsets
- * Source: Live MobileDumper-7 v2.2.0 dump on com.tencent.ig v4.7.0 (UE 4.18.1)
+ * Source: Live MobileDumper-7 v2.2.0 dump + libUE4_dumped.so static verification (v4.7.0, UE 4.18.1)
  */
 namespace Offsets {
     inline constexpr const char* TARGET_PACKAGE      = "com.tencent.ig";
@@ -24,10 +25,20 @@ namespace Offsets {
     inline constexpr uintptr_t GameViewport        = 0x0810; // UEngine::GameViewport
     inline constexpr uintptr_t ViewportWorld       = 0x0078; // UGameViewportClient::World
     inline constexpr uintptr_t ViewportGameInst    = 0x0080; // UGameViewportClient::GameInstance
-    inline constexpr uintptr_t PersistentLevel         = 0x0030; // UWorld::PersistentLevel
-    inline constexpr uintptr_t UWorldLevels            = 0x0440; // UWorld::Levels (TArray<ULevel*>)
-    inline constexpr uintptr_t UWorldCurrentLevel      = 0x0468; // UWorld::CurrentLevel (verified)
-    inline constexpr uintptr_t ULevelActors            = 0x00A0; // ULevel::Actors (TArray<AActor*>)
+    inline constexpr uintptr_t PersistentLevel     = 0x0030; // UWorld::PersistentLevel
+    inline constexpr uintptr_t UWorldLevels        = 0x0440; // UWorld::Levels (TArray<ULevel*>)
+    inline constexpr uintptr_t UWorldCurrentLevel  = 0x0468; // UWorld::CurrentLevel (verified)
+    inline constexpr uintptr_t ULevelActors        = 0x00A0; // ULevel::Actors (TArray<AActor*>, unencrypted)
+    inline constexpr uintptr_t ULevelActorsForGC   = 0x00B0; // ULevel::ActorsForGC (TArray<AActor*>)
+
+    // ULevel::GetActorsArray encryption (verified from libUE4_dumped.so @ 0x0ADE5AB8..0x085CCE10)
+    inline constexpr uintptr_t ULevelActorsEncFlag = 0x0440; // int32_t (!= 0 when ULevel::Actors is encrypted)
+    inline constexpr uintptr_t ULevelActorsReloc   = 0x0448; // Case 0: inline relocated TArray<AActor*>
+    inline constexpr uintptr_t ULevelEnc_1         = 0x0458; // Case 1: 0xA0-byte scatter table (tbl[0x80] + idx[8] @ +0x80)
+    inline constexpr uintptr_t ULevelEnc_2         = 0x0460; // Case 2: boxed uint64_t, per-byte +0xFC mod 256
+    inline constexpr uintptr_t ULevelEnc_3         = 0x0468; // Case 3: boxed uint64_t, 64-bit ROR 56 ((v >> 56) | (v << 8))
+    inline constexpr uintptr_t ULevelEnc_4         = 0x0470; // Case 4: boxed uint64_t, XOR 0x00CDCD00ULL
+
     inline constexpr uintptr_t LocalPlayers            = 0x0048; // UGameInstance::LocalPlayers
     inline constexpr uintptr_t PlayerController        = 0x0030; // UPlayer::PlayerController
     inline constexpr uintptr_t ControllerPawn          = 0x04B8; // AController::Pawn (verified)
@@ -63,14 +74,16 @@ namespace Offsets {
     inline constexpr uintptr_t CurrentVehicle = 0x0EC0; // ASTExtraCharacter::CurrentVehicle (ASTExtraVehicleBase*)
 
     // Skeleton / Mesh (com.tencent.ig v4.7.0 dump + live scan)
-    inline constexpr uintptr_t Mesh                    = 0x0510; // ACharacter::Mesh (USkeletalMeshComponent*)
-    inline constexpr uintptr_t ComponentToWorld        = 0x0210; // USceneComponent::ComponentToWorld (live scan)
-    inline constexpr uintptr_t BoneArray               = 0x0A30; // USkinnedMeshComponent::CachedBoneSpaceTransforms (live scan, count=65)
+    inline constexpr uintptr_t Mesh             = 0x0510; // ACharacter::Mesh (USkeletalMeshComponent*)
+    inline constexpr uintptr_t ComponentToWorld = 0x0210; // USceneComponent::ComponentToWorld (live scan)
+    inline constexpr uintptr_t BoneArray        = 0x0A30; // USkinnedMeshComponent::CachedBoneSpaceTransforms (live scan, count=65)
 
-    // Held Weapon (com.tencent.ig v4.7.0 dump)
+    // Held Weapon & Clip Ammo (com.tencent.ig v4.7.0 dump)
     inline constexpr uintptr_t WeaponManagerComponent  = 0x2768; // ASTExtraBaseCharacter::WeaponManagerComponent
     inline constexpr uintptr_t CurrentWeaponReplicated = 0x05E8; // UWeaponManagerComponent::CurrentWeaponReplicated
     inline constexpr uintptr_t CurrentWeaponSimulate   = 0x05F8; // UWeaponManagerComponent::CurrentWeaponSimulate
+    inline constexpr uintptr_t CurBulletInClip         = 0x1038; // ASTExtraShootWeapon::CurBulletInClip.CurBulletNumInClip (int32)
+    inline constexpr uintptr_t CurMaxBulletInClip      = 0x1050; // ASTExtraShootWeapon::CurMaxBulletNumInOneClip (int32)
 
     // Vehicle Health / Fuel / Seats & DeathBox / PickUpWrapper (verified from GObjects-Dump-WithProperties.txt)
     inline constexpr uintptr_t VehicleMesh      = 0x0BE8; // ASTExtraVehicleBase::Mesh
