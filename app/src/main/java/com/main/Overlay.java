@@ -164,6 +164,12 @@ public class Overlay extends Service {
                     destroyNonRootDaemon();
 
                     if (nonRootMode) {
+                        try {
+                            //noinspection ResultOfMethodCallIgnored
+                            new File("/storage/emulated/0/Cryonex_log.txt").delete();
+                            //noinspection ResultOfMethodCallIgnored
+                            new File("/storage/emulated/0/Cryonex_classes.txt").delete();
+                        } catch (Throwable ignored) {}
                         File fBin = new File(daemonPath);
                         if (fBin.exists()) {
                             //noinspection ResultOfMethodCallIgnored
@@ -174,6 +180,7 @@ public class Overlay extends Service {
                         }
                     } else {
                         StringBuilder killCmd = new StringBuilder();
+                        killCmd.append("rm -f /storage/emulated/0/Cryonex_log.txt /storage/emulated/0/Cryonex_classes.txt 2>/dev/null; ");
                         killCmd.append("pkill -9 -f '/com.cryonex.app/files/svc_' 2>/dev/null; ");
                         killCmd.append("pkill -9 -f sock64 2>/dev/null; killall -9 sock64 sock_x86_64 libsock64.so 2>/dev/null; ");
                         killCmd.append("rm -f /data/user/0/com.cryonex.app/files/svc_* 2>/dev/null; ");
