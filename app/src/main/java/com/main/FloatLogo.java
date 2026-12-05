@@ -347,7 +347,7 @@ public class FloatLogo extends Service {
         addHeader(tabs[0], "2D Tactical Mini-Radar");
         addToggle(tabs[0], "Enable 2D Mini-Radar", CryonexConfig.showRadar, c -> { CryonexConfig.showRadar = c; save(); });
         addSlider(tabs[0], "Radar Range", 60, 300, (int) CryonexConfig.radarRange, "m", v -> { CryonexConfig.radarRange = v; save(); });
-        addSlider(tabs[0], "Radar Size", 88, 160, CryonexConfig.radarSizeDp, "dp", v -> { CryonexConfig.radarSizeDp = v; save(); });
+        addSlider(tabs[0], "Radar Size", 88, 160, CryonexConfig.radarSize, "dp", v -> { CryonexConfig.radarSize = v; save(); });
 
         addHeader(tabs[0], "Bot Filters");
         addToggle(tabs[0], "Ignore Bot Box", CryonexConfig.ignoreBotBox, c -> { CryonexConfig.ignoreBotBox = c; save(); });
@@ -652,7 +652,7 @@ public class FloatLogo extends Service {
         return tv;
     }
 
-    private void syncAllJniSettings() {
+    public static void syncSettingsToNative() {
         try {
             SettingValue(8, CryonexConfig.showVehicles);
             SettingValue(9, CryonexConfig.showItems);
@@ -667,6 +667,10 @@ public class FloatLogo extends Service {
             AimWhen(CryonexConfig.aimTriggerMode);
             AimBy(CryonexConfig.aimPriority);
         } catch (Throwable ignored) {}
+    }
+
+    private void syncAllJniSettings() {
+        syncSettingsToNative();
     }
 
     private void refreshOverlayToggleBtn() {

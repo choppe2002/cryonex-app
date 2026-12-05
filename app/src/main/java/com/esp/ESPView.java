@@ -221,7 +221,7 @@ public class ESPView extends View {
 
     private void addRadarPoint(float rx, float ry, boolean isBot, boolean isVis) {
         if (radarCount >= MAX_RADAR_DOTS) return;
-        if (!Float.isFinite(rx) || !Float.isFinite(ry)) return;
+        if (Float.isNaN(rx) || Float.isInfinite(rx) || Float.isNaN(ry) || Float.isInfinite(ry)) return;
         radarRelX[radarCount] = rx;
         radarRelY[radarCount] = ry;
         radarIsBot[radarCount] = isBot;
@@ -319,7 +319,7 @@ public class ESPView extends View {
     private void drawMiniRadar(Canvas canvas, float w, float h) {
         if (!CryonexConfig.showRadar) return;
         float density = getResources().getDisplayMetrics().density;
-        float size = Math.max(88f, Math.min(168f, CryonexConfig.radarSizeDp)) * density;
+        float size = Math.max(88f, Math.min(168f, CryonexConfig.radarSize)) * density;
         float r = size * 0.5f;
         float cx = Math.max(16f * density, w * 0.022f) + r;
         float cy = Math.max(22f * density, h * 0.065f) + r;
