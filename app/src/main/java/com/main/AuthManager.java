@@ -60,7 +60,7 @@ public final class AuthManager {
             String u = nativeGetAuthUrl();
             if (u != null && !u.isEmpty()) return u;
         } catch (Throwable ignored) {}
-        return "http://10.212.176.21:8787";
+        return "https://cryonex-auth.go.altare.global";
     }
 
     public static boolean isAuthorized() {
@@ -151,8 +151,8 @@ public final class AuthManager {
             URL url = new URL(getAuthBaseUrl() + path);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(6000);
-            conn.setReadTimeout(8000);
+            conn.setConnectTimeout(12000);
+            conn.setReadTimeout(15000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             conn.setRequestProperty("User-Agent", "CryonexApp/" + BuildConfig.VERSION_NAME);
