@@ -6,6 +6,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstddef>
@@ -46,15 +47,36 @@ struct EspSettings {
     std::atomic<bool> antiFlickerHold{true};
     std::atomic<bool> smoothTracking{true};
 
-    // Overlay targeting state (read-only external telemetry; no live game memory writes or touch injection)
+    // Targeting & calibrated touch aimbot state
     std::atomic<int> aimbotFov{150};
     std::atomic<int> aimRange{250};
     std::atomic<int> aimTarget{0};
     std::atomic<int> aimWhen{0};
     std::atomic<int> aimBy{0};
+
+    std::atomic<bool> touchAimEnabled{false};
+    std::atomic<bool> aimUseLead{true};
+    std::atomic<bool> aimIgnoreBots{false};
+    std::atomic<bool> aimIgnoreKnocked{true};
+    std::atomic<int>  aimSmoothness{5};
+    std::atomic<int>  touchRotMode{0};
+    std::atomic<int>  touchAxisFlags{Proto::AXIS_PREFER_UINPUT};
+    std::atomic<int>  displayRot{255};
+    std::atomic<int>  touchCalibCmd{0};
+    std::atomic<uint32_t> touchCalibSeq{0};
+    std::atomic<float> touchSensX{1.0f};
+    std::atomic<float> touchSensY{1.0f};
+    std::atomic<float> touchAnchorX{0.75f};
+    std::atomic<float> touchAnchorY{0.52f};
+    std::atomic<float> touchDragRadius{140.0f};
+    std::atomic<float> touchRecoilComp{0.0f};
+    std::atomic<float> touchDeadzone{2.5f};
 };
 
 EspSettings gSettings;
+
+std::mutex gTouchTelMutex;
+Proto::TouchTelemetry gTouchTel{};
 
 std::mutex gLifecycleMutex;
 std::mutex gSockNameMutex;
@@ -122,21 +144,43 @@ bool RecvAll(int fd, void* buf, size_t len) {
 void SendClientRequest(int fd, int screenW, int screenH) {
     if (fd < 0 || screenW <= 0 || screenH <= 0) return;
     Proto::ClientRequest req{};
-    req.mode = 1;
-    req.options.aimbotMode = gSettings.aimTarget.load();
-    req.options.openState = gSettings.espFovCircle.load() ? 0 : -1;
-    req.options.aimingState = gSettings.aimWhen.load();
+    req.base.mode = 1;
+    req.base.options.aimbotMode = gSettings.aimTarget.load();
+    req.base.options.openState = gSettings.espFovCircle.load() ? 0 : -1;
+    req.base.options.aimingState = gSettings.aimWhen.load();
     uint8_t traceFlags = 0x80u; // non-zero sentinel indicating valid bitflags
     if (gSettings.smoothTracking.load()) traceFlags |= 0x01u;
     if (gSettings.antiFlickerHold.load()) traceFlags |= 0x02u;
     if (gSettings.espItems.load()) traceFlags |= 0x04u;
     if (gSettings.espVehicle.load()) traceFlags |= 0x08u;
     if (gSettings.fightMode.load()) traceFlags |= 0x10u;
-    req.options.tracingStatus = traceFlags;
-    req.options.priority = gSettings.aimBy.load();
-    req.options.aimingRange = gSettings.aimbotFov.load();
-    req.screenWidth = screenW;
-    req.screenHeight = screenH;
+    req.base.options.tracingStatus = traceFlags;
+    req.base.options.priority = gSettings.aimBy.load();
+    req.base.options.ignoreKnocked = gSettings.aimIgnoreKnocked.load() ? 1 : 0;
+    req.base.options.aimingRange = gSettings.aimbotFov.load();
+    req.base.screenWidth = screenW;
+    req.base.screenHeight = screenH;
+
+    req.touch.enabled       = gSettings.touchAimEnabled.load() ? 1 : 0;
+    req.touch.useLead       = gSettings.aimUseLead.load() ? 1 : 0;
+    req.touch.ignoreBots    = gSettings.aimIgnoreBots.load() ? 1 : 0;
+    req.touch.ignoreKnocked = gSettings.aimIgnoreKnocked.load() ? 1 : 0;
+    req.touch.smoothness    = static_cast<uint8_t>(std::clamp(gSettings.aimSmoothness.load(), 1, 20));
+    req.touch.rotationMode  = static_cast<uint8_t>(std::clamp(gSettings.touchRotMode.load(), 0, 4));
+    req.touch.axisFlags     = static_cast<uint8_t>(gSettings.touchAxisFlags.load() & 0x0Fu);
+    req.touch.calibCmd      = static_cast<uint8_t>(gSettings.touchCalibCmd.load() & 0xFF);
+    req.touch.displayRot    = static_cast<uint8_t>(gSettings.displayRot.load() & 0xFF);
+    req.touch.calibSeq      = gSettings.touchCalibSeq.load();
+    req.touch.maxDist       = std::clamp(gSettings.aimRange.load(), 50, 400);
+    req.touch.fovRadius     = static_cast<float>(std::clamp(gSettings.aimbotFov.load(), 40, 400));
+    req.touch.sensScaleX    = std::clamp(gSettings.touchSensX.load(), 0.15f, 4.0f);
+    req.touch.sensScaleY    = std::clamp(gSettings.touchSensY.load(), 0.15f, 4.0f);
+    req.touch.anchorXNorm   = std::clamp(gSettings.touchAnchorX.load(), 0.15f, 0.92f);
+    req.touch.anchorYNorm   = std::clamp(gSettings.touchAnchorY.load(), 0.18f, 0.85f);
+    req.touch.dragRadiusPx  = std::clamp(gSettings.touchDragRadius.load(), 60.0f, 280.0f);
+    req.touch.recoilComp    = std::clamp(gSettings.touchRecoilComp.load(), 0.0f, 20.0f);
+    req.touch.deadzonePx    = std::clamp(gSettings.touchDeadzone.load(), 0.0f, 15.0f);
+
     (void)send(fd, &req, sizeof(req), MSG_NOSIGNAL | MSG_DONTWAIT);
 }
 
@@ -252,6 +296,10 @@ void ReceiverLoop() {
                 gConnStatus.store(static_cast<int>(Proto::STATUS_AUTH_REQUIRED));
                 break;
             }
+            {
+                std::lock_guard<std::mutex> tlk(gTouchTelMutex);
+                gTouchTel = tmp.touch;
+            }
 
             const bool holdEnabled = gSettings.antiFlickerHold.load();
             const int maxHold = holdEnabled ? 24 : 0;
@@ -287,6 +335,10 @@ void ReceiverLoop() {
         if (oldFd >= 0) close(oldFd);
         gHasFrame.store(false);
         gConnStatus.store(-1);
+        {
+            std::lock_guard<std::mutex> tlk(gTouchTelMutex);
+            gTouchTel = Proto::TouchTelemetry{};
+        }
         emptyHold = 0;
         usleep(150000);
     }
@@ -601,6 +653,14 @@ Java_com_main_Overlay_getConnectionStatus(JNIEnv*, jclass) {
 }
 
 JNIEXPORT void JNICALL
+Java_com_main_Overlay_setDisplayRotation(JNIEnv*, jclass, jint rot) {
+    int r = (rot >= 0 && rot <= 3) ? rot : 255;
+    if (gSettings.displayRot.exchange(r) != r) {
+        NotifySettingsChanged();
+    }
+}
+
+JNIEXPORT void JNICALL
 Java_com_main_Overlay_Close(JNIEnv*, jclass) {
     std::lock_guard<std::mutex> lk(gLifecycleMutex);
     gRunning.store(false);
@@ -679,6 +739,75 @@ JNIEXPORT void JNICALL
 Java_com_main_FloatLogo_AimBy(JNIEnv*, jclass, jint by) {
     gSettings.aimBy.store(by);
     NotifySettingsChanged();
+}
+
+JNIEXPORT void JNICALL
+Java_com_main_FloatLogo_SetTouchAimEnabled(JNIEnv*, jclass, jboolean enabled) {
+    gSettings.touchAimEnabled.store(enabled == JNI_TRUE);
+    NotifySettingsChanged();
+}
+
+JNIEXPORT void JNICALL
+Java_com_main_FloatLogo_SetAimFilters(JNIEnv*, jclass, jboolean ignoreKnocked,
+                                      jboolean ignoreBots, jboolean useLead, jint smoothness) {
+    gSettings.aimIgnoreKnocked.store(ignoreKnocked == JNI_TRUE);
+    gSettings.aimIgnoreBots.store(ignoreBots == JNI_TRUE);
+    gSettings.aimUseLead.store(useLead == JNI_TRUE);
+    gSettings.aimSmoothness.store(std::clamp(static_cast<int>(smoothness), 1, 20));
+    NotifySettingsChanged();
+}
+
+JNIEXPORT void JNICALL
+Java_com_main_FloatLogo_SetTouchCalibration(JNIEnv*, jclass,
+                                            jfloat scaleX, jfloat scaleY,
+                                            jfloat anchorX, jfloat anchorY,
+                                            jfloat dragRadius, jfloat recoilComp,
+                                            jfloat deadzone, jint rotMode, jint axisFlags) {
+    if (std::isfinite(scaleX)) gSettings.touchSensX.store(std::clamp(scaleX, 0.15f, 4.0f));
+    if (std::isfinite(scaleY)) gSettings.touchSensY.store(std::clamp(scaleY, 0.15f, 4.0f));
+    if (std::isfinite(anchorX)) gSettings.touchAnchorX.store(std::clamp(anchorX, 0.15f, 0.92f));
+    if (std::isfinite(anchorY)) gSettings.touchAnchorY.store(std::clamp(anchorY, 0.18f, 0.85f));
+    if (std::isfinite(dragRadius)) gSettings.touchDragRadius.store(std::clamp(dragRadius, 60.0f, 280.0f));
+    if (std::isfinite(recoilComp)) gSettings.touchRecoilComp.store(std::clamp(recoilComp, 0.0f, 20.0f));
+    if (std::isfinite(deadzone)) gSettings.touchDeadzone.store(std::clamp(deadzone, 0.0f, 15.0f));
+    gSettings.touchRotMode.store(std::clamp(static_cast<int>(rotMode), 0, 4));
+    gSettings.touchAxisFlags.store(static_cast<int>(axisFlags) & 0x0F);
+    NotifySettingsChanged();
+}
+
+JNIEXPORT jint JNICALL
+Java_com_main_FloatLogo_TriggerTouchCalib(JNIEnv*, jclass, jint cmd) {
+    uint32_t seq = gSettings.touchCalibSeq.fetch_add(1u) + 1u;
+    gSettings.touchCalibCmd.store(static_cast<int>(cmd) & 0xFF);
+    NotifySettingsChanged();
+    return static_cast<jint>(seq);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_main_FloatLogo_GetTouchTelemetry(JNIEnv* env, jclass) {
+    Proto::TouchTelemetry tel{};
+    {
+        std::lock_guard<std::mutex> tlk(gTouchTelMutex);
+        tel = gTouchTel;
+    }
+    jfloat out[11] = {
+        static_cast<jfloat>(tel.calibState),
+        static_cast<jfloat>(tel.touchReady),
+        static_cast<jfloat>(tel.backendType),
+        static_cast<jfloat>(tel.detectedAxisFlags),
+        static_cast<jfloat>(tel.calibSeqAck),
+        std::isfinite(tel.calibScaleX) ? tel.calibScaleX : 1.0f,
+        std::isfinite(tel.calibScaleY) ? tel.calibScaleY : 1.0f,
+        std::isfinite(tel.degPerPxX)   ? tel.degPerPxX   : 0.0f,
+        std::isfinite(tel.degPerPxY)   ? tel.degPerPxY   : 0.0f,
+        static_cast<jfloat>(tel.panelMaxX),
+        static_cast<jfloat>(tel.panelMaxY)
+    };
+    jfloatArray arr = env->NewFloatArray(11);
+    if (arr) {
+        env->SetFloatArrayRegion(arr, 0, 11, out);
+    }
+    return arr;
 }
 
 JNIEXPORT jboolean JNICALL

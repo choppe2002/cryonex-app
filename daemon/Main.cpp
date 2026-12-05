@@ -1,9 +1,10 @@
-// CryonexApp/daemon/Main.cpp — Cryonex V1.6 Read-Only External Daemon (Zero-Flicker, Grounded Bot Guard, 2D Radar, Ballistic Lead)
+// CryonexApp/daemon/Main.cpp — Cryonex V1.6 External Daemon (Zero-Flicker, Grounded Bot Guard, 2D Radar, Ballistic Lead, Calibrated Touch Aim)
 #include "Offsets.h"
 #include "Memory.h"
 #include "Math.h"
 #include "Protocol.h"
 #include "ItemTable.h"
+#include "TouchAim.h"
 #include "../jni/auth_crypto.h"
 
 #include <arpa/inet.h>
@@ -1528,7 +1529,31 @@ int main(int argc, char** argv) {
         bool vehiclesEnabled = true;
         bool fightModeEnabled = false;
         int aimBoneMode = 0;
+        int aimWhenMode = 0;
+        int aimPriorityMode = 0;
         int fireGraceTicks = 0;
+        uint32_t lastAppliedCalibAck = 0;
+
+        TouchAim touchAim;
+        touchAim.ProbePanelOnce();
+        Proto::TouchAimConfig touchCfg{};
+        touchCfg.enabled = 0;
+        touchCfg.useLead = 1;
+        touchCfg.ignoreBots = 0;
+        touchCfg.ignoreKnocked = 1;
+        touchCfg.smoothness = 5;
+        touchCfg.rotationMode = 0;
+        touchCfg.axisFlags = Proto::AXIS_PREFER_UINPUT;
+        touchCfg.displayRot = 255;
+        touchCfg.maxDist = 250;
+        touchCfg.fovRadius = 150.0f;
+        touchCfg.sensScaleX = 1.0f;
+        touchCfg.sensScaleY = 1.0f;
+        touchCfg.anchorXNorm = 0.75f;
+        touchCfg.anchorYNorm = 0.52f;
+        touchCfg.dragRadiusPx = 140.0f;
+        touchCfg.recoilComp = 0.0f;
+        touchCfg.deadzonePx = 2.5f;
 
         // Properly framed non-blocking ClientRequest stream accumulator
         uint8_t reqAccum[sizeof(Proto::ClientRequest)]{};
@@ -1544,6 +1569,7 @@ int main(int argc, char** argv) {
         while (gRunning.load() && clientAlive) {
             // Hard monotonic subscription expiration check inside daemon loop
             if (AuthCrypto::MonotonicNowSec() >= authMonoDeadline) {
+                touchAim.Release();
                 memset(&pkt, 0, sizeof(pkt));
                 pkt.magic = Proto::MAGIC;
                 pkt.status = Proto::STATUS_AUTH_REQUIRED;
@@ -1563,24 +1589,37 @@ int main(int argc, char** argv) {
                         Proto::ClientRequest creq{};
                         memcpy(&creq, reqAccum, sizeof(creq));
                         reqAccumLen = 0;
-                        if (creq.mode == 1) {
-                            if (creq.screenWidth >= 320 && creq.screenWidth <= 8192 &&
-                                creq.screenHeight >= 320 && creq.screenHeight <= 8192) {
-                                screenW = static_cast<float>(creq.screenWidth);
-                                screenH = static_cast<float>(creq.screenHeight);
+                        if (creq.base.mode == 1) {
+                            if (creq.base.screenWidth >= 320 && creq.base.screenWidth <= 8192 &&
+                                creq.base.screenHeight >= 320 && creq.base.screenHeight <= 8192) {
+                                screenW = static_cast<float>(creq.base.screenWidth);
+                                screenH = static_cast<float>(creq.base.screenHeight);
                             }
                             // bit 0: smoothTracking, bit 1: antiFlickerHold, bit 2: espItems, bit 3: espVehicle, bit 4: fightMode
-                            if (creq.options.tracingStatus != 0) {
-                                smoothTrackingEnabled = ((creq.options.tracingStatus & 0x01u) != 0);
-                                antiFlickerEnabled = ((creq.options.tracingStatus & 0x02u) != 0);
-                                itemsEnabled = ((creq.options.tracingStatus & 0x04u) != 0);
-                                vehiclesEnabled = ((creq.options.tracingStatus & 0x08u) != 0);
-                                fightModeEnabled = ((creq.options.tracingStatus & 0x10u) != 0);
+                            if (creq.base.options.tracingStatus != 0) {
+                                smoothTrackingEnabled = ((creq.base.options.tracingStatus & 0x01u) != 0);
+                                antiFlickerEnabled = ((creq.base.options.tracingStatus & 0x02u) != 0);
+                                itemsEnabled = ((creq.base.options.tracingStatus & 0x04u) != 0);
+                                vehiclesEnabled = ((creq.base.options.tracingStatus & 0x08u) != 0);
+                                fightModeEnabled = ((creq.base.options.tracingStatus & 0x10u) != 0);
                                 gScanItems.store(itemsEnabled && !fightModeEnabled);
                                 gScanVehicles.store(vehiclesEnabled && !fightModeEnabled);
                             }
-                            if (creq.options.aimbotMode >= 0 && creq.options.aimbotMode <= 3) {
-                                aimBoneMode = creq.options.aimbotMode;
+                            if (creq.base.options.aimbotMode >= 0 && creq.base.options.aimbotMode <= 3) {
+                                aimBoneMode = creq.base.options.aimbotMode;
+                            }
+                            if (creq.base.options.aimingState >= 0 && creq.base.options.aimingState <= 3) {
+                                aimWhenMode = creq.base.options.aimingState;
+                            }
+                            if (creq.base.options.priority >= 0 && creq.base.options.priority <= 2) {
+                                aimPriorityMode = creq.base.options.priority;
+                            }
+                            touchCfg = creq.touch;
+                            bool preferUinput = (touchCfg.axisFlags & Proto::AXIS_PREFER_UINPUT) != 0;
+                            touchAim.HandleCalibCommand(touchCfg.calibCmd, touchCfg.calibSeq,
+                                                        preferUinput, screenW, screenH);
+                            if (touchCfg.enabled == 0 && !touchAim.IsCalibrating()) {
+                                touchAim.Release();
                             }
                         }
                     }
@@ -1624,9 +1663,18 @@ int main(int argc, char** argv) {
                 candItems.clear();
                 povFailStreak = 99;
                 gHasCamPos.store(false);
+                if (!touchAim.IsCalibrating()) touchAim.Release();
             }
 
             if (pid <= 0 || !activeCam) {
+                MinimalViewInfo dummyPov{};
+                ViewBasis dummyBasis{};
+                if (touchAim.IsCalibrating()) {
+                    touchAim.TickCalibration(false, dummyPov, dummyBasis, screenW, screenH, touchCfg);
+                } else {
+                    touchAim.Release();
+                }
+                touchAim.FillTelemetry(pkt.touch);
                 pkt.status = status;
                 if (!SendAll(client, &pkt, sizeof(pkt))) break;
                 usleep(45000);
@@ -1677,6 +1725,14 @@ int main(int argc, char** argv) {
                     pov = lastValidPov;
                     povFailStreak++;
                 } else {
+                    MinimalViewInfo dummyPov{};
+                    ViewBasis dummyBasis{};
+                    if (touchAim.IsCalibrating()) {
+                        touchAim.TickCalibration(false, dummyPov, dummyBasis, screenW, screenH, touchCfg);
+                    } else {
+                        touchAim.Release();
+                    }
+                    touchAim.FillTelemetry(pkt.touch);
                     pkt.status = Proto::STATUS_VMATRIX_INVALID;
                     if (!SendAll(client, &pkt, sizeof(pkt))) break;
                     usleep(25000);
@@ -2001,6 +2057,12 @@ int main(int argc, char** argv) {
             }
             ViewBasis basis = BuildViewBasis(pov, screenW, screenH);
             if (!basis.valid) {
+                if (touchAim.IsCalibrating()) {
+                    touchAim.TickCalibration(false, pov, basis, screenW, screenH, touchCfg);
+                } else {
+                    touchAim.Release();
+                }
+                touchAim.FillTelemetry(pkt.touch);
                 pkt.status = Proto::STATUS_VMATRIX_INVALID;
                 if (!SendAll(client, &pkt, sizeof(pkt))) break;
                 usleep(20000);
@@ -2372,14 +2434,112 @@ int main(int argc, char** argv) {
             }
             pkt.grenadeCount = gIdx;
 
+            // --- Calibrated Touch Aimbot & Closed-Loop Auto-Calibration ---
+            if (touchAim.IsCalibrating()) {
+                touchAim.TickCalibration(true, pov, basis, screenW, screenH, touchCfg);
+                Proto::TouchTelemetry tel{};
+                touchAim.FillTelemetry(tel);
+                if (tel.calibState == Proto::CALIB_DONE && tel.calibSeqAck != 0 &&
+                    tel.calibSeqAck != lastAppliedCalibAck) {
+                    lastAppliedCalibAck = tel.calibSeqAck;
+                    touchCfg.sensScaleX = tel.calibScaleX;
+                    touchCfg.sensScaleY = tel.calibScaleY;
+                    uint8_t keepPrefer = touchCfg.axisFlags & Proto::AXIS_PREFER_UINPUT;
+                    touchCfg.axisFlags = keepPrefer | (tel.detectedAxisFlags & 0x07u);
+                }
+            } else if (touchCfg.enabled != 0) {
+                bool firingNow = (frameFlags & Proto::FLAG_LOCAL_FIRING) != 0;
+                bool adsNow    = (frameFlags & Proto::FLAG_LOCAL_ADS) != 0;
+                bool trigOk = (aimWhenMode == 0) ||
+                              (aimWhenMode == 1 && firingNow) ||
+                              (aimWhenMode == 2 && adsNow) ||
+                              (aimWhenMode == 3 && (firingNow || adsNow));
+
+                if (trigOk) {
+                    float cx = screenW * 0.5f;
+                    float cy = screenH * 0.5f;
+                    float maxFov = std::clamp(touchCfg.fovRadius, 40.0f, 400.0f);
+                    float maxFovSq = maxFov * maxFov;
+                    float maxDistM = static_cast<float>(std::clamp<int32_t>(touchCfg.maxDist, 50, 400));
+
+                    bool hasBest = false;
+                    float bestScore = 1e30f;
+                    float bestX = cx, bestY = cy;
+
+                    for (uint32_t i = 0; i < pkt.playerCount; ++i) {
+                        const auto& pl = pkt.players[i];
+                        if (pl.isBehind != 0) continue;
+                        if (pl.dist > maxDistM) continue;
+                        if (touchCfg.ignoreKnocked != 0 && pl.isKnocked != 0) continue;
+                        if (touchCfg.ignoreBots != 0 && pl.isBot != 0) continue;
+
+                        float tx = pl.x;
+                        float ty = pl.y + pl.h * 0.10f;
+                        if (aimBoneMode == 0) {
+                            if (pl.hasBones && (pl.boneMask & 1u)) { tx = pl.boneX[0]; ty = pl.boneY[0]; }
+                            else { ty = pl.y + pl.h * 0.10f; }
+                        } else if (aimBoneMode == 1) {
+                            if (pl.hasBones && (pl.boneMask & (1u << 2))) { tx = pl.boneX[2]; ty = pl.boneY[2]; }
+                            else { ty = pl.y + pl.h * 0.28f; }
+                        } else if (aimBoneMode == 2) {
+                            if (pl.hasBones && (pl.boneMask & (1u << 3))) { tx = pl.boneX[3]; ty = pl.boneY[3]; }
+                            else { ty = pl.y + pl.h * 0.52f; }
+                        } else {
+                            if (pl.hasBones && (pl.boneMask & (1u << 11))) { tx = pl.boneX[11]; ty = pl.boneY[11]; }
+                            else if (pl.hasBones && (pl.boneMask & (1u << 14))) { tx = pl.boneX[14]; ty = pl.boneY[14]; }
+                            else { ty = pl.y + pl.h * 0.77f; }
+                        }
+
+                        if (!std::isfinite(tx) || !std::isfinite(ty)) continue;
+                        float dx = tx - cx;
+                        float dy = ty - cy;
+                        float d2 = dx * dx + dy * dy;
+                        if (d2 > maxFovSq) continue;
+
+                        float score = d2;
+                        if (aimPriorityMode == 1) {
+                            score = pl.dist;
+                        } else if (aimPriorityMode == 2) {
+                            score = std::max(1.0f, pl.health) * 10.0f + pl.dist;
+                        }
+                        if (pl.isVisible != 0) score *= 0.85f;
+
+                        if (score < bestScore) {
+                            bestScore = score;
+                            if (touchCfg.useLead != 0 && (pl.leadX > 1.0f || pl.leadY > 1.0f) &&
+                                std::isfinite(pl.leadX) && std::isfinite(pl.leadY)) {
+                                bestX = pl.leadX;
+                                bestY = pl.leadY;
+                            } else {
+                                bestX = tx;
+                                bestY = ty;
+                            }
+                            hasBest = true;
+                        }
+                    }
+
+                    if (hasBest) {
+                        touchAim.AimStep(bestX, bestY, cx, cy, screenW, screenH, touchCfg, firingNow);
+                    } else {
+                        touchAim.Release();
+                    }
+                } else {
+                    touchAim.Release();
+                }
+            } else {
+                touchAim.Release();
+            }
+
+            touchAim.FillTelemetry(pkt.touch);
             pkt.status = Proto::STATUS_OK;
             if ((frameTick % 300) == 1) {
                 char logBuf[320]{};
                 snprintf(logBuf, sizeof(logBuf),
-                         "LIVE_STAT cam=(%.0f,%.0f,%.0f) fov=%.1f bSpd=%.0fm/s flags=%u | ply=%zu/%u veh=%u item=%u",
+                         "LIVE_STAT cam=(%.0f,%.0f,%.0f) fov=%.1f bSpd=%.0fm/s flags=%u | ply=%zu/%u veh=%u item=%u | tch=%u/%u",
                          pov.location.x, pov.location.y, pov.location.z, pov.fov,
                          localBulletSpeedMps, frameFlags,
-                         localPlayers.size(), pkt.playerCount, pkt.vehicleCount, pkt.itemCount);
+                         localPlayers.size(), pkt.playerCount, pkt.vehicleCount, pkt.itemCount,
+                         pkt.touch.backendType, pkt.touch.calibState);
                 LogMsg(logBuf);
             }
             if (!SendAll(client, &pkt, sizeof(pkt))) break;
@@ -2389,6 +2549,7 @@ int main(int argc, char** argv) {
                 usleep(static_cast<useconds_t>(20000LL - elapsedUs));
             }
         }
+        touchAim.Close();
         close(client);
     }
     close(srv);

@@ -35,6 +35,7 @@ public class Overlay extends Service {
     public static native boolean getReady(int typeofgame);
     public static native boolean getReadyWithSocket(int typeofgame, String sockName);
     public static native int getConnectionStatus();
+    public static native void setDisplayRotation(int rot);
     public static native void DrawOn(ESPView espView, Canvas canvas);
     public static native void Close();
 
@@ -67,6 +68,12 @@ public class Overlay extends Service {
         } catch (Throwable t) {
             return -1;
         }
+    }
+
+    public static void safeSetDisplayRotation(int rot) {
+        try {
+            setDisplayRotation(rot);
+        } catch (Throwable ignored) {}
     }
 
     private static void destroyNonRootDaemon() {
@@ -131,6 +138,8 @@ public class Overlay extends Service {
 
             DisplayMetrics dm = new DisplayMetrics();
             windowManager.getDefaultDisplay().getRealMetrics(dm);
+            final int initRot = windowManager.getDefaultDisplay().getRotation();
+            safeSetDisplayRotation(initRot);
             final int w = Math.max(dm.widthPixels, dm.heightPixels);
             final int h = Math.min(dm.widthPixels, dm.heightPixels);
 

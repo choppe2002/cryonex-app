@@ -9,6 +9,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.os.SystemClock;
+import android.view.Display;
 import android.view.View;
 
 import com.main.CryonexConfig;
@@ -75,6 +76,8 @@ public class ESPView extends View {
     }
 
     private volatile boolean running = true;
+    public static volatile int activeCalibState = 0;
+    private int lastDisplayRot = -1;
     private Player currentDrawPlayer = null;
     private final Player jniTempPlayer = new Player();
     private final StringBuilder sb = new StringBuilder(64);
@@ -425,12 +428,22 @@ public class ESPView extends View {
         float cx = w * 0.5f;
         float hudTopY = Math.max(20f, h * 0.048f);
 
+        Display disp = getDisplay();
+        if (disp != null) {
+            int rot = disp.getRotation();
+            if (rot != lastDisplayRot) {
+                lastDisplayRot = rot;
+                com.main.Overlay.safeSetDisplayRotation(rot);
+            }
+        }
+
         try {
             com.main.Overlay.DrawOn(this, canvas);
         } catch (Throwable ignored) {}
         drawMiniRadar(canvas, w, h);
         drawGrenadeDangerBanner(canvas, cx, hudTopY + 50f);
         drawFovTargetOverlay(canvas);
+        drawTouchZoneOverlay(canvas, w, h);
         scheduleNextFrame();
     }
 
@@ -804,6 +817,54 @@ public class ESPView extends View {
             hudTextPaint.setColor(triggerActive && hasFovTarget ? COL_LOCK_LINE : COL_HUD_SUBTEXT);
             canvas.drawText(tel, px + 11f, py + 19f, hudTextPaint);
         }
+    }
+
+    private void drawTouchZoneOverlay(Canvas canvas, float w, float h) {
+        int cState = activeCalibState;
+        boolean calibActive = (cState == 1 || cState == 2 || cState == 3 || cState == 8);
+        if (!CryonexConfig.touchShowZone && !calibActive) return;
+
+        float ax = Math.max(0.15f, Math.min(0.92f, CryonexConfig.touchAnchorX)) * w;
+        float ay = Math.max(0.18f, Math.min(0.85f, CryonexConfig.touchAnchorY)) * h;
+        float rad = Math.max(60f, Math.min(280f, CryonexConfig.touchDragRadius));
+
+        int fillCol = calibActive ? 0x26FACC15 : 0x1E38BDF8;
+        int ringCol = calibActive ? 0xEEFACC15 : 0xCC38BDF8;
+
+        radarFillPaint.setColor(fillCol);
+        canvas.drawCircle(ax, ay, rad, radarFillPaint);
+
+        dashPaint.setColor(ringCol);
+        dashPaint.setStrokeWidth(calibActive ? 3.0f : 2.2f);
+        canvas.drawCircle(ax, ay, rad, dashPaint);
+        dashPaint.setColor(COL_LEAD_CYAN);
+        dashPaint.setStrokeWidth(2.0f);
+
+        // Anchor center crosshair
+        headPaint.setColor(ringCol);
+        headPaint.setStrokeWidth(2.2f);
+        canvas.drawLine(ax - 16f, ay, ax + 16f, ay, headPaint);
+        canvas.drawLine(ax, ay - 16f, ax, ay + 16f, headPaint);
+        radarFillPaint.setColor(Color.WHITE);
+        canvas.drawCircle(ax, ay, 4.5f, radarFillPaint);
+
+        String label;
+        if (cState == 1)      label = "CALIBRATING: WAITING CAM...";
+        else if (cState == 2) label = "CALIBRATING: HORIZONTAL SWIPE X...";
+        else if (cState == 3) label = "CALIBRATING: VERTICAL SWIPE Y...";
+        else if (cState == 8) label = "TOUCH TEST SWIPE...";
+        else                  label = "TOUCH DRAG ZONE (KEEP CLEAR OF HUD)";
+
+        hudTextPaint.setTextSize(14.5f);
+        float tw = hudTextPaint.measureText(label);
+        float pw = tw + 22f;
+        float px = Math.max(12f, Math.min(w - pw - 12f, ax - pw * 0.5f));
+        float py = Math.max(20f, ay - rad - 34f);
+        pillRect.set(px, py, px + pw, py + 28f);
+        canvas.drawRoundRect(pillRect, 8f, 8f, hudBgPaint);
+        canvas.drawRoundRect(pillRect, 8f, 8f, hudBorderPaint);
+        hudTextPaint.setColor(calibActive ? COL_HP_MID : COL_LEAD_CYAN);
+        canvas.drawText(label, px + 11f, py + 19f, hudTextPaint);
     }
 
     // --- JNI-callable V1.6 Canvas rendering callbacks (exact signatures verified with jni/cryonex_jni.cpp) ---

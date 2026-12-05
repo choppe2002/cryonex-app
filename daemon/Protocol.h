@@ -160,8 +160,67 @@ namespace Proto {
         FLAG_LOCAL_ADS    = 1u << 1,
     };
 
+    enum TouchCalibState : uint8_t {
+        CALIB_IDLE        = 0,
+        CALIB_WAIT_CAM    = 1,
+        CALIB_SWIPE_X     = 2,
+        CALIB_SWIPE_Y     = 3,
+        CALIB_DONE        = 4,
+        CALIB_ERR_NO_DEV  = 5,
+        CALIB_ERR_NO_CAM  = 6,
+        CALIB_ERR_NO_MOVE = 7,
+        CALIB_TESTING     = 8,
+    };
+
+    enum TouchAxisBits : uint8_t {
+        AXIS_SWAP_XY       = 1u << 0,
+        AXIS_INVERT_X      = 1u << 1,
+        AXIS_INVERT_Y      = 1u << 2,
+        AXIS_PREFER_UINPUT = 1u << 3,
+    };
+
 #pragma pack(push, 1)
-    using ClientRequest = OmegaProto::Request;
+    struct TouchAimConfig {
+        uint8_t  enabled;       // 1 = active touch aimbot, 0 = visual overlay only
+        uint8_t  useLead;       // 1 = track ballistic lead point when moving
+        uint8_t  ignoreBots;    // 1 = skip bot targets
+        uint8_t  ignoreKnocked; // 1 = skip knocked targets
+        uint8_t  smoothness;    // 1..20 (1 = snappy, 20 = ultra smooth)
+        uint8_t  rotationMode;  // 0=AUTO, 1=0deg, 2=90deg, 3=180deg, 4=270deg
+        uint8_t  axisFlags;     // TouchAxisBits bitmask
+        uint8_t  calibCmd;      // 0=none, 1=auto-calibrate, 2=reset/cancel, 3=test swipe
+        uint8_t  displayRot;    // Android Surface.ROTATION_* (0=0, 1=90, 2=180, 3=270, 255=unknown)
+        uint8_t  pad[3];
+        uint32_t calibSeq;      // Monotonic sequence ID to edge-trigger calibCmd
+        int32_t  maxDist;       // Max target lock distance in meters (50..400)
+        float    fovRadius;     // FOV lock radius in screen pixels (40..400)
+        float    sensScaleX;    // Calibrated touch gain X (0.15..4.00)
+        float    sensScaleY;    // Calibrated touch gain Y (0.15..4.00)
+        float    anchorXNorm;   // Camera drag anchor X normalized [0.15..0.92]
+        float    anchorYNorm;   // Camera drag anchor Y normalized [0.18..0.85]
+        float    dragRadiusPx;  // Max drag excursion from anchor before re-anchor [60..280]
+        float    recoilComp;    // Downward recoil compensation while firing [0..20]
+        float    deadzonePx;    // Crosshair deadzone radius in px [0..15]
+    }; // 52 bytes
+
+    struct ClientRequest {
+        OmegaProto::Request base;  // 52 bytes
+        TouchAimConfig      touch; // 52 bytes
+    }; // 104 bytes
+
+    struct TouchTelemetry {
+        uint8_t  calibState;        // TouchCalibState
+        uint8_t  touchReady;        // 1 = input backend open & ready
+        uint8_t  backendType;       // 0=none, 1=uinput virtual touch, 2=evdev direct slot
+        uint8_t  detectedAxisFlags; // Calibrated AXIS_SWAP_XY | AXIS_INVERT_X | AXIS_INVERT_Y
+        uint32_t calibSeqAck;       // Sequence ID of last finished/failed calibration
+        float    calibScaleX;       // Measured optimal sensScaleX
+        float    calibScaleY;       // Measured optimal sensScaleY
+        float    degPerPxX;         // Measured camera yaw deg per 1 screen-px swipe
+        float    degPerPxY;         // Measured camera pitch deg per 1 screen-px swipe
+        int32_t  panelMaxX;         // Hardware touch panel ABS_MT_POSITION_X max
+        int32_t  panelMaxY;         // Hardware touch panel ABS_MT_POSITION_Y max
+    }; // 32 bytes
 
     struct AuthHandshake {
         uint32_t magic;      // AUTH_MAGIC ("CXAU")
@@ -220,15 +279,19 @@ namespace Proto {
         uint32_t grenadeCount;
         float    fov;
         uint32_t frameFlags; // Bitmask: FLAG_LOCAL_FIRING | FLAG_LOCAL_ADS
+        TouchTelemetry touch; // 32 bytes: live touch calibration & backend telemetry
         PlayerData  players[MAX_PLAYERS];
         WorldObject vehicles[MAX_VEHICLES];
         WorldObject items[MAX_ITEMS];
         WorldObject grenades[MAX_GRENADES];
-    }; // 32 + (64*212) + (32*48) + (160*48) + (16*48) = 23,584 bytes
+    }; // 32 + 32 + (64*212) + (32*48) + (160*48) + (16*48) = 23,616 bytes
 #pragma pack(pop)
 
-    static_assert(sizeof(AuthHandshake) == 360, "Proto::AuthHandshake must be 360 bytes");
-    static_assert(sizeof(PlayerData)  == 212,   "Proto::PlayerData must be 212 bytes");
-    static_assert(sizeof(WorldObject) == 48,    "Proto::WorldObject must be 48 bytes");
-    static_assert(sizeof(FramePacket) == 23584, "Proto::FramePacket must be 23584 bytes");
+    static_assert(sizeof(TouchAimConfig) == 52,    "Proto::TouchAimConfig must be 52 bytes");
+    static_assert(sizeof(ClientRequest)  == 104,   "Proto::ClientRequest must be 104 bytes");
+    static_assert(sizeof(TouchTelemetry) == 32,    "Proto::TouchTelemetry must be 32 bytes");
+    static_assert(sizeof(AuthHandshake)  == 360,   "Proto::AuthHandshake must be 360 bytes");
+    static_assert(sizeof(PlayerData)     == 212,   "Proto::PlayerData must be 212 bytes");
+    static_assert(sizeof(WorldObject)    == 48,    "Proto::WorldObject must be 48 bytes");
+    static_assert(sizeof(FramePacket)    == 23616, "Proto::FramePacket must be 23616 bytes");
 }

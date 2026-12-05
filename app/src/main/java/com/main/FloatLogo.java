@@ -29,6 +29,9 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.cryonex.app.R;
+import com.esp.ESPView;
+
+import java.util.Locale;
 
 public class FloatLogo extends Service {
     static {
@@ -43,6 +46,13 @@ public class FloatLogo extends Service {
     public static native void Target(int target);
     public static native void AimWhen(int when);
     public static native void AimBy(int by);
+    public static native void SetTouchAimEnabled(boolean enabled);
+    public static native void SetAimFilters(boolean ignoreKnocked, boolean ignoreBots, boolean useLead, int smoothness);
+    public static native void SetTouchCalibration(float scaleX, float scaleY, float anchorX, float anchorY,
+                                                  float dragRadius, float recoilComp, float deadzone,
+                                                  int rotMode, int axisFlags);
+    public static native int TriggerTouchCalib(int cmd);
+    public static native float[] GetTouchTelemetry();
 
     public static volatile boolean isRunning = false;
     private static volatile FloatLogo instance = null;
@@ -59,19 +69,54 @@ public class FloatLogo extends Service {
     private TextView txtLiveState;
     private Switch swAimEnable;
     private Switch swAimLead;
+    private Switch swTouchAim;
+    private Switch swTouchZone;
+    private Switch swTouchSwapXY;
+    private Switch swTouchInvX;
+    private Switch swTouchInvY;
     private SeekBar sbAimFov;
     private TextView tvAimFovVal;
     private SeekBar sbAimSmooth;
     private TextView tvAimSmoothVal;
+    private SeekBar sbTouchSensX;
+    private TextView tvTouchSensXVal;
+    private SeekBar sbTouchSensY;
+    private TextView tvTouchSensYVal;
+    private SeekBar sbTouchAnchorX;
+    private TextView tvTouchAnchorXVal;
+    private SeekBar sbTouchAnchorY;
+    private TextView tvTouchAnchorYVal;
+    private SeekBar sbTouchRadius;
+    private TextView tvTouchRadiusVal;
+    private SeekBar sbTouchDeadzone;
+    private TextView tvTouchDeadzoneVal;
+    private SeekBar sbTouchRecoil;
+    private TextView tvTouchRecoilVal;
+    private TextView txtTouchCalibStatus;
     private Runnable refreshAimBoneSeg;
+    private Runnable refreshTouchBackendSeg;
+    private Runnable refreshTouchRotSeg;
     private boolean syncingAimUi = false;
     private boolean menuOpen = false;
     private int currentTab = 6;
+
+    private final Handler calibPollHandler = new Handler(Looper.getMainLooper());
+    private int pendingCalibSeq = 0;
+    private int pendingCalibCmd = 0;
+    private boolean calibPolling = false;
+    private int calibPollTicks = 0;
 
     public static void syncAimFromConfig() {
         FloatLogo inst = instance;
         if (inst != null && inst.rootLayout != null) {
             inst.rootLayout.post(inst::applyAimConfigToMenu);
+        }
+    }
+
+    public static void requestAutoCalibration() {
+        FloatLogo inst = instance;
+        if (inst != null && inst.rootLayout != null) {
+            inst.rootLayout.post(() -> inst.startTouchCalibCommand(1));
         }
     }
 
@@ -81,16 +126,207 @@ public class FloatLogo extends Service {
         try {
             if (swAimEnable != null) swAimEnable.setChecked(CryonexConfig.aimVisualEnabled);
             if (swAimLead != null) swAimLead.setChecked(CryonexConfig.aimShowLead);
+            if (swTouchAim != null) swTouchAim.setChecked(CryonexConfig.touchAimEnabled);
+            if (swTouchZone != null) swTouchZone.setChecked(CryonexConfig.touchShowZone);
+            if (swTouchSwapXY != null) swTouchSwapXY.setChecked(CryonexConfig.touchSwapXY);
+            if (swTouchInvX != null) swTouchInvX.setChecked(CryonexConfig.touchInvertX);
+            if (swTouchInvY != null) swTouchInvY.setChecked(CryonexConfig.touchInvertY);
             if (refreshAimBoneSeg != null) refreshAimBoneSeg.run();
+            if (refreshTouchBackendSeg != null) refreshTouchBackendSeg.run();
+            if (refreshTouchRotSeg != null) refreshTouchRotSeg.run();
             int fov = Math.max(40, Math.min(400, (int) CryonexConfig.aimFovRadius));
             if (sbAimFov != null) sbAimFov.setProgress(fov - 40);
             if (tvAimFovVal != null) tvAimFovVal.setText(fov + "px");
             int sm = Math.max(1, Math.min(20, CryonexConfig.aimSmoothness));
             if (sbAimSmooth != null) sbAimSmooth.setProgress(sm - 1);
             if (tvAimSmoothVal != null) tvAimSmoothVal.setText(String.valueOf(sm));
+
+            int sx = Math.max(15, Math.min(400, Math.round(CryonexConfig.touchSensX * 100f)));
+            if (sbTouchSensX != null) sbTouchSensX.setProgress(sx - 15);
+            if (tvTouchSensXVal != null) tvTouchSensXVal.setText(String.format(Locale.US, "%.2fx", sx / 100f));
+
+            int sy = Math.max(15, Math.min(400, Math.round(CryonexConfig.touchSensY * 100f)));
+            if (sbTouchSensY != null) sbTouchSensY.setProgress(sy - 15);
+            if (tvTouchSensYVal != null) tvTouchSensYVal.setText(String.format(Locale.US, "%.2fx", sy / 100f));
+
+            int ax = Math.max(15, Math.min(92, Math.round(CryonexConfig.touchAnchorX * 100f)));
+            if (sbTouchAnchorX != null) sbTouchAnchorX.setProgress(ax - 15);
+            if (tvTouchAnchorXVal != null) tvTouchAnchorXVal.setText(ax + "%");
+
+            int ay = Math.max(18, Math.min(85, Math.round(CryonexConfig.touchAnchorY * 100f)));
+            if (sbTouchAnchorY != null) sbTouchAnchorY.setProgress(ay - 18);
+            if (tvTouchAnchorYVal != null) tvTouchAnchorYVal.setText(ay + "%");
+
+            int rad = Math.max(60, Math.min(280, Math.round(CryonexConfig.touchDragRadius)));
+            if (sbTouchRadius != null) sbTouchRadius.setProgress(rad - 60);
+            if (tvTouchRadiusVal != null) tvTouchRadiusVal.setText(rad + "px");
+
+            int dz = Math.max(0, Math.min(24, Math.round(CryonexConfig.touchDeadzone * 2f)));
+            if (sbTouchDeadzone != null) sbTouchDeadzone.setProgress(dz);
+            if (tvTouchDeadzoneVal != null) tvTouchDeadzoneVal.setText(String.format(Locale.US, "%.1fpx", dz * 0.5f));
+
+            int rc = Math.max(0, Math.min(20, Math.round(CryonexConfig.touchRecoilComp)));
+            if (sbTouchRecoil != null) sbTouchRecoil.setProgress(rc);
+            if (tvTouchRecoilVal != null) tvTouchRecoilVal.setText(String.valueOf(rc));
+
+            refreshTouchStatusCard(null);
         } finally {
             syncingAimUi = false;
         }
+    }
+
+    private void startTouchCalibCommand(int cmd) {
+        if (!Overlay.isRunning) {
+            Toast.makeText(this, "Start Overlay first before calibrating touch", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        syncTouchAimToNative();
+        int seq = 0;
+        try {
+            seq = TriggerTouchCalib(cmd);
+        } catch (Throwable ignored) {}
+        if (seq <= 0) {
+            Toast.makeText(this, "Native bridge unavailable", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        pendingCalibSeq = seq;
+        pendingCalibCmd = cmd;
+        calibPollTicks = 0;
+        if (cmd == 1) {
+            ESPView.activeCalibState = 1;
+            Toast.makeText(this, "Calibrating touch — keep hands off screen (~1.2s)...", Toast.LENGTH_SHORT).show();
+        } else if (cmd == 3) {
+            ESPView.activeCalibState = 8;
+            Toast.makeText(this, "Running touch test swipe...", Toast.LENGTH_SHORT).show();
+        } else if (cmd == 2) {
+            ESPView.activeCalibState = 0;
+        }
+        startCalibPoller();
+    }
+
+    private void startCalibPoller() {
+        calibPollHandler.removeCallbacks(calibPollTask);
+        calibPolling = true;
+        calibPollHandler.postDelayed(calibPollTask, 120L);
+    }
+
+    private final Runnable calibPollTask = new Runnable() {
+        @Override
+        public void run() {
+            if (!isRunning || !calibPolling) return;
+            calibPollTicks++;
+            float[] tel = null;
+            try {
+                tel = GetTouchTelemetry();
+            } catch (Throwable ignored) {}
+
+            refreshTouchStatusCard(tel);
+
+            if (tel != null && tel.length >= 11) {
+                int state = Math.round(tel[0]);
+                int seqAck = Math.round(tel[4]);
+                ESPView.activeCalibState = state;
+
+                if (pendingCalibSeq > 0 && seqAck == pendingCalibSeq) {
+                    calibPolling = false;
+                    pendingCalibSeq = 0;
+                    ESPView.activeCalibState = 0;
+                    if (pendingCalibCmd == 1 && state == 4) {
+                        int detFlags = Math.round(tel[3]);
+                        CryonexConfig.touchSensX = Math.max(0.15f, Math.min(4.0f, tel[5]));
+                        CryonexConfig.touchSensY = Math.max(0.15f, Math.min(4.0f, tel[6]));
+                        CryonexConfig.touchDegPerPxX = tel[7];
+                        CryonexConfig.touchDegPerPxY = tel[8];
+                        CryonexConfig.touchSwapXY = (detFlags & 1) != 0;
+                        CryonexConfig.touchInvertX = (detFlags & 2) != 0;
+                        CryonexConfig.touchInvertY = (detFlags & 4) != 0;
+                        CryonexConfig.touchCalibrated = true;
+                        save();
+                        syncTouchAimToNative();
+                        applyAimConfigToMenu();
+                        FloatAimbot.syncFromConfig();
+                        refreshTouchStatusCard(tel);
+                        Toast.makeText(FloatLogo.this,
+                                String.format(Locale.US, "Touch Calibrated! Gain X=%.2fx Y=%.2fx",
+                                        CryonexConfig.touchSensX, CryonexConfig.touchSensY),
+                                Toast.LENGTH_LONG).show();
+                    } else if (state == 5) {
+                        Toast.makeText(FloatLogo.this, "Touch device failed — Root access required", Toast.LENGTH_LONG).show();
+                    } else if (state == 6) {
+                        Toast.makeText(FloatLogo.this, "Enter Training Ground / Match first so camera is active", Toast.LENGTH_LONG).show();
+                    } else if (state == 7) {
+                        Toast.makeText(FloatLogo.this, "No camera motion detected — move Touch Zone off buttons & retry", Toast.LENGTH_LONG).show();
+                    } else if (pendingCalibCmd == 3) {
+                        Toast.makeText(FloatLogo.this, "Touch test swipe complete", Toast.LENGTH_SHORT).show();
+                    }
+                    return;
+                }
+            }
+
+            if (calibPollTicks >= 55) { // ~6.5s safety timeout
+                calibPolling = false;
+                pendingCalibSeq = 0;
+                ESPView.activeCalibState = 0;
+                refreshTouchStatusCard(tel);
+                return;
+            }
+            calibPollHandler.postDelayed(this, 120L);
+        }
+    };
+
+    private void refreshTouchStatusCard(float[] telIn) {
+        if (txtTouchCalibStatus == null) return;
+        float[] tel = telIn;
+        if (tel == null) {
+            try { tel = GetTouchTelemetry(); } catch (Throwable ignored) {}
+        }
+        int state = (tel != null && tel.length >= 11) ? Math.round(tel[0]) : 0;
+        int backend = (tel != null && tel.length >= 11) ? Math.round(tel[2]) : 0;
+        int pMaxX = (tel != null && tel.length >= 11) ? Math.round(tel[9]) : 0;
+        int pMaxY = (tel != null && tel.length >= 11) ? Math.round(tel[10]) : 0;
+
+        String bName = (backend == 1) ? "UINPUT" : (backend == 2 ? "EVDEV" : "STANDBY");
+        String panelStr = (pMaxX > 0 && pMaxY > 0) ? (pMaxX + "×" + pMaxY) : "Detecting";
+
+        String statusLine;
+        int col = Color.parseColor("#FF94A3B8");
+        if (state == 1) {
+            statusLine = "● CALIBRATING: Waiting for live camera...";
+            col = Color.parseColor("#FFFACC15");
+        } else if (state == 2) {
+            statusLine = "● CALIBRATING: Measuring X swipe...";
+            col = Color.parseColor("#FFFACC15");
+        } else if (state == 3) {
+            statusLine = "● CALIBRATING: Measuring Y swipe...";
+            col = Color.parseColor("#FFFACC15");
+        } else if (state == 8) {
+            statusLine = "● TESTING: Injecting test swipe...";
+            col = Color.parseColor("#FF38BDF8");
+        } else if (state == 5) {
+            statusLine = "✕ ERROR: Touch device denied (Root required)";
+            col = Color.parseColor("#FFF87171");
+        } else if (state == 6) {
+            statusLine = "✕ ERROR: No live game camera (Enter Match)";
+            col = Color.parseColor("#FFF87171");
+        } else if (state == 7) {
+            statusLine = "✕ ERROR: No camera motion (Check Touch Zone)";
+            col = Color.parseColor("#FFF87171");
+        } else if (CryonexConfig.touchCalibrated) {
+            statusLine = String.format(Locale.US, "✓ CALIBRATED  •  X: %.2fx  Y: %.2fx",
+                    CryonexConfig.touchSensX, CryonexConfig.touchSensY);
+            col = Color.parseColor("#FF4ADE80");
+        } else {
+            statusLine = String.format(Locale.US, "● UNCALIBRATED  •  X: %.2fx  Y: %.2fx",
+                    CryonexConfig.touchSensX, CryonexConfig.touchSensY);
+            col = Color.parseColor("#FFCBD5E1");
+        }
+
+        String detail = "Backend: " + bName + "  |  Panel: " + panelStr;
+        if (CryonexConfig.touchDegPerPxX > 0.001f) {
+            detail += String.format(Locale.US, "  |  %.3f°/px", CryonexConfig.touchDegPerPxX);
+        }
+        txtTouchCalibStatus.setText(statusLine + "\n" + detail);
+        txtTouchCalibStatus.setTextColor(col);
     }
     private final Handler authHeartbeat = new Handler(Looper.getMainLooper());
     private static final long HEARTBEAT_INTERVAL_MS = 5L * 60L * 1000L;
@@ -420,9 +656,182 @@ public class FloatLogo extends Service {
         addToggle(tabs[0], "Ignore Bot Snapline", CryonexConfig.ignoreBotLine, c -> { CryonexConfig.ignoreBotLine = c; save(); });
         addToggle(tabs[0], "Ignore Bot Health", CryonexConfig.ignoreBotHealth, c -> { CryonexConfig.ignoreBotHealth = c; save(); });
 
-        // --- TAB 1: AIMING & TARGET TRACKING OVERLAY ---
-        addHeader(tabs[1], "Aiming & Target Tracking");
-        swAimEnable = addToggle(tabs[1], "Enable Target Tracking", CryonexConfig.aimVisualEnabled, c -> {
+        // --- TAB 1: AIMING & TOUCH CALIBRATION ---
+        addHeader(tabs[1], "Touch Aimbot & Calibration");
+        swTouchAim = addToggle(tabs[1], "Enable Touch Aimbot (Root)", CryonexConfig.touchAimEnabled, c -> {
+            if (syncingAimUi) return;
+            CryonexConfig.touchAimEnabled = c;
+            save();
+            syncTouchAimToNative();
+            FloatAimbot.syncFromConfig();
+            refreshTouchStatusCard(null);
+        });
+
+        txtTouchCalibStatus = new TextView(this);
+        txtTouchCalibStatus.setTextSize(10f);
+        txtTouchCalibStatus.setTypeface(null, Typeface.BOLD);
+        txtTouchCalibStatus.setPadding(dp(9), dp(7), dp(9), dp(7));
+        GradientDrawable statusBg = new GradientDrawable();
+        statusBg.setColor(Color.parseColor("#FF0B101C"));
+        statusBg.setStroke(dp(1), Color.parseColor("#4438BDF8"));
+        statusBg.setCornerRadius(dp(8));
+        txtTouchCalibStatus.setBackground(statusBg);
+        LinearLayout.LayoutParams cstLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cstLp.topMargin = dp(4);
+        cstLp.bottomMargin = dp(6);
+        txtTouchCalibStatus.setLayoutParams(cstLp);
+        tabs[1].addView(txtTouchCalibStatus);
+        refreshTouchStatusCard(null);
+
+        LinearLayout calibBtnRow = new LinearLayout(this);
+        calibBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams cbrLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cbrLp.bottomMargin = dp(6);
+        calibBtnRow.setLayoutParams(cbrLp);
+
+        TextView btnAutoCalib = makePresetChip("AUTO CALIBRATE");
+        LinearLayout.LayoutParams acLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.8f);
+        acLp.rightMargin = dp(5);
+        btnAutoCalib.setLayoutParams(acLp);
+        GradientDrawable acBg = new GradientDrawable();
+        acBg.setColor(Color.parseColor("#FF38BDF8"));
+        acBg.setCornerRadius(dp(7));
+        btnAutoCalib.setBackground(acBg);
+        btnAutoCalib.setTextColor(Color.parseColor("#FF080A10"));
+        btnAutoCalib.setOnClickListener(v -> startTouchCalibCommand(1));
+
+        TextView btnTestSwipe = makePresetChip("TEST");
+        btnTestSwipe.setOnClickListener(v -> startTouchCalibCommand(3));
+
+        TextView btnResetCalib = makePresetChip("RESET");
+        LinearLayout.LayoutParams rcLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        btnResetCalib.setLayoutParams(rcLp);
+        btnResetCalib.setTextColor(Color.parseColor("#FFF87171"));
+        btnResetCalib.setOnClickListener(v -> {
+            CryonexConfig.resetTouchCalibration(this);
+            syncTouchAimToNative();
+            startTouchCalibCommand(2);
+            applyAimConfigToMenu();
+            FloatAimbot.syncFromConfig();
+            Toast.makeText(this, "Touch calibration reset to defaults", Toast.LENGTH_SHORT).show();
+        });
+
+        calibBtnRow.addView(btnAutoCalib);
+        calibBtnRow.addView(btnTestSwipe);
+        calibBtnRow.addView(btnResetCalib);
+        tabs[1].addView(calibBtnRow);
+
+        swTouchZone = addToggle(tabs[1], "Show Touch Drag Zone", CryonexConfig.touchShowZone, c -> {
+            if (syncingAimUi) return;
+            CryonexConfig.touchShowZone = c;
+            save();
+        });
+
+        int initSensX = Math.max(15, Math.min(400, Math.round(CryonexConfig.touchSensX * 100f)));
+        SliderViews sensXSlider = addSlider(tabs[1], "Touch Gain X (Calibrated)", 15, 400, initSensX, "%", v -> {
+            if (syncingAimUi) return;
+            CryonexConfig.touchSensX = v / 100f;
+            if (tvTouchSensXVal != null) tvTouchSensXVal.setText(String.format(Locale.US, "%.2fx", v / 100f));
+            syncTouchAimToNative();
+            refreshTouchStatusCard(null);
+        });
+        sbTouchSensX = sensXSlider.seekBar;
+        tvTouchSensXVal = sensXSlider.valView;
+        tvTouchSensXVal.setText(String.format(Locale.US, "%.2fx", initSensX / 100f));
+
+        int initSensY = Math.max(15, Math.min(400, Math.round(CryonexConfig.touchSensY * 100f)));
+        SliderViews sensYSlider = addSlider(tabs[1], "Touch Gain Y (Calibrated)", 15, 400, initSensY, "%", v -> {
+            if (syncingAimUi) return;
+            CryonexConfig.touchSensY = v / 100f;
+            if (tvTouchSensYVal != null) tvTouchSensYVal.setText(String.format(Locale.US, "%.2fx", v / 100f));
+            syncTouchAimToNative();
+            refreshTouchStatusCard(null);
+        });
+        sbTouchSensY = sensYSlider.seekBar;
+        tvTouchSensYVal = sensYSlider.valView;
+        tvTouchSensYVal.setText(String.format(Locale.US, "%.2fx", initSensY / 100f));
+
+        SliderViews anchorXSlider = addSlider(tabs[1], "Drag Anchor X", 15, 92, Math.round(CryonexConfig.touchAnchorX * 100f), "%", v -> {
+            if (syncingAimUi) return;
+            CryonexConfig.touchAnchorX = v / 100f;
+            syncTouchAimToNative();
+        });
+        sbTouchAnchorX = anchorXSlider.seekBar;
+        tvTouchAnchorXVal = anchorXSlider.valView;
+
+        SliderViews anchorYSlider = addSlider(tabs[1], "Drag Anchor Y", 18, 85, Math.round(CryonexConfig.touchAnchorY * 100f), "%", v -> {
+            if (syncingAimUi) return;
+            CryonexConfig.touchAnchorY = v / 100f;
+            syncTouchAimToNative();
+        });
+        sbTouchAnchorY = anchorYSlider.seekBar;
+        tvTouchAnchorYVal = anchorYSlider.valView;
+
+        SliderViews radSlider = addSlider(tabs[1], "Drag Zone Radius", 60, 280, Math.round(CryonexConfig.touchDragRadius), "px", v -> {
+            if (syncingAimUi) return;
+            CryonexConfig.touchDragRadius = v;
+            syncTouchAimToNative();
+        });
+        sbTouchRadius = radSlider.seekBar;
+        tvTouchRadiusVal = radSlider.valView;
+
+        int initDz = Math.max(0, Math.min(24, Math.round(CryonexConfig.touchDeadzone * 2f)));
+        SliderViews dzSlider = addSlider(tabs[1], "Aim Deadzone", 0, 24, initDz, "", v -> {
+            if (syncingAimUi) return;
+            CryonexConfig.touchDeadzone = v * 0.5f;
+            if (tvTouchDeadzoneVal != null) tvTouchDeadzoneVal.setText(String.format(Locale.US, "%.1fpx", v * 0.5f));
+            syncTouchAimToNative();
+        });
+        sbTouchDeadzone = dzSlider.seekBar;
+        tvTouchDeadzoneVal = dzSlider.valView;
+        tvTouchDeadzoneVal.setText(String.format(Locale.US, "%.1fpx", initDz * 0.5f));
+
+        SliderViews recSlider = addSlider(tabs[1], "Recoil Comp (Y-Pull)", 0, 20, Math.round(CryonexConfig.touchRecoilComp), "", v -> {
+            if (syncingAimUi) return;
+            CryonexConfig.touchRecoilComp = v;
+            syncTouchAimToNative();
+        });
+        sbTouchRecoil = recSlider.seekBar;
+        tvTouchRecoilVal = recSlider.valView;
+
+        refreshTouchBackendSeg = addSegmented(tabs[1], "Touch Input Backend", new String[]{"UINPUT", "EVDEV"},
+                CryonexConfig.touchPreferUinput ? 0 : 1, idx -> {
+                    CryonexConfig.touchPreferUinput = (idx == 0);
+                    save();
+                    syncTouchAimToNative();
+                    refreshTouchStatusCard(null);
+                }, () -> CryonexConfig.touchPreferUinput ? 0 : 1);
+
+        refreshTouchRotSeg = addSegmented(tabs[1], "Panel Rotation", new String[]{"AUTO", "0°", "90°", "270°"},
+                rotModeToSegIdx(CryonexConfig.touchRotationMode), idx -> {
+                    CryonexConfig.touchRotationMode = segIdxToRotMode(idx);
+                    save();
+                    syncTouchAimToNative();
+                }, () -> rotModeToSegIdx(CryonexConfig.touchRotationMode));
+
+        swTouchSwapXY = addToggle(tabs[1], "Swap Touch X / Y Axes", CryonexConfig.touchSwapXY, c -> {
+            if (syncingAimUi) return;
+            CryonexConfig.touchSwapXY = c;
+            save();
+            syncTouchAimToNative();
+        });
+        swTouchInvX = addToggle(tabs[1], "Invert Horizontal (X)", CryonexConfig.touchInvertX, c -> {
+            if (syncingAimUi) return;
+            CryonexConfig.touchInvertX = c;
+            save();
+            syncTouchAimToNative();
+        });
+        swTouchInvY = addToggle(tabs[1], "Invert Vertical (Y)", CryonexConfig.touchInvertY, c -> {
+            if (syncingAimUi) return;
+            CryonexConfig.touchInvertY = c;
+            save();
+            syncTouchAimToNative();
+        });
+
+        addHeader(tabs[1], "Target Tracking & Visuals");
+        swAimEnable = addToggle(tabs[1], "Enable Target Overlay", CryonexConfig.aimVisualEnabled, c -> {
             if (syncingAimUi) return;
             CryonexConfig.aimVisualEnabled = c;
             try { SettingValue(12, c); } catch (Throwable ignored) {}
@@ -435,11 +844,20 @@ public class FloatLogo extends Service {
             if (syncingAimUi) return;
             CryonexConfig.aimShowLead = c;
             save();
+            syncTouchAimToNative();
             FloatAimbot.syncFromConfig();
         });
         addToggle(tabs[1], "Lock Telemetry HUD Pill", CryonexConfig.aimShowTelemetry, c -> { CryonexConfig.aimShowTelemetry = c; save(); });
-        addToggle(tabs[1], "Ignore Knocked Targets", CryonexConfig.aimIgnoreKnocked, c -> { CryonexConfig.aimIgnoreKnocked = c; save(); });
-        addToggle(tabs[1], "Ignore Bots", CryonexConfig.aimIgnoreBots, c -> { CryonexConfig.aimIgnoreBots = c; save(); });
+        addToggle(tabs[1], "Ignore Knocked Targets", CryonexConfig.aimIgnoreKnocked, c -> {
+            CryonexConfig.aimIgnoreKnocked = c;
+            save();
+            syncTouchAimToNative();
+        });
+        addToggle(tabs[1], "Ignore Bots", CryonexConfig.aimIgnoreBots, c -> {
+            CryonexConfig.aimIgnoreBots = c;
+            save();
+            syncTouchAimToNative();
+        });
 
         refreshAimBoneSeg = addSegmented(tabs[1], "Target Bone", new String[]{"HEAD", "CHEST", "PELVIS", "KNEE"}, CryonexConfig.aimTargetBone, idx -> {
             CryonexConfig.aimTargetBone = idx;
@@ -469,9 +887,10 @@ public class FloatLogo extends Service {
         sbAimFov = fovSlider.seekBar;
         tvAimFovVal = fovSlider.valView;
 
-        SliderViews smSlider = addSlider(tabs[1], "Tracking Smoothness", 1, 20, CryonexConfig.aimSmoothness, "", v -> {
+        SliderViews smSlider = addSlider(tabs[1], "Aim Smoothness", 1, 20, CryonexConfig.aimSmoothness, "", v -> {
             if (syncingAimUi) return;
             CryonexConfig.aimSmoothness = v;
+            syncTouchAimToNative();
             FloatAimbot.syncFromConfig();
         });
         sbAimSmooth = smSlider.seekBar;
@@ -496,7 +915,7 @@ public class FloatLogo extends Service {
         tabs[1].addView(btnAimHud);
 
         TextView aimNotice = new TextView(this);
-        aimNotice.setText("Visual target acquisition, ballistic lead & smooth reticle tracking.");
+        aimNotice.setText("Tip: Enter Training Ground, place Touch Drag Zone on an empty right-side area, then tap AUTO CALIBRATE.");
         aimNotice.setTextColor(Color.parseColor("#FF7D899E"));
         aimNotice.setTextSize(10f);
         aimNotice.setPadding(dp(2), dp(6), dp(2), dp(4));
@@ -722,6 +1141,43 @@ public class FloatLogo extends Service {
         return tv;
     }
 
+    private static int rotModeToSegIdx(int rotMode) {
+        if (rotMode == 1) return 1;
+        if (rotMode == 2) return 2;
+        if (rotMode == 4) return 3;
+        return 0;
+    }
+
+    private static int segIdxToRotMode(int idx) {
+        if (idx == 1) return 1;
+        if (idx == 2) return 2;
+        if (idx == 3) return 4;
+        return 0;
+    }
+
+    public static void syncTouchAimToNative() {
+        try {
+            SetTouchAimEnabled(CryonexConfig.touchAimEnabled);
+            SetAimFilters(
+                    CryonexConfig.aimIgnoreKnocked,
+                    CryonexConfig.aimIgnoreBots,
+                    CryonexConfig.aimShowLead,
+                    CryonexConfig.aimSmoothness
+            );
+            SetTouchCalibration(
+                    CryonexConfig.touchSensX,
+                    CryonexConfig.touchSensY,
+                    CryonexConfig.touchAnchorX,
+                    CryonexConfig.touchAnchorY,
+                    CryonexConfig.touchDragRadius,
+                    CryonexConfig.touchRecoilComp,
+                    CryonexConfig.touchDeadzone,
+                    CryonexConfig.touchRotationMode,
+                    CryonexConfig.getTouchAxisFlags()
+            );
+        } catch (Throwable ignored) {}
+    }
+
     public static void syncSettingsToNative() {
         try {
             SettingValue(8, CryonexConfig.showVehicles);
@@ -736,6 +1192,7 @@ public class FloatLogo extends Service {
             Target(CryonexConfig.aimTargetBone);
             AimWhen(CryonexConfig.aimTriggerMode);
             AimBy(CryonexConfig.aimPriority);
+            syncTouchAimToNative();
         } catch (Throwable ignored) {}
     }
 
@@ -820,6 +1277,9 @@ public class FloatLogo extends Service {
             bg.setColor(active ? Color.parseColor("#FF38BDF8") : Color.TRANSPARENT);
             bg.setCornerRadius(dp(7));
             tabBtns[i].setBackground(bg);
+        }
+        if (idx == 1) {
+            refreshTouchStatusCard(null);
         }
     }
 
@@ -1008,6 +1468,7 @@ public class FloatLogo extends Service {
         if (menuOpen) {
             refreshOverlayToggleBtn();
             refreshHeaderBadges();
+            refreshTouchStatusCard(null);
         }
         menuWindow.setVisibility(menuOpen ? View.VISIBLE : View.GONE);
     }
@@ -1022,6 +1483,9 @@ public class FloatLogo extends Service {
         isRunning = false;
         if (instance == this) instance = null;
         authHeartbeat.removeCallbacksAndMessages(null);
+        calibPollHandler.removeCallbacksAndMessages(null);
+        calibPolling = false;
+        ESPView.activeCalibState = 0;
         if (FloatAimbot.isRunning) {
             stopService(new Intent(this, FloatAimbot.class));
         }
