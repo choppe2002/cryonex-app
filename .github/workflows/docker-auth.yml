@@ -1,0 +1,38 @@
+name: Build Auth Server Docker Image (GHCR)
+
+on:
+  push:
+    branches: [ "main" ]
+    paths:
+      - "auth-server/**"
+      - ".github/workflows/docker-auth.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push linux/amd64 image to GHCR
+        uses: docker/build-push-action@v5
+        with:
+          context: ./auth-server
+          file: ./auth-server/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ghcr.io/choppe2002/cryonex-admin:latest
+            ghcr.io/choppe2002/cryonex-admin:v1.6

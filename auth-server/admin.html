@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Cryonex V1.6 — Admin Panel</title>
+<style>
+  :root {
+    --bg: #070a12;
+    --card: #0e1424;
+    --card2: #121a2f;
+    --border: #1e2c49;
+    --accent: #38bdf8;
+    --accent-dark: #0284c7;
+    --ok: #4ade80;
+    --warn: #facc15;
+    --err: #f87171;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; }
+  body { background: var(--bg); color: var(--text); min-height: 100vh; }
+
+  /* Login Overlay */
+  #loginOverlay {
+    position: fixed; inset: 0; background: radial-gradient(circle at top, #101b33 0%, #070a12 70%);
+    display: flex; align-items: center; justify-content: center; z-index: 999; padding: 20px;
+  }
+  .login-box {
+    width: 100%; max-width: 390px; background: var(--card); border: 1px solid var(--border);
+    border-radius: 16px; padding: 28px; box-shadow: 0 24px 60px rgba(0,0,0,0.65);
+  }
+  .brand-title { font-size: 22px; font-weight: 800; letter-spacing: 0.16em; color: #fff; text-align: center; }
+  .brand-sub { font-size: 12px; color: var(--accent); text-align: center; margin-top: 4px; margin-bottom: 22px; letter-spacing: 0.08em; }
+  label { display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.1em; margin-bottom: 6px; font-weight: 700; }
+  input, select {
+    width: 100%; padding: 11px 13px; border-radius: 10px; border: 1px solid var(--border);
+    background: #090e1a; color: #fff; font-size: 14px; outline: none;
+  }
+  input:focus, select:focus { border-color: var(--accent); }
+  .btn {
+    border: none; border-radius: 9px; padding: 10px 15px; font-weight: 700; cursor: pointer;
+    font-size: 13px; transition: opacity 0.15s, transform 0.05s; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  }
+  .btn:active { transform: scale(0.98); }
+  .btn-primary { background: linear-gradient(90deg, var(--accent), var(--accent-dark)); color: #050914; }
+  .btn-ok { background: rgba(74, 222, 128, 0.16); color: var(--ok); border: 1px solid rgba(74, 222, 128, 0.35); }
+  .btn-warn { background: rgba(250, 204, 21, 0.14); color: var(--warn); border: 1px solid rgba(250, 204, 21, 0.35); }
+  .btn-err { background: rgba(248, 113, 113, 0.14); color: var(--err); border: 1px solid rgba(248, 113, 113, 0.35); }
+  .btn-ghost { background: #131c33; color: var(--text); border: 1px solid var(--border); }
+  .btn-sm { padding: 5px 9px; font-size: 11px; border-radius: 7px; }
+
+  /* Main Dashboard */
+  .topbar {
+    background: var(--card); border-bottom: 1px solid var(--border);
+    padding: 14px 24px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+  }
+  .topbar-left { display: flex; align-items: center; gap: 14px; }
+  .pill {
+    font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 999px;
+    background: rgba(56, 189, 248, 0.12); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.3);
+  }
+  .container { max-width: 1360px; margin: 0 auto; padding: 22px 24px; }
+
+  /* KPI Grid */
+  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; margin-bottom: 20px; }
+  .kpi {
+    background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px;
+  }
+  .kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); font-weight: 700; }
+  .kpi-val { font-size: 28px; font-weight: 800; margin-top: 6px; }
+
+  /* Panels */
+  .panel { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; margin-bottom: 18px; }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
+  .panel-title { font-size: 14px; font-weight: 800; letter-spacing: 0.1em; color: var(--accent); text-transform: uppercase; }
+
+  /* Quick Grant Form */
+  .grant-grid { display: grid; grid-template-columns: 2fr 1fr 1fr 1.2fr auto; gap: 10px; align-items: end; }
+  @media (max-width: 900px) { .grant-grid { grid-template-columns: 1fr; } }
+
+  /* Filters */
+  .toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
+  .toolbar input { max-width: 300px; }
+  .filter-chip {
+    padding: 7px 12px; border-radius: 8px; background: #0b1120; border: 1px solid var(--border);
+    color: var(--muted); font-size: 12px; font-weight: 700; cursor: pointer;
+  }
+  .filter-chip.active { background: var(--accent); color: #050914; border-color: var(--accent); }
+
+  /* Table */
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; padding: 10px 10px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; border-bottom: 1px solid var(--border); }
+  td { padding: 11px 10px; border-bottom: 1px solid #162038; vertical-align: middle; }
+  tr:hover td { background: rgba(56, 189, 248, 0.03); }
+  .badge {
+    display: inline-block; padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase;
+  }
+  .b-active { background: rgba(74, 222, 128, 0.15); color: var(--ok); }
+  .b-trial { background: rgba(56, 189, 248, 0.15); color: var(--accent); }
+  .b-pending { background: rgba(250, 204, 21, 0.15); color: var(--warn); }
+  .b-expired { background: rgba(148, 163, 184, 0.15); color: var(--muted); }
+  .b-banned { background: rgba(248, 113, 113, 0.18); color: var(--err); }
+  .mono { font-family: Consolas, 'Courier New', monospace; font-size: 12px; color: var(--muted); }
+  .actions { display: flex; flex-wrap: wrap; gap: 5px; }
+
+  /* Toast */
+  #toast {
+    position: fixed; bottom: 22px; right: 22px; background: #111c33; border: 1px solid var(--accent);
+    color: #fff; padding: 12px 18px; border-radius: 10px; font-size: 13px; font-weight: 600;
+    box-shadow: 0 12px 32px rgba(0,0,0,0.55); opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 1000;
+  }
+  #toast.show { opacity: 1; }
+  .tabs { display: flex; gap: 8px; }
+  .err-msg { color: var(--err); font-size: 12px; margin-top: 10px; min-height: 16px; text-align: center; }
+</style>
+</head>
+<body>
+
+<div id="loginOverlay">
+  <div class="login-box">
+    <div class="brand-title">CRYONEX V1.6</div>
+    <div class="brand-sub">SUBSCRIPTION ADMIN CONTROL</div>
+    <label for="adminPass">Admin Password</label>
+    <input id="adminPass" type="password" placeholder="Enter admin password" autocomplete="current-password" />
+    <div class="err-msg" id="loginErr"></div>
+    <button class="btn btn-primary" style="width:100%; margin-top: 12px; height: 44px;" onclick="doAdminLogin()">UNLOCK ADMIN PANEL</button>
+  </div>
+</div>
+
+<div class="topbar">
+  <div class="topbar-left">
+    <div style="font-weight:800; letter-spacing:0.14em; font-size:16px;">CRYONEX V1.6 <span style="color:var(--accent)">ADMIN</span></div>
+    <span class="pill" id="lanPill">LAN: ...</span>
+  </div>
+  <div style="display:flex; gap:10px; align-items:center;">
+    <div class="tabs">
+      <button class="filter-chip active" id="tabUsersBtn" onclick="switchView('users')">Users</button>
+      <button class="filter-chip" id="tabLogsBtn" onclick="switchView('logs')">Audit Logs</button>
+    </div>
+    <button class="btn btn-ghost btn-sm" onclick="refreshAll()">↻ Refresh</button>
+    <button class="btn btn-err btn-sm" onclick="logoutAdmin()">Logout</button>
+  </div>
+</div>
+
+<div class="container">
+  <div class="kpi-grid">
+    <div class="kpi"><div class="kpi-label">Total Users</div><div class="kpi-val" id="kTotal">0</div></div>
+    <div class="kpi"><div class="kpi-label">Active Paid</div><div class="kpi-val" style="color:var(--ok)" id="kPaid">0</div></div>
+    <div class="kpi"><div class="kpi-label">Active 7D Trials</div><div class="kpi-val" style="color:var(--accent)" id="kTrial">0</div></div>
+    <div class="kpi"><div class="kpi-label">Expired</div><div class="kpi-val" style="color:var(--muted)" id="kExp">0</div></div>
+    <div class="kpi"><div class="kpi-label">Banned</div><div class="kpi-val" style="color:var(--err)" id="kBan">0</div></div>
+    <div class="kpi"><div class="kpi-label">Locked Trial Devices</div><div class="kpi-val" style="color:var(--warn)" id="kDev">0</div></div>
+  </div>
+
+  <!-- Add / Grant Subscription By Email -->
+  <div class="panel">
+    <div class="panel-head">
+      <div class="panel-title">Add / Extend Subscription by Email</div>
+      <span style="font-size:12px; color:var(--muted)">Works for existing accounts AND pre-activates new buyers before registration</span>
+    </div>
+    <div class="grant-grid">
+      <div>
+        <label>Customer Email</label>
+        <input id="gEmail" type="email" placeholder="buyer@gmail.com" />
+      </div>
+      <div>
+        <label>Plan Duration</label>
+        <select id="gDays" onchange="toggleCustomDays()">
+          <option value="1">1 Day (1D)</option>
+          <option value="3">3 Days (3D)</option>
+          <option value="7" selected>7 Days (7D)</option>
+          <option value="30">30 Days (1 Month)</option>
+          <option value="custom">Custom Days...</option>
+        </select>
+      </div>
+      <div id="customDaysWrap" style="display:none;">
+        <label>Custom Days</label>
+        <input id="gCustomDays" type="number" min="1" max="3650" value="14" />
+      </div>
+      <div>
+        <label>Mode</label>
+        <select id="gMode">
+          <option value="extend">Extend Remaining</option>
+          <option value="set">Reset From Now</option>
+        </select>
+      </div>
+      <div>
+        <label>Note (Optional)</label>
+        <input id="gNotes" type="text" placeholder="TG order / payment ref" />
+      </div>
+      <div>
+        <button class="btn btn-primary" style="height:42px; width:100%;" onclick="submitGrantForm()">ACTIVATE PLAN</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Users View -->
+  <div class="panel" id="viewUsers">
+    <div class="panel-head">
+      <div class="panel-title">Registered App Users</div>
+      <span style="font-size:12px; color:var(--muted)" id="userCountLbl">0 shown</span>
+    </div>
+    <div class="toolbar">
+      <input id="searchBox" type="text" placeholder="Search email, device ID, or note..." oninput="loadUsers()" />
+      <button class="filter-chip active" data-st="all" onclick="setFilter('all', this)">All</button>
+      <button class="filter-chip" data-st="active" onclick="setFilter('active', this)">Paid Active</button>
+      <button class="filter-chip" data-st="trial" onclick="setFilter('trial', this)">7D Trial</button>
+      <button class="filter-chip" data-st="expired" onclick="setFilter('expired', this)">Expired</button>
+      <button class="filter-chip" data-st="banned" onclick="setFilter('banned', this)">Banned</button>
+      <button class="filter-chip" data-st="pending" onclick="setFilter('pending', this)">Pre-Granted</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Email &amp; Notes</th>
+            <th>Status</th>
+            <th>Plan</th>
+            <th>Time Left</th>
+            <th>Device ID</th>
+            <th>Last Seen</th>
+            <th>Quick Actions</th>
+          </tr>
+        </thead>
+        <tbody id="usersTbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Audit Logs View -->
+  <div class="panel" id="viewLogs" style="display:none;">
+    <div class="panel-head">
+      <div class="panel-title">Recent Security &amp; Subscription Audit Log</div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Time</th><th>Actor</th><th>Action</th><th>Email</th><th>Detail</th></tr>
+        </thead>
+        <tbody id="logsTbody"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+let adminToken = sessionStorage.getItem('cx_admin_token') || '';
+let curFilter = 'all';
+let curView = 'users';
+
+document.getElementById('adminPass').addEventListener('keydown', e => {
+  if (e.key === 'Enter') doAdminLogin();
+});
+
+function toast(msg, isErr = false) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.style.borderColor = isErr ? 'var(--err)' : 'var(--accent)';
+  el.classList.add('show');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('show'), 3200);
+}
+
+function toggleCustomDays() {
+  const isCustom = document.getElementById('gDays').value === 'custom';
+  document.getElementById('customDaysWrap').style.display = isCustom ? 'block' : 'none';
+}
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+  if (adminToken) headers['Authorization'] = 'Bearer ' + adminToken;
+  const res = await fetch(path, Object.assign({}, opts, { headers }));
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && path !== '/admin/api/login') {
+    logoutAdmin();
+    throw new Error('Session expired');
+  }
+  return { status: res.status, data };
+}
+
+async function doAdminLogin() {
+  const pw = document.getElementById('adminPass').value;
+  const err = document.getElementById('loginErr');
+  err.textContent = '';
+  const { data } = await api('/admin/api/login', { method: 'POST', body: JSON.stringify({ password: pw }) });
+  if (data.ok && data.token) {
+    adminToken = data.token;
+    sessionStorage.setItem('cx_admin_token', adminToken);
+    document.getElementById('loginOverlay').style.display = 'none';
+    if (data.lan_url) document.getElementById('lanPill').textContent = 'API: ' + data.lan_url;
+    refreshAll();
+  } else {
+    err.textContent = data.message || 'Login failed';
+  }
+}
+
+function logoutAdmin() {
+  adminToken = '';
+  sessionStorage.removeItem('cx_admin_token');
+  document.getElementById('loginOverlay').style.display = 'flex';
+  document.getElementById('adminPass').value = '';
+}
+
+function switchView(v) {
+  curView = v;
+  document.getElementById('viewUsers').style.display = v === 'users' ? 'block' : 'none';
+  document.getElementById('viewLogs').style.display = v === 'logs' ? 'block' : 'none';
+  document.getElementById('tabUsersBtn').classList.toggle('active', v === 'users');
+  document.getElementById('tabLogsBtn').classList.toggle('active', v === 'logs');
+  if (v === 'logs') loadLogs(); else loadUsers();
+}
+
+function setFilter(st, btn) {
+  curFilter = st;
+  document.querySelectorAll('.toolbar .filter-chip').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  loadUsers();
+}
+
+function fmtRem(sec) {
+  if (!sec || sec <= 0) return '—';
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${Math.max(1, m)}m`;
+}
+
+function fmtDate(epoch) {
+  if (!epoch) return 'Never';
+  return new Date(epoch * 1000).toLocaleString();
+}
+
+function esc(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function loadStats() {
+  const { data } = await api('/admin/api/stats');
+  if (!data.ok) return;
+  const s = data.stats;
+  document.getElementById('kTotal').textContent = s.total_users;
+  document.getElementById('kPaid').textContent = s.active_paid;
+  document.getElementById('kTrial').textContent = s.active_trial;
+  document.getElementById('kExp').textContent = s.expired;
+  document.getElementById('kBan').textContent = s.banned;
+  document.getElementById('kDev').textContent = s.trial_devices;
+  if (data.lan_url) document.getElementById('lanPill').textContent = 'API: ' + data.lan_url;
+}
+
+async function loadUsers() {
+  const q = encodeURIComponent(document.getElementById('searchBox').value.trim());
+  const { data } = await api(`/admin/api/users?q=${q}&status=${curFilter}`);
+  if (!data.ok) return;
+  const tb = document.getElementById('usersTbody');
+  document.getElementById('userCountLbl').textContent = `${data.users.length} user(s)`;
+  if (!data.users.length) {
+    tb.innerHTML = '<tr><td colspan="7" style="text-align:center; color:var(--muted); padding:26px;">No matching users found.</td></tr>';
+    return;
+  }
+  tb.innerHTML = data.users.map(u => {
+    const devShort = u.device_id ? u.device_id.slice(0, 12).toUpperCase() : 'Unbound';
+    const noteHtml = u.notes ? `<div style="font-size:11px; color:var(--muted); margin-top:2px;">${esc(u.notes)}</div>` : '';
+    const verHtml = u.app_version ? `<span style="font-size:10px; color:var(--accent); margin-left:6px;">${esc(u.app_version)}</span>` : '';
+    return `<tr>
+      <td><strong>${esc(u.email)}</strong>${verHtml}${noteHtml}</td>
+      <td><span class="badge b-${esc(u.status)}">${esc(u.status)}</span></td>
+      <td>${esc(u.plan)}</td>
+      <td style="font-weight:700; color:${u.remaining_sec > 0 ? 'var(--ok)' : 'var(--muted)'}">${fmtRem(u.remaining_sec)}</td>
+      <td class="mono" title="${esc(u.device_id)}">${esc(devShort)}</td>
+      <td style="font-size:12px; color:var(--muted)">${fmtDate(u.last_seen)}</td>
+      <td>
+        <div class="actions">
+          <button class="btn btn-ok btn-sm" onclick="quickGrant('${esc(u.email)}', 1)">+1D</button>
+          <button class="btn btn-ok btn-sm" onclick="quickGrant('${esc(u.email)}', 3)">+3D</button>
+          <button class="btn btn-ok btn-sm" onclick="quickGrant('${esc(u.email)}', 7)">+7D</button>
+          <button class="btn btn-ok btn-sm" onclick="quickGrant('${esc(u.email)}', 30)">+30D</button>
+          <button class="btn btn-ghost btn-sm" onclick="resetDevice('${esc(u.email)}')">Reset ID</button>
+          <button class="btn btn-warn btn-sm" onclick="revokeSub('${esc(u.email)}')">Revoke</button>
+          <button class="btn btn-err btn-sm" onclick="toggleBan('${esc(u.email)}', ${!u.banned})">${u.banned ? 'Unban' : 'Ban'}</button>
+          <button class="btn btn-ghost btn-sm" onclick="delUser('${esc(u.email)}')">Del</button>
+        </div>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+async function loadLogs() {
+  const { data } = await api('/admin/api/logs');
+  if (!data.ok) return;
+  const tb = document.getElementById('logsTbody');
+  tb.innerHTML = data.logs.map(l => `<tr>
+    <td style="font-size:12px; color:var(--muted)">${fmtDate(l.ts)}</td>
+    <td>${esc(l.actor)}</td>
+    <td><span class="badge b-trial">${esc(l.action)}</span></td>
+    <td>${esc(l.target_email)}</td>
+    <td class="mono">${esc(l.detail)}</td>
+  </tr>`).join('') || '<tr><td colspan="5" style="text-align:center; color:var(--muted); padding:20px;">No logs yet.</td></tr>';
+}
+
+async function submitGrantForm() {
+  const email = document.getElementById('gEmail').value.trim();
+  const sel = document.getElementById('gDays').value;
+  const days = sel === 'custom' ? Number(document.getElementById('gCustomDays').value) : Number(sel);
+  const mode = document.getElementById('gMode').value;
+  const notes = document.getElementById('gNotes').value.trim();
+  if (!email) { toast('Enter a customer email first', true); return; }
+  const { data } = await api('/admin/api/grant', {
+    method: 'POST',
+    body: JSON.stringify({ email, days, mode, notes })
+  });
+  toast(data.message || (data.ok ? 'Activated!' : 'Failed'), !data.ok);
+  if (data.ok) {
+    document.getElementById('gEmail').value = '';
+    document.getElementById('gNotes').value = '';
+    refreshAll();
+  }
+}
+
+async function quickGrant(email, days) {
+  const { data } = await api('/admin/api/grant', {
+    method: 'POST',
+    body: JSON.stringify({ email, days, mode: 'extend' })
+  });
+  toast(data.message || 'Updated', !data.ok);
+  if (data.ok) refreshAll();
+}
+
+async function revokeSub(email) {
+  if (!confirm(`Revoke active subscription for ${email}?`)) return;
+  const { data } = await api('/admin/api/revoke', { method: 'POST', body: JSON.stringify({ email }) });
+  toast(data.message || 'Revoked', !data.ok);
+  refreshAll();
+}
+
+async function toggleBan(email, ban) {
+  if (!confirm(`${ban ? 'Ban' : 'Unban'} account ${email}?`)) return;
+  const { data } = await api('/admin/api/ban', { method: 'POST', body: JSON.stringify({ email, banned: ban }) });
+  toast(data.message || 'Updated', !data.ok);
+  refreshAll();
+}
+
+async function resetDevice(email) {
+  if (!confirm(`Reset device binding for ${email}? (Free trial lock stays enforced.)`)) return;
+  const { data } = await api('/admin/api/reset-device', { method: 'POST', body: JSON.stringify({ email }) });
+  toast(data.message || 'Reset', !data.ok);
+  refreshAll();
+}
+
+async function delUser(email) {
+  if (!confirm(`Permanently delete user ${email}?`)) return;
+  const { data } = await api('/admin/api/delete-user', { method: 'POST', body: JSON.stringify({ email }) });
+  toast(data.message || 'Deleted', !data.ok);
+  refreshAll();
+}
+
+async function refreshAll() {
+  if (!adminToken) return;
+  await loadStats();
+  if (curView === 'logs') await loadLogs(); else await loadUsers();
+}
+
+if (adminToken) {
+  document.getElementById('loginOverlay').style.display = 'none';
+  refreshAll();
+}
+setInterval(() => { if (adminToken) refreshAll(); }, 25000);
+</script>
+</body>
+</html>
