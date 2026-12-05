@@ -308,59 +308,16 @@ struct PlayerPosSample {
     bool hasMeshCtw = false;
     bool inVehicle = false;
     bool isVisible = false;
-    bool actorHidden = false;
-    bool meshHidden = false;
-    bool inObjectPool = false;
-    bool charHiddenInGame = false;
-    bool aiDropToGround = false;
-    bool hasMoveMode = false;
-    uint8_t moveMode = 0; // 0=None, 1=Walking, 2=NavWalking, 3=Falling, 4=Swimming, 5=Flying, 6=Custom
-    bool hasFloor = false;
-    bool floorBlockingHit = false;
-    float floorDist = 0.0f;
 };
 
-// Unified single-pass player state + transform sampler.
-// Eliminates double ComponentToWorld reads (box/skeleton tearing) and surfaces all UE4 pool/hide/spawn-drop flags.
+// Unified single-pass player transform sampler using ONLY live-verified v4.7.0 offsets.
+// Eliminates double ComponentToWorld reads (box/skeleton tearing) without fragile unverified bitfield filters.
 static bool ReadPlayerWorldPosEx(pid_t pid, uintptr_t actor, float halfH, PlayerPosSample& out) {
     out = PlayerPosSample{};
-
-    uint8_t destroyByte = 0;
-    if (Memory::Read(pid, actor + Offsets::ActorDestroyedByte, destroyByte) && ((destroyByte & 0x08u) != 0)) {
-        return false;
-    }
-
-    // Check STExtraBaseCharacter::bIsInObjectPool (0x3B0C) & CharacterHide (0x3B30..0x3B32)
-    uint8_t poolFlag = 0;
-    if (Memory::Read(pid, actor + Offsets::bIsInObjectPool, poolFlag) && poolFlag == 1) {
-        out.inObjectPool = true;
-        return false;
-    }
-    uint8_t hideFlags[3]{};
-    if (ReadBytes(pid, actor + Offsets::CharacterHide, hideFlags, sizeof(hideFlags))) {
-        if (hideFlags[0] == 1 || hideFlags[1] == 1) {
-            out.charHiddenInGame = true;
-            return false;
-        }
-    }
-
-    uint8_t actorHiddenByte = 0;
-    if (Memory::Read(pid, actor + Offsets::ActorHidden, actorHiddenByte)) {
-        out.actorHidden = ((actorHiddenByte & 0x01u) != 0);
-    }
-
-    uint8_t aiDropFlag = 0;
-    if (Memory::Read(pid, actor + Offsets::bAIDropToGround, aiDropFlag) && aiDropFlag == 1) {
-        out.aiDropToGround = true;
-    }
 
     uintptr_t mesh = 0;
     if (Offsets::Mesh != 0 && Memory::Read(pid, actor + Offsets::Mesh, mesh) && Memory::IsValidPtr(mesh)) {
         out.meshPtr = mesh;
-        uint8_t visByte = 0;
-        if (Memory::Read(pid, mesh + Offsets::SceneCompVisByte, visByte)) {
-            out.meshHidden = ((visByte & 0x02u) != 0);
-        }
         FTransform meshCtw{};
         if (Memory::Read(pid, mesh + Offsets::ComponentToWorld, meshCtw) && IsValidTransform(meshCtw)) {
             out.meshCtw = meshCtw;
@@ -403,65 +360,35 @@ static bool ReadPlayerWorldPosEx(pid_t pid, uintptr_t actor, float halfH, Player
         }
     }
 
-    // If BOTH actor and skeletal mesh are hidden while not in a vehicle, actor is dormant/staging
-    if (out.actorHidden && out.meshHidden) {
-        return false;
-    }
-
-    // Read MovementMode & CurrentFloor from CharacterMovementComponent, fallback to ReplicatedMovementMode
-    uintptr_t moveComp = 0;
-    if (Memory::Read(pid, actor + Offsets::CharacterMovement, moveComp) && Memory::IsValidPtr(moveComp)) {
-        uint8_t mm = 0;
-        if (Memory::Read(pid, moveComp + Offsets::MovementMode, mm) && mm <= 6) {
-            out.moveMode = mm;
-            out.hasMoveMode = true;
-        }
-        uint8_t floorFlags = 0;
-        float floorDist = 0.0f;
-        if (Memory::Read(pid, moveComp + Offsets::CurrentFloor, floorFlags) &&
-            Memory::Read(pid, moveComp + Offsets::CurrentFloor + 4, floorDist) &&
-            std::isfinite(floorDist)) {
-            out.hasFloor = true;
-            out.floorBlockingHit = ((floorFlags & 0x01u) != 0);
-            out.floorDist = floorDist;
-        }
-    }
-    if (!out.hasMoveMode) {
-        uint8_t repMm = 0;
-        if (Memory::Read(pid, actor + Offsets::ReplicatedMovementMode, repMm) && repMm <= 6) {
-            out.moveMode = repMm;
-            out.hasMoveMode = true;
-        }
-    }
-
-    // On-foot RootComponent read (authoritative capsule transform + velocity)
+    // On-foot RootComponent read: prefer RelativeLocation (0x01E4) when unattached (live-verified),
+    // falling back to ComponentToWorld (0x0210).
     uintptr_t root = 0;
     if (Memory::Read(pid, actor + Offsets::RootComponent, root) && Memory::IsValidPtr(root)) {
         Vec3 vv{};
         if (Memory::Read(pid, root + Offsets::ComponentVelocity, vv) && IsFiniteVec3(vv)) {
             out.vel = vv;
         }
-        FTransform rctw{};
-        if (Offsets::ComponentToWorld != 0 &&
-            Memory::Read(pid, root + Offsets::ComponentToWorld, rctw) && IsValidTransform(rctw)) {
-            out.rootPos = rctw.translation;
-            out.hasRootPos = true;
-        } else {
-            uintptr_t parent = 0;
-            bool attached = Memory::Read(pid, root + Offsets::AttachParent, parent) && Memory::IsValidPtr(parent);
-            if (!attached) {
-                Vec3 rel{};
-                if (Memory::Read(pid, root + Offsets::RelativeLocation, rel) && IsValidWorldPos(rel)) {
-                    out.rootPos = rel;
-                    out.hasRootPos = true;
-                }
+        uintptr_t parent = 0;
+        bool attached = Memory::Read(pid, root + Offsets::AttachParent, parent) && Memory::IsValidPtr(parent);
+        if (!attached) {
+            Vec3 rel{};
+            if (Memory::Read(pid, root + Offsets::RelativeLocation, rel) && IsValidWorldPos(rel)) {
+                out.rootPos = rel;
+                out.hasRootPos = true;
+            }
+        }
+        if (!out.hasRootPos && Offsets::ComponentToWorld != 0) {
+            FTransform rctw{};
+            if (Memory::Read(pid, root + Offsets::ComponentToWorld, rctw) && IsValidTransform(rctw)) {
+                out.rootPos = rctw.translation;
+                out.hasRootPos = true;
             }
         }
     }
 
-    // Prefer rendered Mesh world center whenever Mesh is visible & aligned with RootComponent (<= 2.2m).
-    // This eliminates subtle vertical hover between capsule center and visual ground model.
-    if (out.hasRootPos && out.hasMeshPos && !out.meshHidden && DistMeters(out.rootPos, out.meshPos) <= 2.2f) {
+    // Prefer rendered Mesh world center whenever Mesh is aligned with RootComponent (<= 2.2m)
+    // so boxes stay grounded tightly to the visible character model.
+    if (out.hasRootPos && out.hasMeshPos && DistMeters(out.rootPos, out.meshPos) <= 2.2f) {
         out.pos = out.meshPos;
         return true;
     }
@@ -1140,10 +1067,9 @@ static void ScannerThread() {
                     break;
                 }
                 case ActorKind::PLAYER: {
-                    uint8_t dead = 0, pool = 0;
+                    uint8_t dead = 0;
                     float maxHp = 0.0f;
                     if (Memory::Read(pid, obj + Offsets::bDead, dead) && ((dead & 1) == 0) &&
-                        (!Memory::Read(pid, obj + Offsets::bIsInObjectPool, pool) || pool != 1) &&
                         Memory::Read(pid, obj + Offsets::HealthMax, maxHp) &&
                         std::isfinite(maxHp) && maxHp >= 50.0f && maxHp <= 250.0f) {
                         freshPlayers.push_back(obj);
@@ -1617,22 +1543,31 @@ int main(int argc, char** argv) {
                 continue;
             }
 
-            // Seqlock double-checked POV read: guarantees Location, Rotation & FOV belong to the exact same game tick
+            // Seqlock double-checked POV read: retries on mid-tick update, falls back to validated final sample
             auto readValidPov = [&](MinimalViewInfo& outPov) -> bool {
-                for (int retry = 0; retry < 2; ++retry) {
+                MinimalViewInfo lastCur{};
+                bool hasLastCur = false;
+                for (int retry = 0; retry < 3; ++retry) {
                     float tsBefore = 0.0f, tsAfter = 0.0f;
                     MinimalViewInfo cur{};
-                    if (!Memory::Read(pid, activeCam + Offsets::CameraCacheTimeStamp, tsBefore)) return false;
+                    bool okTs1 = Memory::Read(pid, activeCam + Offsets::CameraCacheTimeStamp, tsBefore);
                     if (!Memory::Read(pid, activeCam + Offsets::CameraCachePOV, cur)) return false;
-                    if (!Memory::Read(pid, activeCam + Offsets::CameraCacheTimeStamp, tsAfter)) return false;
-                    if (std::fabs(tsBefore - tsAfter) > 0.0001f) continue; // Game updated camera mid-read -> retry!
+                    bool okTs2 = Memory::Read(pid, activeCam + Offsets::CameraCacheTimeStamp, tsAfter);
                     if (!IsValidWorldPos(cur.location) || !IsFiniteVec3(cur.rotation) ||
-                        !std::isfinite(cur.fov) || cur.fov < 12.0f || cur.fov > 140.0f) return false;
+                        !std::isfinite(cur.fov) || cur.fov < 12.0f || cur.fov > 140.0f) continue;
                     cur.rotation.x = NormalizeDeg180(cur.rotation.x);
                     cur.rotation.y = NormalizeDeg180(cur.rotation.y);
                     cur.rotation.z = NormalizeDeg180(cur.rotation.z);
-                    if (std::fabs(cur.rotation.x) > 95.0f) return false;
-                    outPov = cur;
+                    if (std::fabs(cur.rotation.x) > 95.0f) continue;
+                    lastCur = cur;
+                    hasLastCur = true;
+                    if (!okTs1 || !okTs2 || std::fabs(tsBefore - tsAfter) <= 0.0001f) {
+                        outPov = cur;
+                        return true;
+                    }
+                }
+                if (hasLastCur) {
+                    outPov = lastCur;
                     return true;
                 }
                 return false;
@@ -1769,24 +1704,12 @@ int main(int argc, char** argv) {
                 bool okPos = ReadPlayerWorldPosEx(pid, actor, prevHalfH, sample);
 
                 if (!okPos) {
-                    if (sample.inObjectPool || sample.charHiddenInGame) {
-                        trackMap.erase(actor);
-                    } else if (!isNew) {
+                    if (!isNew) {
                         existing->second.invalidStreak++;
                     }
                     return false;
                 }
                 if (!okHp && isNew) return false;
-
-                // Dormant / uninitialized actor check (MOVE_None while on foot)
-                if (!sample.inVehicle && sample.hasMoveMode && sample.moveMode == 0) {
-                    if (isNew || !existing->second.hasLanded) {
-                        trackMap.erase(actor);
-                    } else {
-                        existing->second.invalidStreak++;
-                    }
-                    return false;
-                }
 
                 uint8_t curIsBot = isNew ? 0 : existing->second.isBot;
                 if (isNew || refreshMeta) {
@@ -1809,29 +1732,16 @@ int main(int argc, char** argv) {
                 tr.isBot = curIsBot;
                 tr.team = team;
 
-                // --- BOT SPAWN GROUNDING GUARD (Fixes boxes/lines floating above trees & rocks) ---
+                // --- PHYSICS-BASED BOT SPAWN GROUNDING GUARD (Live-verified velocity & Root/Mesh sync only) ---
+                // Suppresses freshly spawned bots while actively sky-dropping or while Root & Mesh diverge (>2.8m),
+                // then latches hasLanded=true as soon as vertical velocity settles — zero false hides on grounded bots!
                 if (curIsBot != 0 && !sample.inVehicle) {
-                    float dToCam = DistMeters(pov.location, sample.pos);
-                    bool groundedMove = (!sample.hasMoveMode) ||
-                                        (sample.moveMode == 1 || sample.moveMode == 2 || sample.moveMode == 4);
-                    bool meshSynced = (!sample.hasMeshPos) ||
-                                      (DistMeters(sample.rootPos, sample.meshPos) <= 1.85f &&
-                                       std::fabs(sample.rootPos.z - sample.meshPos.z) <= 150.0f);
-                    bool floorOk = (!sample.hasFloor) || sample.floorBlockingHit ||
-                                   (sample.floorDist >= -20.0f && sample.floorDist <= 220.0f) ||
-                                   (dToCam > 140.0f);
-
-                    if (sample.aiDropToGround || team <= 0) {
-                        tr.hasLanded = false;
-                        tr.groundedStreak = 0;
-                        tr.suppressed = true;
-                    } else if (!tr.hasLanded) {
-                        // Suppress newly spawned bots while airborne (Falling/Flying), unsynced Root/Mesh,
-                        // or floating >2.2m above terrain/navmesh before landing!
-                        bool highAboveFloor = (!groundedMove) || (!meshSynced) || (!floorOk) || sample.actorHidden || sample.meshHidden;
-                        bool rapidSpawnDrop = (sample.vel.z < -220.0f) ||
-                                              (!isNew && IsValidWorldPos(tr.pos) && (tr.pos.z - sample.pos.z) > 150.0f);
-                        if (highAboveFloor || rapidSpawnDrop) {
+                    if (!tr.hasLanded) {
+                        bool activelyFalling = (sample.vel.z < -180.0f) ||
+                                               (!isNew && IsValidWorldPos(tr.pos) && (tr.pos.z - sample.pos.z) > 80.0f);
+                        bool rootMeshDiverged = sample.hasRootPos && sample.hasMeshPos &&
+                                                (DistMeters(sample.rootPos, sample.meshPos) > 2.8f);
+                        if (activelyFalling || rootMeshDiverged) {
                             tr.groundedStreak = 0;
                             tr.suppressed = true;
                         } else {
@@ -1844,13 +1754,7 @@ int main(int argc, char** argv) {
                             }
                         }
                     } else {
-                        // Already landed bot: keep rendering smoothly (even when vaulting/jumping)
-                        // unless it explicitly re-enters a huge sky-drop or severe transform desync
-                        if (sample.hasMeshPos && dToCam < 160.0f && DistMeters(sample.rootPos, sample.meshPos) > 6.5f) {
-                            tr.suppressed = true;
-                        } else {
-                            tr.suppressed = false;
-                        }
+                        tr.suppressed = false;
                     }
                 } else {
                     tr.hasLanded = true;
