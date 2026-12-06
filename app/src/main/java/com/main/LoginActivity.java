@@ -136,6 +136,7 @@ public class LoginActivity extends AppCompatActivity {
 
         // Always check device trial status in background (persists even after app uninstall/reinstall)
         checkDeviceHintInBackground();
+        AppUpdater.checkForUpdate(this, true);
 
         // If user already has a saved session, silently verify with the server first
         if (AuthManager.hasSavedSession(this)) {

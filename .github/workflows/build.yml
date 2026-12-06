@@ -3,7 +3,11 @@ name: Build Cryonex APK
 on:
   push:
     branches: [ "main" ]
+    tags: [ "v*" ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -11,6 +15,23 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Read app version metadata
+        id: meta
+        run: |
+          python3 - <<'PY'
+          import os, re
+          txt = open("app/build.gradle", encoding="utf-8").read()
+          vc = re.search(r"versionCode\s+(\d+)", txt).group(1)
+          vn = re.search(r'versionName\s+"([^"]+)"', txt).group(1)
+          rt = re.search(r'RELEASE_TAG"\s*,\s*"\\"([^\\"]+)\\""', txt)
+          tag = rt.group(1) if rt else "v1.6"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version_code={vc}\n")
+              out.write(f"version_name={vn}\n")
+              out.write(f"release_tag={tag}\n")
+          print(f"Detected: tag={tag} versionName={vn} versionCode={vc}")
+          PY
 
       - name: Compile Cryonex C++ daemons & libcryonex.so JNI bridge (4 ABIs)
         run: |
@@ -66,6 +87,67 @@ jobs:
         run: |
           gradle assembleRelease --stacktrace
           cp app/build/outputs/apk/release/app-release.apk Cryonex.apk
+
+      - name: Generate update.json manifest
+        env:
+          VER_CODE: ${{ steps.meta.outputs.version_code }}
+          VER_NAME: ${{ steps.meta.outputs.version_name }}
+          REL_TAG: ${{ steps.meta.outputs.release_tag }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          python3 - <<'PY'
+          import json, os, time
+          tag = os.environ["REL_TAG"]
+          ver_code = int(os.environ["VER_CODE"] or "1")
+          ver_name = os.environ["VER_NAME"] or "1.6.0"
+          commit_msg = (os.environ.get("COMMIT_MSG") or "Latest Cryonex update").splitlines()[0].strip()
+          manifest = {
+              "tag": tag,
+              "versionCode": ver_code,
+              "versionName": ver_name,
+              "apkUrl": f"https://github.com/choppe2002/cryonex-app/releases/download/{tag}/Cryonex.apk",
+              "changelog": commit_msg,
+              "updatedAt": int(time.time()),
+          }
+          with open("update.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+          print(json.dumps(manifest, indent=2))
+          PY
+
+      - name: Publish Release Assets to GitHub Releases (APK + update.json + daemons)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REL_TAG: ${{ steps.meta.outputs.release_tag }}
+          VER_NAME: ${{ steps.meta.outputs.version_name }}
+          VER_CODE: ${{ steps.meta.outputs.version_code }}
+        run: |
+          if gh release view "$REL_TAG" >/dev/null 2>&1; then
+            echo "Updating existing GitHub Release $REL_TAG..."
+            gh release upload "$REL_TAG" \
+              Cryonex.apk \
+              update.json \
+              dist-daemons/sock64 \
+              dist-daemons/sock \
+              dist-daemons/sock_x86 \
+              dist-daemons/sock_x86_64 \
+              --clobber
+            gh release edit "$REL_TAG" \
+              --title "Cryonex $REL_TAG (v$VER_NAME)" \
+              --notes "Automated release for Cryonex v$VER_NAME (build $VER_CODE)." \
+              --latest
+          else
+            echo "Creating new GitHub Release $REL_TAG..."
+            gh release create "$REL_TAG" \
+              Cryonex.apk \
+              update.json \
+              dist-daemons/sock64 \
+              dist-daemons/sock \
+              dist-daemons/sock_x86 \
+              dist-daemons/sock_x86_64 \
+              --title "Cryonex $REL_TAG (v$VER_NAME)" \
+              --notes "Automated release for Cryonex v$VER_NAME (build $VER_CODE)." \
+              --latest
+          fi
 
       - name: Upload Cryonex.apk
         uses: actions/upload-artifact@v4

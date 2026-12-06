@@ -475,6 +475,20 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
+        <!-- Check App Updates Button -->
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/btnCheckUpdate"
+            android:layout_width="match_parent"
+            android:layout_height="46dp"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/btn_outline_cyan"
+            android:letterSpacing="0.08"
+            android:text="CHECK FOR UPDATES"
+            android:textAllCaps="true"
+            android:textColor="@color/cx_accent"
+            android:textSize="12.5sp"
+            android:textStyle="bold" />
+
         <!-- Official Telegram Community Button -->
         <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnTelegram"

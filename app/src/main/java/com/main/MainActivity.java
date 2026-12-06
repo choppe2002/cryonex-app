@@ -81,7 +81,9 @@ public class MainActivity extends AppCompatActivity {
         btnStart = findViewById(R.id.btnStart);
         Button btnStop = findViewById(R.id.btnStop);
         btnUpdateDaemon = findViewById(R.id.btnUpdateDaemon);
+        Button btnCheckUpdate = findViewById(R.id.btnCheckUpdate);
         Button btnTelegram = findViewById(R.id.btnTelegram);
+        btnCheckUpdate.setText("CHECK FOR UPDATES (v" + BuildConfig.VERSION_NAME + ")");
         TextView btnNonRootGuide = findViewById(R.id.btnNonRootGuide);
 
         refreshAccountCard();
@@ -177,6 +179,7 @@ public class MainActivity extends AppCompatActivity {
         });
 
         btnUpdateDaemon.setOnClickListener(v -> downloadDaemonFromServer());
+        btnCheckUpdate.setOnClickListener(v -> AppUpdater.checkForUpdate(this, false));
 
         btnTelegram.setOnClickListener(v -> {
             try {
@@ -185,6 +188,9 @@ public class MainActivity extends AppCompatActivity {
                 Toast.makeText(this, "Telegram: https://t.me/CryonexPubg", Toast.LENGTH_LONG).show();
             }
         });
+
+        // Silently check GitHub Releases for a newer APK build
+        AppUpdater.checkForUpdate(this, true);
     }
 
     @Override
