@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Cryonex V1.6 — Admin Panel</title>
+<title>Cryonex V1.6.1 — Admin Panel</title>
 <style>
   :root {
     --bg: #070a12;
@@ -114,13 +114,25 @@
   #toast.show { opacity: 1; }
   .tabs { display: flex; gap: 8px; }
   .err-msg { color: var(--err); font-size: 12px; margin-top: 10px; min-height: 16px; text-align: center; }
+
+  /* Feature Lock Controls */
+  .ctrl-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; }
+  .ctrl-card { background: #0a101f; border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+  .ctrl-card-title { font-size: 11px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); margin-bottom: 10px; }
+  .ctrl-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px solid #152038; }
+  .ctrl-row:last-child { border-bottom: none; padding-bottom: 0; }
+  .ctrl-name { font-size: 13px; font-weight: 700; color: var(--text); }
+  .ctrl-sub { font-size: 11px; color: var(--muted); }
+  .lock-btn { min-width: 112px; padding: 6px 12px; font-size: 11px; font-weight: 800; border-radius: 8px; cursor: pointer; letter-spacing: 0.05em; transition: all 0.15s; }
+  .lock-btn.unlocked { background: rgba(74, 222, 128, 0.16); color: var(--ok); border: 1px solid rgba(74, 222, 128, 0.45); }
+  .lock-btn.locked { background: rgba(248, 113, 113, 0.16); color: var(--err); border: 1px solid rgba(248, 113, 113, 0.45); }
 </style>
 </head>
 <body>
 
 <div id="loginOverlay">
   <div class="login-box">
-    <div class="brand-title">CRYONEX V1.6</div>
+    <div class="brand-title">CRYONEX V1.6.1</div>
     <div class="brand-sub">SUBSCRIPTION ADMIN CONTROL</div>
     <label for="adminPass">Admin Password</label>
     <input id="adminPass" type="password" placeholder="Enter admin password" autocomplete="current-password" />
@@ -131,7 +143,7 @@
 
 <div class="topbar">
   <div class="topbar-left">
-    <div style="font-weight:800; letter-spacing:0.14em; font-size:16px;">CRYONEX V1.6 <span style="color:var(--accent)">ADMIN</span></div>
+    <div style="font-weight:800; letter-spacing:0.14em; font-size:16px;">CRYONEX V1.6.1 <span style="color:var(--accent)">ADMIN</span></div>
     <span class="pill" id="lanPill">LAN: ...</span>
   </div>
   <div style="display:flex; gap:10px; align-items:center;">
@@ -152,6 +164,59 @@
     <div class="kpi"><div class="kpi-label">Expired</div><div class="kpi-val" style="color:var(--muted)" id="kExp">0</div></div>
     <div class="kpi"><div class="kpi-label">Banned</div><div class="kpi-val" style="color:var(--err)" id="kBan">0</div></div>
     <div class="kpi"><div class="kpi-label">Locked Trial Devices</div><div class="kpi-val" style="color:var(--warn)" id="kDev">0</div></div>
+  </div>
+
+  <!-- Remote App Feature Lock / Unlock Controls -->
+  <div class="panel">
+    <div class="panel-head">
+      <div class="panel-title">App Remote Lock / Unlock Controls (Live Sync)</div>
+      <span style="font-size:12px; color:var(--muted)">Lock broken/WIP modes, ABIs, or game versions — changes apply instantly in Cryonex v1.6.1</span>
+    </div>
+    <div class="ctrl-groups">
+      <div class="ctrl-card">
+        <div class="ctrl-card-title">Execution Modes</div>
+        <div class="ctrl-row">
+          <div><div class="ctrl-name">Root Mode</div><div class="ctrl-sub">Magisk / KernelSU / APatch</div></div>
+          <button class="lock-btn unlocked" id="cfg_mode_root" onclick="toggleAppConfig('mode_root')">UNLOCKED</button>
+        </div>
+        <div class="ctrl-row">
+          <div><div class="ctrl-name">VM / Non-Root Mode</div><div class="ctrl-sub">Virtual Master / Container</div></div>
+          <button class="lock-btn locked" id="cfg_mode_nonroot" onclick="toggleAppConfig('mode_nonroot')">LOCKED</button>
+        </div>
+      </div>
+
+      <div class="ctrl-card">
+        <div class="ctrl-card-title">Architecture / Bit Support</div>
+        <div class="ctrl-row">
+          <div><div class="ctrl-name">64-Bit Engine</div><div class="ctrl-sub">arm64-v8a / x86_64</div></div>
+          <button class="lock-btn unlocked" id="cfg_arch_64" onclick="toggleAppConfig('arch_64')">UNLOCKED</button>
+        </div>
+        <div class="ctrl-row">
+          <div><div class="ctrl-name">32-Bit Engine</div><div class="ctrl-sub">armeabi-v7a / x86</div></div>
+          <button class="lock-btn locked" id="cfg_arch_32" onclick="toggleAppConfig('arch_32')">LOCKED</button>
+        </div>
+      </div>
+
+      <div class="ctrl-card">
+        <div class="ctrl-card-title">Game Versions (PUBG Clients)</div>
+        <div class="ctrl-row">
+          <div><div class="ctrl-name">Global</div><div class="ctrl-sub mono">com.tencent.ig</div></div>
+          <button class="lock-btn unlocked" id="cfg_game_global" onclick="toggleAppConfig('game_global')">UNLOCKED</button>
+        </div>
+        <div class="ctrl-row">
+          <div><div class="ctrl-name">FLASH</div><div class="ctrl-sub mono">com.tencent.igfit</div></div>
+          <button class="lock-btn unlocked" id="cfg_game_flash" onclick="toggleAppConfig('game_flash')">UNLOCKED</button>
+        </div>
+        <div class="ctrl-row">
+          <div><div class="ctrl-name">KR</div><div class="ctrl-sub mono">com.pubg.krmobile</div></div>
+          <button class="lock-btn locked" id="cfg_game_kr" onclick="toggleAppConfig('game_kr')">LOCKED</button>
+        </div>
+        <div class="ctrl-row">
+          <div><div class="ctrl-name">BGMI</div><div class="ctrl-sub mono">com.pubg.imobile</div></div>
+          <button class="lock-btn locked" id="cfg_game_bgmi" onclick="toggleAppConfig('game_bgmi')">LOCKED</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Add / Grant Subscription By Email -->
@@ -251,6 +316,16 @@
 let adminToken = sessionStorage.getItem('cx_admin_token') || '';
 let curFilter = 'all';
 let curView = 'users';
+let appConfigState = {
+  mode_root: true,
+  mode_nonroot: false,
+  arch_64: true,
+  arch_32: false,
+  game_global: true,
+  game_flash: true,
+  game_kr: false,
+  game_bgmi: false
+};
 
 document.getElementById('adminPass').addEventListener('keydown', e => {
   if (e.key === 'Enter') doAdminLogin();
@@ -459,9 +534,43 @@ async function delUser(email) {
   refreshAll();
 }
 
+function renderAppConfig(cfg) {
+  if (!cfg) return;
+  appConfigState = Object.assign({}, appConfigState, cfg);
+  for (const k of Object.keys(appConfigState)) {
+    const btn = document.getElementById('cfg_' + k);
+    if (!btn) continue;
+    const on = !!appConfigState[k];
+    btn.classList.toggle('unlocked', on);
+    btn.classList.toggle('locked', !on);
+    btn.textContent = on ? '🔓 UNLOCKED' : '🔒 LOCKED';
+  }
+}
+
+async function loadAppConfig() {
+  const { data } = await api('/admin/api/app-config');
+  if (data.ok && data.config) renderAppConfig(data.config);
+}
+
+async function toggleAppConfig(key) {
+  const nextVal = !appConfigState[key];
+  const body = {};
+  body[key] = nextVal;
+  const { data } = await api('/admin/api/app-config', {
+    method: 'POST',
+    body: JSON.stringify(body)
+  });
+  if (data.ok && data.config) {
+    renderAppConfig(data.config);
+    toast(`${key} -> ${nextVal ? 'UNLOCKED' : 'LOCKED'}`);
+  } else {
+    toast(data.message || 'Update failed', true);
+  }
+}
+
 async function refreshAll() {
   if (!adminToken) return;
-  await loadStats();
+  await Promise.all([loadStats(), loadAppConfig()]);
   if (curView === 'logs') await loadLogs(); else await loadUsers();
 }
 

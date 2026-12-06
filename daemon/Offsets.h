@@ -1,17 +1,42 @@
-// CryonexApp/daemon/Offsets.h — com.tencent.ig v4.7.0 (UE 4.18.1, arm64-v8a)
+// CryonexApp/daemon/Offsets.h — PUBG Mobile Global (com.tencent.ig) & Flash (com.tencent.igfit) v4.7.0 (UE 4.18.1, arm64-v8a)
 #pragma once
 #include <cstdint>
 
 /**
- * Cryonex V1.6 PUBG Mobile Global (com.tencent.ig, 64-bit arm64-v8a) Offsets
- * Source: Live MobileDumper-7 v2.2.0 dump (GObjects-Dump-WithProperties.txt)
- *         + libUE4_dumped.so static verification (v4.7.0, UE 4.18.1)
+ * Cryonex V1.6.1 Multi-Client Offsets (64-bit arm64-v8a, UE 4.18.1)
+ * Verified live via MobileDumper-7 v2.2.0 + memory verification:
+ *   - Global (com.tencent.ig   v4.7.0): GEngine=0x0FC70A70, GObjects=0x0F9AE670, GNames=0x0F6CA2D0
+ *   - FLASH  (com.tencent.igfit v4.7.0): GEngine=0x0FC4CB80, GObjects=0x0F98A670, GNames=0x0F6A62D0
+ *   - Class/property layouts & ULevel::GetActorsArray decryptors (Enc_1..Enc_4) verified 100% identical on v4.7.0.
  */
 namespace Offsets {
+    inline constexpr int GAME_GLOBAL = 0;
+    inline constexpr int GAME_FLASH  = 1;
+    inline constexpr int GAME_KR     = 2;
+    inline constexpr int GAME_BGMI   = 3;
+    inline constexpr int GAME_COUNT  = 4;
+
+    struct GameProfile {
+        int id;
+        const char* name;
+        const char* packageName;
+        uintptr_t gEngine;
+        uintptr_t gObjects;
+        uintptr_t gNames;
+        bool supported;
+    };
+
+    inline constexpr GameProfile PROFILES[GAME_COUNT] = {
+        { GAME_GLOBAL, "Global", "com.tencent.ig",    0x0FC70A70, 0x0F9AE670, 0x0F6CA2D0, true  },
+        { GAME_FLASH,  "FLASH",  "com.tencent.igfit", 0x0FC4CB80, 0x0F98A670, 0x0F6A62D0, true  },
+        { GAME_KR,     "KR",     "com.pubg.krmobile", 0x0,        0x0,        0x0,        false },
+        { GAME_BGMI,   "BGMI",   "com.pubg.imobile",  0x0,        0x0,        0x0,        false },
+    };
+
     inline constexpr const char* TARGET_PACKAGE      = "com.tencent.ig";
     inline constexpr const char* TARGET_GAME_VERSION = "4.7.0";
 
-    // Global RVAs (relative to libUE4.so base address)
+    // Default Global RVAs (relative to libUE4.so base address)
     inline constexpr uintptr_t GEngine      = 0x0FC70A70;
     inline constexpr uintptr_t GObjects     = 0x0F9AE670; // TUObjectArray (Objects @ +0x10, NumElements @ +0x1C, Stride 0x18)
     inline constexpr uintptr_t GNames       = 0x0F6CA2D0; // Manager -> +0x110 (272) -> *GNamesPtr -> Chunks[idx/0x4000][idx%0x4000] + 0x0C

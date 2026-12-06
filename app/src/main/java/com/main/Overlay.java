@@ -153,6 +153,7 @@ public class Overlay extends Service {
             final boolean nonRootMode = (CryonexConfig.execMode == CryonexConfig.MODE_VM)
                     || prefs.getBoolean("nonRootMode", false);
             final String sessionSock = randomHex(14);
+            final int targetGame = CryonexConfig.gameVersion;
             final String prevActiveBin = prefs.getString("activeDaemonBin", "");
             final String newRandBin = new File(getFilesDir(), "svc_" + randomHex(8)).getAbsolutePath();
             final int myGen = SESSION_GEN.incrementAndGet();
@@ -175,7 +176,8 @@ public class Overlay extends Service {
                             //noinspection ResultOfMethodCallIgnored
                             fBin.setExecutable(true, false);
                             nonRootProcess = Runtime.getRuntime().exec(new String[]{
-                                    daemonPath, String.valueOf(w), String.valueOf(h), sessionSock
+                                    daemonPath, String.valueOf(w), String.valueOf(h), sessionSock,
+                                    "--game", String.valueOf(targetGame)
                             });
                         }
                     } else {
@@ -202,6 +204,7 @@ public class Overlay extends Service {
                         String launchCmd = "cp " + shellQuote(daemonPath) + " " + shellQuote(newRandBin)
                                 + " && chmod 755 " + shellQuote(newRandBin)
                                 + " && " + shellQuote(newRandBin) + " " + w + " " + h + " " + shellQuote(sessionSock)
+                                + " --game " + targetGame
                                 + " >/dev/null 2>&1 &";
                         Runtime.getRuntime().exec(new String[]{"su", "-c", launchCmd});
                     }

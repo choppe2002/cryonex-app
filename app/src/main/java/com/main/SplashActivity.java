@@ -68,7 +68,7 @@ public class SplashActivity extends AppCompatActivity {
         root.addView(logo, new LinearLayout.LayoutParams(dp(96), dp(96)));
 
         TextView title = new TextView(this);
-        title.setText("CRYONEX V1.6");
+        title.setText("CRYONEX V" + BuildConfig.VERSION_NAME);
         title.setTextColor(Color.WHITE);
         title.setTextSize(26f);
         title.setTypeface(null, Typeface.BOLD);
@@ -78,7 +78,7 @@ public class SplashActivity extends AppCompatActivity {
         root.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("External Read-Only Overlay  •  V1.6.0");
+        sub.setText("External Read-Only Overlay  •  V" + BuildConfig.VERSION_NAME);
         sub.setTextColor(Color.parseColor("#FF38BDF8"));
         sub.setTextSize(12f);
         sub.setGravity(Gravity.CENTER);

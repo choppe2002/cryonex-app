@@ -14,6 +14,30 @@ public final class CryonexConfig {
     public static final int MODE_ROOT    = 0;
     public static final int MODE_VM      = 1;
 
+    // Target game clients (must match daemon/Offsets.h Offsets::GAME_* IDs)
+    public static final int GAME_GLOBAL  = 0;
+    public static final int GAME_FLASH   = 1;
+    public static final int GAME_KR      = 2;
+    public static final int GAME_BGMI    = 3;
+
+    public static String getGamePackage(int game) {
+        switch (game) {
+            case GAME_FLASH: return "com.tencent.igfit";
+            case GAME_KR:    return "com.pubg.krmobile";
+            case GAME_BGMI:  return "com.pubg.imobile";
+            default:         return "com.tencent.ig";
+        }
+    }
+
+    public static String getGameLabel(int game) {
+        switch (game) {
+            case GAME_FLASH: return "FLASH";
+            case GAME_KR:    return "KR";
+            case GAME_BGMI:  return "BGMI";
+            default:         return "Global";
+        }
+    }
+
     // 1. Visual Settings
     public static volatile boolean showBox = true;
     public static volatile boolean cornerBox = true;
@@ -82,6 +106,7 @@ public final class CryonexConfig {
     public static volatile boolean antiFlickerHold = true;
     public static volatile boolean smoothTracking = true;
     public static volatile int execMode = MODE_ROOT;
+    public static volatile int gameVersion = GAME_GLOBAL;
 
     // 7. UI Settings
     public static volatile boolean showHudTop = true;
@@ -225,6 +250,8 @@ public final class CryonexConfig {
         smoothTracking = p.getBoolean("smoothTracking", true);
         execMode = p.getInt("execMode", MODE_ROOT);
         if (execMode != MODE_ROOT && execMode != MODE_VM) execMode = MODE_ROOT;
+        gameVersion = p.getInt("gameVersion", GAME_GLOBAL);
+        if (gameVersion < GAME_GLOBAL || gameVersion > GAME_BGMI) gameVersion = GAME_GLOBAL;
 
         showHudTop = p.getBoolean("showHudTop", true);
         showFps = p.getBoolean("showFps", true);
@@ -321,6 +348,7 @@ public final class CryonexConfig {
                 .putBoolean("antiFlickerHold", antiFlickerHold)
                 .putBoolean("smoothTracking", smoothTracking)
                 .putInt("execMode", execMode)
+                .putInt("gameVersion", gameVersion)
                 .putBoolean("showHudTop", showHudTop)
                 .putBoolean("showFps", showFps)
                 .putBoolean("showCrosshair", showCrosshair)

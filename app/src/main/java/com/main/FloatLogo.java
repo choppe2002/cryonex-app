@@ -698,7 +698,7 @@ public class FloatLogo extends Service {
         topBar.setOnTouchListener(makeDragListener(false));
 
         TextView title = new TextView(this);
-        title.setText("CRYONEX V1.6");
+        title.setText("CRYONEX V1.6.1");
         title.setTextColor(Color.parseColor("#FF38BDF8"));
         title.setTextSize(12.5f);
         title.setLetterSpacing(0.08f);

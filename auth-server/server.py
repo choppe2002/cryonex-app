@@ -77,6 +77,18 @@ EMAIL_RE = re.compile(r"^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$")
 DB_LOCK = threading.Lock()
 ADMIN_TOKENS = {}  # token -> expiry_epoch
 
+# Remote App Feature Controls (True = Unlocked/Enabled, False = Locked by Admin)
+DEFAULT_APP_CONFIG = {
+    "mode_root": True,
+    "mode_nonroot": False,
+    "arch_64": True,
+    "arch_32": False,
+    "game_global": True,
+    "game_flash": True,
+    "game_kr": False,
+    "game_bgmi": False,
+}
+
 
 def now_epoch() -> int:
     return int(time.time())
@@ -137,6 +149,12 @@ def init_db() -> None:
                     expires_at INTEGER NOT NULL,
                     sent_at INTEGER NOT NULL,
                     attempts INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL DEFAULT 0
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
@@ -440,6 +458,16 @@ def log_audit(conn: sqlite3.Connection, actor: str, action: str, target_email: s
     )
 
 
+def get_app_config(conn: sqlite3.Connection) -> dict:
+    cfg = dict(DEFAULT_APP_CONFIG)
+    rows = conn.execute("SELECT key, value FROM app_settings").fetchall()
+    for r in rows:
+        k = r["key"]
+        if k in cfg:
+            cfg[k] = str(r["value"]).strip().lower() in ("1", "true", "yes", "on")
+    return cfg
+
+
 def compute_user_status(row: sqlite3.Row, ts: int) -> str:
     if row["banned"]:
         return "banned"
@@ -558,7 +586,17 @@ class CryonexHandler(BaseHTTPRequestHandler):
             return
 
         if path in ("/health", "/api/health"):
-            self._send_json(200, {"ok": True, "service": "CryonexAuth", "version": "1.6", "server_now": now_epoch()})
+            self._send_json(200, {"ok": True, "service": "CryonexAuth", "version": "1.6.1", "server_now": now_epoch()})
+            return
+
+        if path == "/api/app-config":
+            self._handle_public_app_config()
+            return
+
+        if path == "/admin/api/app-config":
+            if not self._require_admin():
+                return
+            self._handle_public_app_config()
             return
 
         if path == "/admin/api/stats":
@@ -615,12 +653,25 @@ class CryonexHandler(BaseHTTPRequestHandler):
         elif path == "/admin/api/delete-user":
             if self._require_admin():
                 self._handle_admin_delete_user(body)
+        elif path == "/admin/api/app-config":
+            if self._require_admin():
+                self._handle_admin_update_app_config(body)
         else:
             self._send_json(404, {"ok": False, "message": "Endpoint not found"})
 
     # ------------------------------------------------------------------
     # Client Auth Endpoints
     # ------------------------------------------------------------------
+    def _handle_public_app_config(self) -> None:
+        ts = now_epoch()
+        with DB_LOCK:
+            conn = get_db()
+            try:
+                cfg = get_app_config(conn)
+            finally:
+                conn.close()
+        self._send_json(200, {"ok": True, "config": cfg, "server_now": ts})
+
     def _handle_device_status(self, body: dict) -> None:
         device_id = clean_field(str(body.get("device_id", "")), 64)
         ts = now_epoch()
@@ -628,6 +679,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
             conn = get_db()
             try:
                 hint = get_device_trial_hint(conn, device_id, ts)
+                app_cfg = get_app_config(conn)
             finally:
                 conn.close()
 
@@ -641,6 +693,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
                 "hint_email": hint["hint_email"],
                 "hint_remaining": hint["hint_remaining"],
                 "hint_message": hint["hint_message"],
+                "app_config": app_cfg,
                 "message": hint["hint_message"] if hint["trial_active"] else "OK",
                 "server_now": ts,
             },
@@ -864,6 +917,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
                     plan = existing["plan"]
                     if exp > ts:
                         tok = sign_token(email, device_id, plan, exp, ts)
+                        app_cfg = get_app_config(conn)
                         self._send_json(
                             200,
                             {
@@ -874,6 +928,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
                                 "server_now": ts,
                                 "session_key": session_key,
                                 "token": tok,
+                                "app_config": app_cfg,
                                 "message": "Pre-activated subscription ready!",
                             },
                         )
@@ -957,6 +1012,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
                 log_audit(conn, "client", "REGISTER_TRIAL", email, f"7d trial device={device_id[:12]}")
                 conn.commit()
                 tok = sign_token(email, device_id, plan, exp, ts)
+                app_cfg = get_app_config(conn)
                 self._send_json(
                     200,
                     {
@@ -967,6 +1023,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
                         "server_now": ts,
                         "session_key": session_key,
                         "token": tok,
+                        "app_config": app_cfg,
                         "message": "Email verified! 7-Day Free Trial activated!",
                     },
                 )
@@ -1062,6 +1119,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
                     (device_id, session_key, app_ver, ts, user["id"]),
                 )
                 conn.commit()
+                app_cfg = get_app_config(conn)
             finally:
                 conn.close()
 
@@ -1094,6 +1152,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
                 "server_now": ts,
                 "session_key": session_key,
                 "token": tok,
+                "app_config": app_cfg,
                 "message": "Welcome back!",
             },
         )
@@ -1157,6 +1216,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
                     return
 
                 tok = sign_token(email, device_id, plan, exp, ts)
+                app_cfg = get_app_config(conn)
                 self._send_json(
                     200,
                     {
@@ -1166,6 +1226,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
                         "expires_at": exp,
                         "server_now": ts,
                         "token": tok,
+                        "app_config": app_cfg,
                         "message": "Verified",
                     },
                 )
@@ -1385,6 +1446,41 @@ class CryonexHandler(BaseHTTPRequestHandler):
             finally:
                 conn.close()
         self._send_json(200, {"ok": True, "message": f"Deleted {email}"})
+
+    def _handle_admin_update_app_config(self, body: dict) -> None:
+        ts = now_epoch()
+        updates = {}
+        for k in DEFAULT_APP_CONFIG.keys():
+            if k in body:
+                v = body[k]
+                if isinstance(v, bool):
+                    updates[k] = v
+                elif isinstance(v, (int, float)):
+                    updates[k] = bool(v)
+                else:
+                    updates[k] = str(v).strip().lower() in ("1", "true", "yes", "on")
+
+        if not updates:
+            self._send_json(400, {"ok": False, "message": "No valid config keys provided."})
+            return
+
+        with DB_LOCK:
+            conn = get_db()
+            try:
+                for k, val in updates.items():
+                    conn.execute(
+                        """INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+                           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at""",
+                        (k, "1" if val else "0", ts),
+                    )
+                detail = ", ".join(f"{k}={'UNLOCK' if v else 'LOCK'}" for k, v in updates.items())
+                log_audit(conn, "admin", "APP_CONFIG", "", detail)
+                conn.commit()
+                cfg = get_app_config(conn)
+            finally:
+                conn.close()
+
+        self._send_json(200, {"ok": True, "config": cfg, "message": "App lock controls updated!"})
 
     def _handle_admin_logs(self) -> None:
         with DB_LOCK:

@@ -29,11 +29,26 @@ public class MainActivity extends AppCompatActivity {
     public static String daemonPath = "";
 
     private boolean hasRoot = false;
-    private boolean hasPubg = false;
+    private boolean hasSelectedGame = false;
     private int selectedMode = CryonexConfig.MODE_ROOT; // 0=Root, 1=VM/Non-Root
+    private int selectedGame = CryonexConfig.GAME_GLOBAL;
+    private boolean selected64 = true;
+    private boolean suppressRadioCallbacks = false;
+
+    private RadioGroup radioMode;
+    private RadioButton rbRootMode;
+    private RadioButton rbNonRootMode;
+    private RadioGroup radioArch;
     private RadioButton rb64;
     private RadioButton rb32;
+    private Button btnGameGlobal;
+    private Button btnGameFlash;
+    private Button btnGameKr;
+    private Button btnGameBgmi;
     private TextView txtRoot;
+    private TextView txtPubgLabel;
+    private TextView txtPubg;
+    private TextView txtAbi;
     private TextView txtDaemon;
     private TextView txtServiceBadge;
     private TextView txtModeHint;
@@ -42,6 +57,10 @@ public class MainActivity extends AppCompatActivity {
     private TextView txtAccountRemaining;
     private Button btnStart;
     private Button btnUpdateDaemon;
+
+    private String getExpectedDaemonBuildStamp() {
+        return BuildConfig.RELEASE_TAG + "_b" + BuildConfig.VERSION_CODE;
+    }
 
     private boolean enforceAuthOrRedirect() {
         if (!AuthManager.isAuthorized()) {
@@ -62,10 +81,12 @@ public class MainActivity extends AppCompatActivity {
 
         setContentView(R.layout.activity_main);
         CryonexConfig.load(this);
+        AuthManager.loadCachedAppConfig(this);
 
         txtRoot = findViewById(R.id.txtRootStatus);
-        TextView txtPubg = findViewById(R.id.txtPubgStatus);
-        TextView txtAbi = findViewById(R.id.txtAbiStatus);
+        txtPubgLabel = findViewById(R.id.txtPubgLabel);
+        txtPubg = findViewById(R.id.txtPubgStatus);
+        txtAbi = findViewById(R.id.txtAbiStatus);
         txtDaemon = findViewById(R.id.txtDaemonStatus);
         txtServiceBadge = findViewById(R.id.txtServiceBadge);
         txtModeHint = findViewById(R.id.txtModeHint);
@@ -73,11 +94,16 @@ public class MainActivity extends AppCompatActivity {
         txtAccountPlan = findViewById(R.id.txtAccountPlan);
         txtAccountRemaining = findViewById(R.id.txtAccountRemaining);
         TextView btnLogout = findViewById(R.id.btnLogout);
-        RadioGroup radioMode = findViewById(R.id.radioMode);
-        RadioButton rbRootMode = findViewById(R.id.rbRootMode);
-        RadioButton rbNonRootMode = findViewById(R.id.rbNonRootMode);
+        radioMode = findViewById(R.id.radioMode);
+        rbRootMode = findViewById(R.id.rbRootMode);
+        rbNonRootMode = findViewById(R.id.rbNonRootMode);
+        radioArch = findViewById(R.id.radioArch);
         rb64 = findViewById(R.id.rb64);
         rb32 = findViewById(R.id.rb32);
+        btnGameGlobal = findViewById(R.id.btnGameGlobal);
+        btnGameFlash = findViewById(R.id.btnGameFlash);
+        btnGameKr = findViewById(R.id.btnGameKr);
+        btnGameBgmi = findViewById(R.id.btnGameBgmi);
         btnStart = findViewById(R.id.btnStart);
         Button btnStop = findViewById(R.id.btnStop);
         btnUpdateDaemon = findViewById(R.id.btnUpdateDaemon);
@@ -105,7 +131,7 @@ public class MainActivity extends AppCompatActivity {
         }
         String daemonSrc = prefs.getString("daemonSource", "Not Synced");
         String cachedVer = prefs.getString("daemonVersion", "");
-        if (!BuildConfig.RELEASE_TAG.equals(cachedVer) || daemonPath == null || daemonPath.isEmpty() || !new File(daemonPath).exists()) {
+        if (!getExpectedDaemonBuildStamp().equals(cachedVer) || daemonPath == null || daemonPath.isEmpty() || !new File(daemonPath).exists()) {
             daemonSrc = "Not Synced";
         } else if (daemonSrc.startsWith("Remote")) {
             daemonSrc = "Remote (" + BuildConfig.RELEASE_TAG + ")";
@@ -121,52 +147,73 @@ public class MainActivity extends AppCompatActivity {
         if (selectedMode == CryonexConfig.MODE_ROOT && prefs.getBoolean("nonRootMode", false)) {
             selectedMode = CryonexConfig.MODE_VM;
         }
-        if (selectedMode == CryonexConfig.MODE_VM) {
-            rbNonRootMode.setChecked(true);
-            applyModeUi(CryonexConfig.MODE_VM, false);
-        } else {
-            rbRootMode.setChecked(true);
-            applyModeUi(CryonexConfig.MODE_ROOT, false);
+
+        selectedGame = CryonexConfig.gameVersion;
+        if (selectedGame < CryonexConfig.GAME_GLOBAL || selectedGame > CryonexConfig.GAME_BGMI) {
+            selectedGame = CryonexConfig.GAME_GLOBAL;
+        }
+        // Smart first-launch pick: if Global isn't installed but FLASH is installed & unlocked, auto-select FLASH
+        if (!isPackageInstalled(CryonexConfig.getGamePackage(selectedGame))) {
+            int[] priority = {CryonexConfig.GAME_FLASH, CryonexConfig.GAME_GLOBAL, CryonexConfig.GAME_KR, CryonexConfig.GAME_BGMI};
+            for (int gid : priority) {
+                if (AuthManager.appConfig.isGameUnlocked(gid) && isPackageInstalled(CryonexConfig.getGamePackage(gid))) {
+                    selectedGame = gid;
+                    CryonexConfig.gameVersion = selectedGame;
+                    CryonexConfig.save(this);
+                    break;
+                }
+            }
         }
 
+        String primaryAbi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0)
+                ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
+        selected64 = primaryAbi.contains("64");
+
         radioMode.setOnCheckedChangeListener((group, checkedId) -> {
-            selectedMode = (checkedId == R.id.rbNonRootMode)
+            if (suppressRadioCallbacks) return;
+            int requested = (checkedId == R.id.rbNonRootMode)
                     ? CryonexConfig.MODE_VM : CryonexConfig.MODE_ROOT;
+            boolean unlocked = (requested == CryonexConfig.MODE_ROOT)
+                    ? AuthManager.appConfig.modeRoot : AuthManager.appConfig.modeNonRoot;
+            if (!unlocked) {
+                showLockedToast(requested == CryonexConfig.MODE_ROOT ? "Root Mode" : "VM / Non-Root Mode");
+                suppressRadioCallbacks = true;
+                rbRootMode.setChecked(selectedMode == CryonexConfig.MODE_ROOT);
+                rbNonRootMode.setChecked(selectedMode == CryonexConfig.MODE_VM);
+                suppressRadioCallbacks = false;
+                return;
+            }
+            selectedMode = requested;
             CryonexConfig.execMode = selectedMode;
             CryonexConfig.save(this);
             prefs.edit().putBoolean("nonRootMode", selectedMode == CryonexConfig.MODE_VM).apply();
             applyModeUi(selectedMode, selectedMode == CryonexConfig.MODE_ROOT);
         });
 
+        radioArch.setOnCheckedChangeListener((group, checkedId) -> {
+            if (suppressRadioCallbacks) return;
+            boolean req64 = (checkedId == R.id.rb64);
+            boolean unlocked = req64 ? AuthManager.appConfig.arch64 : AuthManager.appConfig.arch32;
+            if (!unlocked) {
+                showLockedToast(req64 ? "64-Bit Engine" : "32-Bit Engine");
+                suppressRadioCallbacks = true;
+                rb64.setChecked(selected64);
+                rb32.setChecked(!selected64);
+                suppressRadioCallbacks = false;
+                return;
+            }
+            selected64 = req64;
+        });
+
+        btnGameGlobal.setOnClickListener(v -> onGameVersionClicked(CryonexConfig.GAME_GLOBAL));
+        btnGameFlash.setOnClickListener(v -> onGameVersionClicked(CryonexConfig.GAME_FLASH));
+        btnGameKr.setOnClickListener(v -> onGameVersionClicked(CryonexConfig.GAME_KR));
+        btnGameBgmi.setOnClickListener(v -> onGameVersionClicked(CryonexConfig.GAME_BGMI));
+
         btnNonRootGuide.setOnClickListener(v -> showNonRootGuideDialog());
 
-        // Auto-detect device ABI + PUBG Mobile Global (com.tencent.ig)
-        String primaryAbi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0)
-                ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
-        boolean dev64 = primaryAbi.contains("64");
-        rb64.setChecked(dev64);
-        rb32.setChecked(!dev64);
-
-        try {
-            PackageInfo info = getPackageManager().getPackageInfo(PUBG_GLOBAL_PKG, 0);
-            hasPubg = true;
-            String ver = info.versionName != null ? info.versionName : "Installed";
-            txtPubg.setText("v" + ver);
-            txtPubg.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
-
-            String nativeDir = info.applicationInfo.nativeLibraryDir;
-            boolean is64 = nativeDir != null && nativeDir.contains("64");
-            txtAbi.setText(primaryAbi + (is64 ? " • 64b" : " • 32b"));
-            if (!primaryAbi.startsWith("x86")) {
-                rb64.setChecked(is64);
-                rb32.setChecked(!is64);
-            }
-        } catch (PackageManager.NameNotFoundException e) {
-            hasPubg = false;
-            txtPubg.setText("Not Installed");
-            txtPubg.setTextColor(ContextCompat.getColor(this, R.color.cx_warn));
-            txtAbi.setText(primaryAbi);
-        }
+        applyRemoteLockControls();
+        refreshSelectedGameInfo();
 
         btnStart.setOnClickListener(v -> launchCryonex(selectedMode));
 
@@ -189,7 +236,8 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        // Silently check GitHub Releases for a newer APK build
+        // Sync remote Admin lock controls + silently check GitHub Releases for newer APK
+        refreshRemoteConfigAsync();
         AppUpdater.checkForUpdate(this, true);
     }
 
@@ -199,6 +247,168 @@ public class MainActivity extends AppCompatActivity {
         if (!enforceAuthOrRedirect()) return;
         refreshAccountCard();
         refreshServiceBadge();
+        refreshSelectedGameInfo();
+        refreshRemoteConfigAsync();
+    }
+
+    private void showLockedToast(String featureName) {
+        Toast.makeText(this, featureName + " is locked by Admin (under maintenance).", Toast.LENGTH_SHORT).show();
+    }
+
+    private boolean isPackageInstalled(String pkg) {
+        try {
+            getPackageManager().getPackageInfo(pkg, 0);
+            return true;
+        } catch (PackageManager.NameNotFoundException e) {
+            return false;
+        }
+    }
+
+    private void onGameVersionClicked(int gameId) {
+        if (!AuthManager.appConfig.isGameUnlocked(gameId)) {
+            showLockedToast("PUBG " + CryonexConfig.getGameLabel(gameId));
+            return;
+        }
+        selectedGame = gameId;
+        CryonexConfig.gameVersion = gameId;
+        CryonexConfig.save(this);
+        updateGameButtonsUi();
+        refreshSelectedGameInfo();
+    }
+
+    private void refreshRemoteConfigAsync() {
+        new Thread(() -> {
+            boolean updated = AuthManager.fetchAppConfig(this);
+            if (updated) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    applyRemoteLockControls();
+                    refreshSelectedGameInfo();
+                });
+            }
+        }).start();
+    }
+
+    private void applyRemoteLockControls() {
+        AuthManager.AppConfig cfg = AuthManager.appConfig;
+
+        // 1. Execution Modes
+        rbRootMode.setText(cfg.modeRoot ? "Root" : "Root 🔒");
+        rbRootMode.setAlpha(cfg.modeRoot ? 1.0f : 0.45f);
+        rbNonRootMode.setText(cfg.modeNonRoot ? "VM / Non-Root" : "VM / Non-Root 🔒");
+        rbNonRootMode.setAlpha(cfg.modeNonRoot ? 1.0f : 0.45f);
+
+        if (selectedMode == CryonexConfig.MODE_ROOT && !cfg.modeRoot && cfg.modeNonRoot) {
+            selectedMode = CryonexConfig.MODE_VM;
+        } else if (selectedMode == CryonexConfig.MODE_VM && !cfg.modeNonRoot && cfg.modeRoot) {
+            selectedMode = CryonexConfig.MODE_ROOT;
+        }
+        CryonexConfig.execMode = selectedMode;
+        CryonexConfig.save(this);
+        getSharedPreferences("cryonex_prefs", MODE_PRIVATE).edit()
+                .putBoolean("nonRootMode", selectedMode == CryonexConfig.MODE_VM)
+                .apply();
+
+        // 2. Architecture
+        rb64.setText(cfg.arch64 ? "64-Bit (arm64 / x86_64)" : "64-Bit 🔒");
+        rb64.setAlpha(cfg.arch64 ? 1.0f : 0.45f);
+        rb32.setText(cfg.arch32 ? "32-Bit (armv7 / x86)" : "32-Bit 🔒");
+        rb32.setAlpha(cfg.arch32 ? 1.0f : 0.45f);
+
+        if (selected64 && !cfg.arch64 && cfg.arch32) {
+            selected64 = false;
+        } else if (!selected64 && !cfg.arch32 && cfg.arch64) {
+            selected64 = true;
+        }
+
+        suppressRadioCallbacks = true;
+        rbRootMode.setChecked(selectedMode == CryonexConfig.MODE_ROOT);
+        rbNonRootMode.setChecked(selectedMode == CryonexConfig.MODE_VM);
+        rb64.setChecked(selected64);
+        rb32.setChecked(!selected64);
+        suppressRadioCallbacks = false;
+
+        applyModeUi(selectedMode, false);
+
+        // 3. Game Versions (auto-switch away if current selection got locked by admin)
+        if (!cfg.isGameUnlocked(selectedGame)) {
+            int[] fallbackOrder = {
+                    CryonexConfig.GAME_GLOBAL,
+                    CryonexConfig.GAME_FLASH,
+                    CryonexConfig.GAME_KR,
+                    CryonexConfig.GAME_BGMI
+            };
+            for (int gid : fallbackOrder) {
+                if (cfg.isGameUnlocked(gid)) {
+                    selectedGame = gid;
+                    CryonexConfig.gameVersion = gid;
+                    CryonexConfig.save(this);
+                    break;
+                }
+            }
+        }
+        updateGameButtonsUi();
+    }
+
+    private void styleGameButton(Button btn, int gameId, String baseLabel, boolean unlocked) {
+        boolean isSelected = (selectedGame == gameId) && unlocked;
+        btn.setText(unlocked ? baseLabel : (baseLabel + " 🔒"));
+        btn.setAlpha(unlocked ? 1.0f : 0.45f);
+        if (isSelected) {
+            btn.setBackgroundResource(R.drawable.btn_primary);
+            btn.setTextColor(ContextCompat.getColor(this, R.color.cx_bg));
+        } else if (unlocked) {
+            btn.setBackgroundResource(R.drawable.btn_outline_cyan);
+            btn.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
+        } else {
+            btn.setBackgroundResource(R.drawable.btn_outline_cyan);
+            btn.setTextColor(ContextCompat.getColor(this, R.color.cx_muted));
+        }
+    }
+
+    private void updateGameButtonsUi() {
+        AuthManager.AppConfig cfg = AuthManager.appConfig;
+        styleGameButton(btnGameGlobal, CryonexConfig.GAME_GLOBAL, "GLOBAL", cfg.gameGlobal);
+        styleGameButton(btnGameFlash, CryonexConfig.GAME_FLASH, "FLASH", cfg.gameFlash);
+        styleGameButton(btnGameKr, CryonexConfig.GAME_KR, "KR", cfg.gameKr);
+        styleGameButton(btnGameBgmi, CryonexConfig.GAME_BGMI, "BGMI", cfg.gameBgmi);
+    }
+
+    private void refreshSelectedGameInfo() {
+        String label = CryonexConfig.getGameLabel(selectedGame);
+        String pkg = CryonexConfig.getGamePackage(selectedGame);
+        txtPubgLabel.setText("Target Client (" + label + ")");
+
+        String primaryAbi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0)
+                ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
+
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(pkg, 0);
+            hasSelectedGame = true;
+            String ver = info.versionName != null ? info.versionName : "Installed";
+            txtPubg.setText("v" + ver);
+            txtPubg.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
+
+            String nativeDir = info.applicationInfo.nativeLibraryDir;
+            boolean is64 = nativeDir != null && nativeDir.contains("64");
+            txtAbi.setText(primaryAbi + (is64 ? " • 64b" : " • 32b"));
+
+            if (!primaryAbi.startsWith("x86")) {
+                boolean target64 = is64;
+                if (target64 && !AuthManager.appConfig.arch64 && AuthManager.appConfig.arch32) target64 = false;
+                if (!target64 && !AuthManager.appConfig.arch32 && AuthManager.appConfig.arch64) target64 = true;
+                selected64 = target64;
+                suppressRadioCallbacks = true;
+                rb64.setChecked(selected64);
+                rb32.setChecked(!selected64);
+                suppressRadioCallbacks = false;
+            }
+        } catch (PackageManager.NameNotFoundException e) {
+            hasSelectedGame = false;
+            txtPubg.setText("Not Installed");
+            txtPubg.setTextColor(ContextCompat.getColor(this, R.color.cx_warn));
+            txtAbi.setText(primaryAbi);
+        }
     }
 
     private void refreshAccountCard() {
@@ -233,16 +443,39 @@ public class MainActivity extends AppCompatActivity {
         String primaryAbi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0)
                 ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
         if ("x86_64".equals(primaryAbi)) {
-            return rb64.isChecked() ? "sock_x86_64" : "sock_x86";
+            return selected64 ? "sock_x86_64" : "sock_x86";
         }
         if ("x86".equals(primaryAbi)) {
             return "sock_x86";
         }
-        return rb64.isChecked() ? "sock64" : "sock";
+        return selected64 ? "sock64" : "sock";
     }
 
     private void launchCryonex(int mode) {
         if (!enforceAuthOrRedirect()) return;
+
+        // Enforce server-controlled Admin locks before launching
+        AuthManager.AppConfig cfg = AuthManager.appConfig;
+        if (mode == CryonexConfig.MODE_ROOT && !cfg.modeRoot) {
+            showLockedToast("Root Mode");
+            return;
+        }
+        if (mode == CryonexConfig.MODE_VM && !cfg.modeNonRoot) {
+            showLockedToast("VM / Non-Root Mode");
+            return;
+        }
+        if (selected64 && !cfg.arch64) {
+            showLockedToast("64-Bit Engine");
+            return;
+        }
+        if (!selected64 && !cfg.arch32) {
+            showLockedToast("32-Bit Engine");
+            return;
+        }
+        if (!cfg.isGameUnlocked(selectedGame)) {
+            showLockedToast("PUBG " + CryonexConfig.getGameLabel(selectedGame));
+            return;
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
             Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -252,11 +485,14 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
 
-        if (!hasPubg) {
+        refreshSelectedGameInfo();
+        String gameLabel = CryonexConfig.getGameLabel(selectedGame);
+        String gamePkg = CryonexConfig.getGamePackage(selectedGame);
+        if (!hasSelectedGame) {
             new AlertDialog.Builder(this)
                     .setTitle("Target Client Not Installed")
-                    .setMessage("PUBG Mobile Global (com.tencent.ig) was not detected on this device.\n\n" +
-                            "Install PUBG Mobile Global first, then tap Start again.")
+                    .setMessage("PUBG Mobile " + gameLabel + " (" + gamePkg + ") was not detected on this device.\n\n" +
+                            "Install PUBG " + gameLabel + " or switch Target Game Version, then tap Start again.")
                     .setPositiveButton("OK", null)
                     .show();
             return;
@@ -266,8 +502,8 @@ public class MainActivity extends AppCompatActivity {
         String assetName = resolveDaemonAssetName();
         String cachedVer = prefs.getString("daemonVersion", "");
         File daemonFile = new File(getFilesDir(), assetName);
-        if (!BuildConfig.RELEASE_TAG.equals(cachedVer) || !daemonFile.exists() || daemonFile.length() < 1024) {
-            Toast.makeText(this, "Remote engine (" + assetName + " " + BuildConfig.RELEASE_TAG + ") not synced! Tap SYNC ENGINE first.", Toast.LENGTH_LONG).show();
+        if (!getExpectedDaemonBuildStamp().equals(cachedVer) || !daemonFile.exists() || daemonFile.length() < 1024) {
+            Toast.makeText(this, "Remote engine (" + assetName + " v" + BuildConfig.VERSION_NAME + ") not synced! Tap SYNC ENGINE first.", Toast.LENGTH_LONG).show();
             return;
         }
         //noinspection ResultOfMethodCallIgnored
@@ -280,6 +516,7 @@ public class MainActivity extends AppCompatActivity {
         }
 
         CryonexConfig.execMode = mode;
+        CryonexConfig.gameVersion = selectedGame;
         CryonexConfig.save(this);
         prefs.edit()
                 .putString("daemonPath", daemonPath)
@@ -288,7 +525,7 @@ public class MainActivity extends AppCompatActivity {
 
         startFloatServices(mode == CryonexConfig.MODE_VM);
         Toast.makeText(this,
-                mode == CryonexConfig.MODE_VM ? "Cryonex V1.6 started (VM / Non-Root Mode)" : "Cryonex V1.6 floating menu started",
+                "Cryonex V" + BuildConfig.VERSION_NAME + " started (" + gameLabel + (mode == CryonexConfig.MODE_VM ? " • Non-Root)" : ")"),
                 Toast.LENGTH_SHORT).show();
     }
 
@@ -307,12 +544,12 @@ public class MainActivity extends AppCompatActivity {
 
     private void applyModeUi(int mode, boolean showPopupIfDenied) {
         if (mode == CryonexConfig.MODE_VM) {
-            btnStart.setText("START CRYONEX (VM / NON-ROOT)");
+            btnStart.setText("START CRYONEX V" + BuildConfig.VERSION_NAME + " (NON-ROOT)");
             txtRoot.setText("VM / Container");
             txtRoot.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
             txtModeHint.setText("Best non-root stability: run inside a 64-bit Android VM (Virtual Master / VPhoneGaga), NOT hook-based Virtual Space.");
         } else {
-            btnStart.setText("START CRYONEX V1.6");
+            btnStart.setText("START CRYONEX V" + BuildConfig.VERSION_NAME);
             txtModeHint.setText("Direct native execution via Magisk, KernelSU, APatch, or rooted emulator (highest stability).");
             refreshRootStatus(showPopupIfDenied);
         }
@@ -338,6 +575,7 @@ public class MainActivity extends AppCompatActivity {
     private void downloadDaemonFromServer() {
         String assetName = resolveDaemonAssetName();
         String tag = BuildConfig.RELEASE_TAG;
+        String buildStamp = getExpectedDaemonBuildStamp();
         String url = SplashActivity.safeDaemonBaseUrl() + assetName;
         btnUpdateDaemon.setEnabled(false);
         btnUpdateDaemon.setText("SYNCING...");
@@ -353,7 +591,7 @@ public class MainActivity extends AppCompatActivity {
                 daemonPath = f.getAbsolutePath();
                 getSharedPreferences("cryonex_prefs", MODE_PRIVATE).edit()
                         .putString("daemonPath", daemonPath)
-                        .putString("daemonVersion", tag)
+                        .putString("daemonVersion", buildStamp)
                         .putString("daemonSource", "Remote (" + tag + ")")
                         .apply();
                 runOnUiThread(() -> {
@@ -361,7 +599,7 @@ public class MainActivity extends AppCompatActivity {
                     btnUpdateDaemon.setText("SYNC ENGINE");
                     txtDaemon.setText("Remote (" + tag + ")");
                     txtDaemon.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
-                    Toast.makeText(this, "Synced " + assetName + " from release " + tag + "!", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Synced " + assetName + " (" + tag + " / v" + BuildConfig.VERSION_NAME + ")!", Toast.LENGTH_SHORT).show();
                 });
             } catch (Exception e) {
                 String rawErr = e.getMessage() != null ? e.getMessage() : "Network error";

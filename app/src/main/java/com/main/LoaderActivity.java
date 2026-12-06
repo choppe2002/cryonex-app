@@ -55,7 +55,7 @@ public class LoaderActivity extends AppCompatActivity {
         root.addView(logo, new LinearLayout.LayoutParams(dp(72), dp(72)));
 
         TextView title = new TextView(this);
-        title.setText("CRYONEX V1.6 LOADER");
+        title.setText("CRYONEX V" + BuildConfig.VERSION_NAME + " LOADER");
         title.setTextColor(Color.WHITE);
         title.setTextSize(19f);
         title.setTypeface(null, Typeface.BOLD);
@@ -101,6 +101,7 @@ public class LoaderActivity extends AppCompatActivity {
     private void prepareDaemonAndLaunch() {
         String assetName = getDaemonNameForAbi();
         String tag = BuildConfig.RELEASE_TAG;
+        String buildStamp = tag + "_b" + BuildConfig.VERSION_CODE;
         String baseUrl = SplashActivity.safeDaemonBaseUrl();
         String remoteUrl = baseUrl + assetName;
         String sourceTag = "Not Synced";
@@ -124,12 +125,12 @@ public class LoaderActivity extends AppCompatActivity {
             MainActivity.daemonPath = downloaded.getAbsolutePath();
             sourceTag = "Remote (" + tag + ")";
             ready = true;
-            prefs.edit().putString("daemonVersion", tag).apply();
+            prefs.edit().putString("daemonVersion", buildStamp).apply();
         } catch (Exception ignored) {}
 
-        // Offline fallback: reuse previously remote-downloaded binary ONLY if it matches this release tag
+        // Offline fallback: reuse previously remote-downloaded binary ONLY if it matches this build stamp
         String cachedVer = prefs.getString("daemonVersion", "");
-        if (!ready && tag.equals(cachedVer) && localFile.exists() && localFile.length() > 1024) {
+        if (!ready && buildStamp.equals(cachedVer) && localFile.exists() && localFile.length() > 1024) {
             //noinspection ResultOfMethodCallIgnored
             localFile.setExecutable(true, false);
             MainActivity.daemonPath = localFile.getAbsolutePath();

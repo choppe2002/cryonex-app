@@ -33,6 +33,14 @@
 
 static bool gEnableDebugLog = false;
 static std::atomic<bool> gRunning{true};
+static int gRequestedGameId = -1; // -1 = auto-detect supported game, 0=Global, 1=FLASH, 2=KR, 3=BGMI
+static std::atomic<int> gActiveGameId{Offsets::GAME_GLOBAL};
+
+static const Offsets::GameProfile& GetActiveProfile() {
+    int id = gActiveGameId.load();
+    if (id < 0 || id >= Offsets::GAME_COUNT) id = Offsets::GAME_GLOBAL;
+    return Offsets::PROFILES[id];
+}
 
 static void HandleSignal(int) {
     gRunning.store(false);
@@ -186,9 +194,10 @@ static bool DecryptActorsArray(pid_t pid, uintptr_t uLevel, uintptr_t& outData, 
     return TryReadValidActorsTArray(pid, uLevel + Offsets::ULevelActorsForGC, outData, outCount);
 }
 
-static uintptr_t ResolveGNames(pid_t pid, uintptr_t ue4) {
+static uintptr_t ResolveGNames(pid_t pid, uintptr_t ue4, uintptr_t gNamesRva) {
+    if (!gNamesRva) return 0;
     uintptr_t mgr = 0, arr = 0, names = 0;
-    if (!Memory::Read(pid, ue4 + Offsets::GNames, mgr)) return 0;
+    if (!Memory::Read(pid, ue4 + gNamesRva, mgr)) return 0;
     if (!Memory::Read(pid, mgr + 272, arr)) return 0;
     if (!Memory::Read(pid, arr, names)) return 0;
     return Memory::IsValidPtr(names) ? names : 0;
@@ -889,8 +898,42 @@ static void ScannerThread() {
     bool hasDumpedWorld = false;
 
     while (gRunning.load()) {
-        // Avoid scanning all /proc/*/cmdline every cycle when the game PID is still alive
-        pid_t newPid = (pid > 0 && kill(pid, 0) == 0) ? pid : Memory::FindPidByPackage(Offsets::TARGET_PACKAGE);
+        // Resolve target profile & PID (explicit --game <id> or auto-detect across supported profiles)
+        pid_t newPid = -1;
+        int matchedGameId = gActiveGameId.load();
+        if (gRequestedGameId >= 0 && gRequestedGameId < Offsets::GAME_COUNT) {
+            matchedGameId = gRequestedGameId;
+            const auto& reqProf = Offsets::PROFILES[matchedGameId];
+            if (!reqProf.supported || reqProf.gEngine == 0 || reqProf.gObjects == 0 || reqProf.gNames == 0) {
+                {
+                    std::lock_guard<std::mutex> lk(gState.mtx);
+                    gState.pid = -1;
+                    gState.ue4 = 0;
+                    gState.activeCam = 0;
+                    gState.status = Proto::STATUS_OFFSETS_UNSET;
+                }
+                usleep(450000);
+                continue;
+            }
+            newPid = (pid > 0 && kill(pid, 0) == 0) ? pid : Memory::FindPidByPackage(reqProf.packageName);
+        } else {
+            if (pid > 0 && kill(pid, 0) == 0) {
+                newPid = pid;
+            } else {
+                for (int gi = 0; gi < Offsets::GAME_COUNT; ++gi) {
+                    const auto& p = Offsets::PROFILES[gi];
+                    if (!p.supported || p.gEngine == 0) continue;
+                    pid_t found = Memory::FindPidByPackage(p.packageName);
+                    if (found > 0) {
+                        newPid = found;
+                        matchedGameId = gi;
+                        break;
+                    }
+                }
+            }
+        }
+        gActiveGameId.store(matchedGameId);
+        const auto& activeProf = Offsets::PROFILES[matchedGameId];
         if (newPid != pid) {
             pid = newPid;
             bool permDenied = false;
@@ -950,10 +993,10 @@ static void ScannerThread() {
             continue;
         }
 
-        if (!gNames) gNames = ResolveGNames(pid, ue4);
+        if (!gNames) gNames = ResolveGNames(pid, ue4, activeProf.gNames);
 
         uintptr_t gEngine = 0, viewport = 0, uWorld = 0, pLevel = 0;
-        if (!Memory::Read(pid, ue4 + Offsets::GEngine, gEngine) ||
+        if (!Memory::Read(pid, ue4 + activeProf.gEngine, gEngine) ||
             !Memory::Read(pid, gEngine + Offsets::GameViewport, viewport) ||
             !Memory::Read(pid, viewport + Offsets::ViewportWorld, uWorld) ||
             !Memory::Read(pid, uWorld + Offsets::PersistentLevel, pLevel) ||
@@ -1257,8 +1300,8 @@ static void ScannerThread() {
         if (gNames && doGObjScan) {
             uintptr_t gObjPtr = 0;
             int32_t gObjNum = 0;
-            if (Memory::Read(pid, ue4 + Offsets::GObjects + 0x10, gObjPtr) &&
-                Memory::Read(pid, ue4 + Offsets::GObjects + 0x1C, gObjNum) &&
+            if (Memory::Read(pid, ue4 + activeProf.gObjects + 0x10, gObjPtr) &&
+                Memory::Read(pid, ue4 + activeProf.gObjects + 0x1C, gObjNum) &&
                 Memory::IsValidPtr(gObjPtr) && gObjNum > 0 && gObjNum < 600000) {
                 if (static_cast<size_t>(gObjNum) > prevGObj.size()) {
                     prevGObj.resize(static_cast<size_t>(gObjNum), 0);
@@ -1387,12 +1430,18 @@ int main(int argc, char** argv) {
     for (int i = 3; i < argc; ++i) {
         if (strcmp(argv[i], "--debug-log") == 0) {
             gEnableDebugLog = true;
+        } else if (strcmp(argv[i], "--game") == 0 && i + 1 < argc) {
+            int gid = atoi(argv[++i]);
+            if (gid >= 0 && gid < Offsets::GAME_COUNT) {
+                gRequestedGameId = gid;
+                gActiveGameId.store(gid);
+            }
         } else if (argv[i][0] != '-' && strlen(argv[i]) >= 4 && strlen(argv[i]) < 96) {
             sockName = argv[i];
         }
     }
 
-    LogMsg("Cryonex daemon V1.6 starting...");
+    LogMsg("Cryonex daemon V1.6.1 starting...");
 
     int srv = socket(AF_UNIX, SOCK_STREAM, 0);
     if (srv < 0) return 1;
@@ -1826,7 +1875,7 @@ int main(int argc, char** argv) {
 
             if (ue4 != cachedUe4 || !cachedGNames) {
                 cachedUe4 = ue4;
-                cachedGNames = ResolveGNames(pid, ue4);
+                cachedGNames = ResolveGNames(pid, ue4, GetActiveProfile().gNames);
             }
             uintptr_t gNames = cachedGNames;
 

@@ -50,11 +50,124 @@ public final class AuthManager {
     public static native String nativeGetAuthUrl();
 
     private static final String PREFS = "cryonex_auth_session";
+    private static final String CFG_PREFS = "cryonex_app_config";
 
     public static volatile String currentEmail = "";
     public static volatile String currentPlan = "";
     public static volatile long currentExpiresAt = 0L;
     public static volatile long currentServerNow = 0L;
+
+    public static final class AppConfig {
+        public volatile boolean modeRoot = true;
+        public volatile boolean modeNonRoot = false;
+        public volatile boolean arch64 = true;
+        public volatile boolean arch32 = false;
+        public volatile boolean gameGlobal = true;
+        public volatile boolean gameFlash = true;
+        public volatile boolean gameKr = false;
+        public volatile boolean gameBgmi = false;
+        public volatile boolean syncedFromServer = false;
+
+        public boolean isGameUnlocked(int gameId) {
+            switch (gameId) {
+                case CryonexConfig.GAME_GLOBAL: return gameGlobal;
+                case CryonexConfig.GAME_FLASH:  return gameFlash;
+                case CryonexConfig.GAME_KR:     return gameKr;
+                case CryonexConfig.GAME_BGMI:   return gameBgmi;
+                default: return false;
+            }
+        }
+    }
+
+    public static final AppConfig appConfig = new AppConfig();
+
+    public static void loadCachedAppConfig(Context ctx) {
+        if (ctx == null) return;
+        SharedPreferences p = ctx.getSharedPreferences(CFG_PREFS, Context.MODE_PRIVATE);
+        appConfig.modeRoot = p.getBoolean("mode_root", true);
+        appConfig.modeNonRoot = p.getBoolean("mode_nonroot", false);
+        appConfig.arch64 = p.getBoolean("arch_64", true);
+        appConfig.arch32 = p.getBoolean("arch_32", false);
+        appConfig.gameGlobal = p.getBoolean("game_global", true);
+        appConfig.gameFlash = p.getBoolean("game_flash", true);
+        appConfig.gameKr = p.getBoolean("game_kr", false);
+        appConfig.gameBgmi = p.getBoolean("game_bgmi", false);
+    }
+
+    public static void applyAppConfigJson(Context ctx, JSONObject cfg) {
+        if (cfg == null) return;
+        appConfig.modeRoot = cfg.optBoolean("mode_root", appConfig.modeRoot);
+        appConfig.modeNonRoot = cfg.optBoolean("mode_nonroot", appConfig.modeNonRoot);
+        appConfig.arch64 = cfg.optBoolean("arch_64", appConfig.arch64);
+        appConfig.arch32 = cfg.optBoolean("arch_32", appConfig.arch32);
+        appConfig.gameGlobal = cfg.optBoolean("game_global", appConfig.gameGlobal);
+        appConfig.gameFlash = cfg.optBoolean("game_flash", appConfig.gameFlash);
+        appConfig.gameKr = cfg.optBoolean("game_kr", appConfig.gameKr);
+        appConfig.gameBgmi = cfg.optBoolean("game_bgmi", appConfig.gameBgmi);
+        appConfig.syncedFromServer = true;
+        if (ctx != null) {
+            ctx.getSharedPreferences(CFG_PREFS, Context.MODE_PRIVATE).edit()
+                    .putBoolean("mode_root", appConfig.modeRoot)
+                    .putBoolean("mode_nonroot", appConfig.modeNonRoot)
+                    .putBoolean("arch_64", appConfig.arch64)
+                    .putBoolean("arch_32", appConfig.arch32)
+                    .putBoolean("game_global", appConfig.gameGlobal)
+                    .putBoolean("game_flash", appConfig.gameFlash)
+                    .putBoolean("game_kr", appConfig.gameKr)
+                    .putBoolean("game_bgmi", appConfig.gameBgmi)
+                    .apply();
+        }
+    }
+
+    public static boolean fetchAppConfig(Context ctx) {
+        loadCachedAppConfig(ctx);
+        URL origUrl;
+        List<String> ipv4List = Collections.emptyList();
+        try {
+            origUrl = new URL(getAuthBaseUrl() + "/api/app-config");
+            if ("https".equalsIgnoreCase(origUrl.getProtocol())) {
+                ipv4List = resolveIpv4Addresses(origUrl.getHost());
+            }
+        } catch (Exception e) {
+            return false;
+        }
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            HttpURLConnection conn = null;
+            try {
+                conn = openAuthConnection(origUrl, ipv4List, attempt);
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(attempt == 1 ? 6000 : 10000);
+                conn.setReadTimeout(attempt == 1 ? 8000 : 12000);
+                conn.setUseCaches(false);
+                conn.setRequestProperty("Connection", "close");
+                conn.setRequestProperty("User-Agent", "CryonexApp/" + BuildConfig.VERSION_NAME);
+                int code = conn.getResponseCode();
+                if (code >= 200 && code < 300) {
+                    StringBuilder raw = new StringBuilder();
+                    try (BufferedReader br = new BufferedReader(
+                            new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = br.readLine()) != null) raw.append(line);
+                    }
+                    JSONObject json = new JSONObject(raw.toString());
+                    JSONObject cfg = json.optJSONObject("config");
+                    if (cfg != null) {
+                        applyAppConfigJson(ctx, cfg);
+                        return true;
+                    }
+                }
+            } catch (IOException ignored) {
+                if (attempt < 3) {
+                    try { Thread.sleep(450L * attempt); } catch (InterruptedException ignored2) {}
+                }
+            } catch (Exception ignored) {
+                break;
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+        return false;
+    }
 
     public static final class AuthResult {
         public boolean ok;
@@ -319,6 +432,10 @@ public final class AuthManager {
                 }
 
                 JSONObject json = raw.length() > 0 ? new JSONObject(raw.toString()) : new JSONObject();
+                JSONObject embeddedCfg = json.optJSONObject("app_config");
+                if (embeddedCfg != null) {
+                    applyAppConfigJson(ctx, embeddedCfg);
+                }
                 res.message = json.optString("message", code == 200 ? "OK" : ("Server error (" + code + ")"));
                 res.email = json.optString("email", normEmail);
                 res.plan = json.optString("plan", "none");

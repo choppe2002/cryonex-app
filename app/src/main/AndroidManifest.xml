@@ -9,6 +9,9 @@
 
     <queries>
         <package android:name="com.tencent.ig" />
+        <package android:name="com.tencent.igfit" />
+        <package android:name="com.pubg.krmobile" />
+        <package android:name="com.pubg.imobile" />
     </queries>
 
     <application

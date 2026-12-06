@@ -280,7 +280,7 @@ public class ESPView extends View {
     private void drawFooterAndCrosshair(Canvas canvas, float w, float h, float cx, float cy) {
         if (CryonexConfig.showFps) {
             sb.setLength(0);
-            sb.append("CX V1.6  •  ").append(mFps).append(" FPS");
+            sb.append("CX V1.6.1  •  ").append(mFps).append(" FPS");
             String footer = sb.toString();
             hudTextPaint.setTextSize(19f);
             hudTextPaint.setColor(COL_FOOTER_TEXT);
@@ -902,8 +902,10 @@ public class ESPView extends View {
             String leftTxt;
             if (status == 0) {
                 leftTxt = "PLY " + realPlayers;
+            } else if (status == 1) {
+                leftTxt = "CLIENT LOCKED";
             } else if (status == 2) {
-                leftTxt = "WAITING PUBG";
+                leftTxt = "WAITING " + CryonexConfig.getGameLabel(CryonexConfig.gameVersion).toUpperCase();
             } else if (status == 3) {
                 leftTxt = "LOADING UE4";
             } else if (status == 4) {
