@@ -28,12 +28,30 @@ PORT = int(os.environ.get("SERVER_PORT", os.environ.get("PORT", os.environ.get("
 ADMIN_PASSWORD = os.environ.get("CRYONEX_ADMIN_PASS", "").strip()
 TRIAL_DAYS = 7
 
-# Resend Email OTP Verification (set RESEND_API_KEY + RESEND_FROM_EMAIL in Altare env vars)
+# Email OTP Verification — supports Resend + Brevo with automatic failover
 RESEND_API_KEY = os.environ.get("RESEND_API_KEY", "").strip()
 RESEND_FROM_EMAIL = os.environ.get("RESEND_FROM_EMAIL", "Cryonex Auth <onboarding@resend.dev>").strip()
+BREVO_API_KEY = os.environ.get("BREVO_API_KEY", "").strip()
+BREVO_FROM_EMAIL = os.environ.get("BREVO_FROM_EMAIL", "").strip()
+OTP_PROVIDER = os.environ.get("CRYONEX_OTP_PROVIDER", "resend").strip().lower()  # "resend" or "brevo"
 OTP_TTL_SECONDS = int(os.environ.get("CRYONEX_OTP_TTL", "600"))
 OTP_COOLDOWN_SECONDS = int(os.environ.get("CRYONEX_OTP_COOLDOWN", "60"))
 OTP_MAX_ATTEMPTS = 5
+
+
+def otp_enabled() -> bool:
+    return bool(RESEND_API_KEY or BREVO_API_KEY)
+
+
+def parse_sender_name_email(raw: str) -> tuple:
+    s = (raw or "").strip()
+    m = re.match(r"^(.*?)<([^<>@\s]+@[^<>@\s]+)>$", s)
+    if m:
+        name = m.group(1).strip().strip('"') or "Cryonex Auth"
+        return name, m.group(2).strip()
+    if "@" in s:
+        return "Cryonex Auth", s
+    return "Cryonex Auth", "noreply@digispot.web.id"
 
 DEFAULT_ALLOWED_DOMAINS = {
     "gmail.com", "googlemail.com",
@@ -254,10 +272,7 @@ def get_device_trial_hint(conn: sqlite3.Connection, device_id: str, ts: int) -> 
     }
 
 
-def send_otp_via_resend(to_email: str, code: str) -> tuple:
-    if not RESEND_API_KEY:
-        return False, "OTP service not configured on server."
-
+def build_otp_email_bodies(code: str) -> tuple:
     html_body = (
         "<div style='font-family:Segoe UI,Arial,sans-serif;background:#070a12;color:#f1f5f9;"
         "padding:28px;border-radius:12px;max-width:460px;margin:auto;border:1px solid #1e2c49;'>"
@@ -269,7 +284,14 @@ def send_otp_via_resend(to_email: str, code: str) -> tuple:
         "</div>"
     )
     text_body = f"Cryonex V1.6 Verification Code: {code}\n\nThis code expires in 10 minutes."
+    return html_body, text_body
 
+
+def send_otp_via_resend(to_email: str, code: str) -> tuple:
+    if not RESEND_API_KEY:
+        return False, "Resend API key not configured."
+
+    html_body, text_body = build_otp_email_bodies(code)
     payload = json.dumps(
         {
             "from": RESEND_FROM_EMAIL,
@@ -296,7 +318,7 @@ def send_otp_via_resend(to_email: str, code: str) -> tuple:
             status = getattr(resp, "status", 200)
             if 200 <= status < 300:
                 return True, ""
-            return False, f"Email provider returned HTTP {status}."
+            return False, f"Resend returned HTTP {status}."
     except urllib.error.HTTPError as e:
         err_body = ""
         try:
@@ -306,14 +328,95 @@ def send_otp_via_resend(to_email: str, code: str) -> tuple:
         sys.stderr.write(f"[RESEND ERROR] HTTP {e.code} to={to_email}: {err_body}\n")
         sys.stderr.flush()
         if e.code == 403:
-            return False, "Email sender domain not verified on Resend. Contact admin."
+            return False, "Email sender domain not verified on Resend."
         if e.code == 429:
-            return False, "Too many verification requests. Wait a minute and try again."
-        return False, "Failed to send verification email. Please try again."
+            return False, "Resend rate limit reached."
+        return False, "Failed to send verification email via Resend."
     except Exception as e:
         sys.stderr.write(f"[RESEND EXCEPTION] to={to_email}: {e}\n")
         sys.stderr.flush()
-        return False, "Verification email service temporarily unreachable. Try again."
+        return False, "Resend temporarily unreachable."
+
+
+def send_otp_via_brevo(to_email: str, code: str) -> tuple:
+    if not BREVO_API_KEY:
+        return False, "Brevo API key not configured."
+
+    html_body, text_body = build_otp_email_bodies(code)
+    sender_name, sender_email = parse_sender_name_email(BREVO_FROM_EMAIL or RESEND_FROM_EMAIL)
+    payload = json.dumps(
+        {
+            "sender": {"name": sender_name, "email": sender_email},
+            "to": [{"email": to_email}],
+            "subject": f"Cryonex Verification Code: {code}",
+            "htmlContent": html_body,
+            "textContent": text_body,
+        }
+    ).encode("utf-8")
+
+    req = urllib.request.Request(
+        "https://api.brevo.com/v3/smtp/email",
+        data=payload,
+        method="POST",
+        headers={
+            "api-key": BREVO_API_KEY,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "CryonexAuth/1.6",
+        },
+    )
+    try:
+        ctx = ssl.create_default_context()
+        with urllib.request.urlopen(req, timeout=12, context=ctx) as resp:
+            status = getattr(resp, "status", 200)
+            if 200 <= status < 300:
+                return True, ""
+            return False, f"Brevo returned HTTP {status}."
+    except urllib.error.HTTPError as e:
+        err_body = ""
+        try:
+            err_body = e.read().decode("utf-8", errors="replace")[:300]
+        except Exception:
+            pass
+        sys.stderr.write(f"[BREVO ERROR] HTTP {e.code} to={to_email}: {err_body}\n")
+        sys.stderr.flush()
+        if e.code in (401, 403):
+            return False, "Brevo API key or sender not verified."
+        if e.code == 429:
+            return False, "Brevo rate limit reached."
+        return False, "Failed to send verification email via Brevo."
+    except Exception as e:
+        sys.stderr.write(f"[BREVO EXCEPTION] to={to_email}: {e}\n")
+        sys.stderr.flush()
+        return False, "Brevo temporarily unreachable."
+
+
+def send_otp_email(to_email: str, code: str) -> tuple:
+    """Send 6-digit OTP via primary provider with automatic failover to backup provider."""
+    providers = []
+    if OTP_PROVIDER == "brevo":
+        if BREVO_API_KEY:
+            providers.append(("brevo", send_otp_via_brevo))
+        if RESEND_API_KEY:
+            providers.append(("resend", send_otp_via_resend))
+    else:
+        if RESEND_API_KEY:
+            providers.append(("resend", send_otp_via_resend))
+        if BREVO_API_KEY:
+            providers.append(("brevo", send_otp_via_brevo))
+
+    if not providers:
+        return False, "OTP service not configured on server.", ""
+
+    last_err = "Failed to send verification email."
+    for pname, fn in providers:
+        ok, err = fn(to_email, code)
+        if ok:
+            return True, "", pname
+        last_err = err
+        sys.stderr.write(f"[OTP FAILOVER] provider={pname} failed for {to_email}: {err}\n")
+        sys.stderr.flush()
+    return False, last_err, ""
 
 
 def sign_token(email: str, device_id: str, plan: str, expires_at: int, server_now: int) -> str:
@@ -532,7 +635,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
             200,
             {
                 "ok": True,
-                "otp_required": bool(RESEND_API_KEY),
+                "otp_required": otp_enabled(),
                 "has_prior_trial": hint["has_prior_trial"],
                 "trial_active_hint": hint["trial_active"],
                 "hint_email": hint["hint_email"],
@@ -589,8 +692,8 @@ class CryonexHandler(BaseHTTPRequestHandler):
                     "hint_message": "",
                 }
 
-                # If RESEND_API_KEY is not configured yet, let client register directly without OTP
-                if not RESEND_API_KEY:
+                # If neither Resend nor Brevo API key is configured, let client register directly without OTP
+                if not otp_enabled():
                     self._send_json(
                         200,
                         {
@@ -630,8 +733,8 @@ class CryonexHandler(BaseHTTPRequestHandler):
             finally:
                 conn.close()
 
-        # Send email via Resend OUTSIDE DB_LOCK so network latency never blocks other users
-        sent_ok, send_err = send_otp_via_resend(email, code)
+        # Send email via Resend / Brevo (with automatic failover) OUTSIDE DB_LOCK
+        sent_ok, send_err, used_provider = send_otp_email(email, code)
         if not sent_ok:
             self._send_json(502, {"ok": False, "otp_required": True, "message": send_err})
             return
@@ -650,7 +753,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
                            attempts = 0""",
                     (email, code_hash, device_id, ts + OTP_TTL_SECONDS, ts),
                 )
-                log_audit(conn, "client", "SEND_OTP", email, f"device={device_id[:12]}")
+                log_audit(conn, "client", "SEND_OTP", email, f"via={used_provider} device={device_id[:12]}")
                 conn.commit()
             finally:
                 conn.close()
@@ -716,8 +819,8 @@ class CryonexHandler(BaseHTTPRequestHandler):
                             self._send_json(409, {"ok": False, "message": "This Gmail address is already registered. Please Sign In."})
                             return
 
-                # Verify 6-digit Email OTP when RESEND_API_KEY is active (always required for real email ownership)
-                if RESEND_API_KEY:
+                # Verify 6-digit Email OTP when Resend or Brevo is active (always required for real email ownership)
+                if otp_enabled():
                     if not otp_code or not otp_code.isdigit() or len(otp_code) != 6:
                         self._send_json(400, {"ok": False, "otp_required": True, "message": "Enter the 6-digit verification code sent to your email."})
                         return
@@ -1308,7 +1411,9 @@ def main() -> None:
     print("=" * 62)
     print(f"  Listening : {HOST}:{PORT}")
     print(f"  Database  : {DB_PATH}")
-    print(f"  Resend OTP: {'ENABLED (' + RESEND_FROM_EMAIL + ')' if RESEND_API_KEY else 'DISABLED (set RESEND_API_KEY)'}")
+    print(f"  Resend OTP: {'ENABLED (' + RESEND_FROM_EMAIL + ')' if RESEND_API_KEY else 'DISABLED'}")
+    print(f"  Brevo  OTP: {'ENABLED (' + (BREVO_FROM_EMAIL or RESEND_FROM_EMAIL) + ')' if BREVO_API_KEY else 'DISABLED'}")
+    print(f"  Primary   : {OTP_PROVIDER.upper()} (auto-failover enabled)")
     print("=" * 62)
     try:
         srv.serve_forever()
