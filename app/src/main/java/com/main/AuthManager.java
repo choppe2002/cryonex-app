@@ -3,6 +3,7 @@ package com.main;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.os.Build;
 
 import com.cryonex.app.BuildConfig;
 
@@ -14,10 +15,22 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
+
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 
 /**
  * Cryonex V1.6 Server-Authoritative Auth & Subscription Manager.
@@ -154,6 +167,100 @@ public final class AuthManager {
         return performAuthPost(ctx, "/api/verify", email, null, sessionKey, null, true);
     }
 
+    /**
+     * Custom SSLSocketFactory that preserves TLS SNI (Server Name Indication) when connecting
+     * directly to a resolved IPv4 address on 4G+ carriers where IPv6 routes time out.
+     */
+    private static final class SniSslSocketFactory extends SSLSocketFactory {
+        private final SSLSocketFactory delegate;
+        private final String sniHost;
+
+        SniSslSocketFactory(SSLSocketFactory delegate, String sniHost) {
+            this.delegate = delegate;
+            this.sniHost = sniHost;
+        }
+
+        private Socket configureSni(Socket s) {
+            if (s instanceof SSLSocket && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                try {
+                    SSLSocket ssl = (SSLSocket) s;
+                    SSLParameters params = ssl.getSSLParameters();
+                    params.setServerNames(Collections.singletonList(new SNIHostName(sniHost)));
+                    ssl.setSSLParameters(params);
+                } catch (Throwable ignored) {}
+            }
+            return s;
+        }
+
+        @Override public String[] getDefaultCipherSuites() { return delegate.getDefaultCipherSuites(); }
+        @Override public String[] getSupportedCipherSuites() { return delegate.getSupportedCipherSuites(); }
+
+        @Override
+        public Socket createSocket(Socket s, String host, int port, boolean autoClose) throws IOException {
+            return configureSni(delegate.createSocket(s, sniHost, port, autoClose));
+        }
+
+        @Override
+        public Socket createSocket(String host, int port) throws IOException {
+            return configureSni(delegate.createSocket(sniHost, port));
+        }
+
+        @Override
+        public Socket createSocket(String host, int port, InetAddress localHost, int localPort) throws IOException {
+            return configureSni(delegate.createSocket(sniHost, port, localHost, localPort));
+        }
+
+        @Override
+        public Socket createSocket(InetAddress host, int port) throws IOException {
+            return configureSni(delegate.createSocket(host, port));
+        }
+
+        @Override
+        public Socket createSocket(InetAddress address, int port, InetAddress localAddress, int localPort) throws IOException {
+            return configureSni(delegate.createSocket(address, port, localAddress, localPort));
+        }
+    }
+
+    private static List<String> resolveIpv4Addresses(String host) {
+        List<String> out = new ArrayList<>();
+        try {
+            InetAddress[] all = InetAddress.getAllByName(host);
+            for (InetAddress addr : all) {
+                if (addr instanceof Inet4Address) {
+                    String ip = addr.getHostAddress();
+                    if (ip != null && !ip.isEmpty() && !out.contains(ip)) {
+                        out.add(ip);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    private static HttpURLConnection openAuthConnection(URL origUrl, List<String> ipv4List, int attempt) throws IOException {
+        boolean isHttps = "https".equalsIgnoreCase(origUrl.getProtocol());
+        String origHost = origUrl.getHost();
+        int port = origUrl.getPort();
+
+        // Attempt 1 & 3: Direct IPv4 + TLS SNI (bypasses broken 4G+ mobile IPv6 routes!)
+        // Attempt 2: Standard Android dual-stack (supports IPv6-only / NAT64 networks)
+        if (isHttps && (attempt == 1 || attempt == 3) && !ipv4List.isEmpty()) {
+            String ip = ipv4List.get((attempt == 3 && ipv4List.size() > 1) ? 1 : 0);
+            String file = origUrl.getFile();
+            URL ipUrl = (port > 0)
+                    ? new URL("https", ip, port, file)
+                    : new URL("https", ip, file);
+            HttpsURLConnection https = (HttpsURLConnection) ipUrl.openConnection();
+            https.setSSLSocketFactory(new SniSslSocketFactory(HttpsURLConnection.getDefaultSSLSocketFactory(), origHost));
+            https.setHostnameVerifier((hostname, session) ->
+                    HttpsURLConnection.getDefaultHostnameVerifier().verify(origHost, session));
+            https.setRequestProperty("Host", origHost);
+            return https;
+        }
+
+        return (HttpURLConnection) origUrl.openConnection();
+    }
+
     private static AuthResult performAuthPost(Context ctx, String path, String email, String password, String sessionKey, String otpCode, boolean requiresSignedToken) {
         AuthResult res = new AuthResult();
         String normEmail = (email != null) ? email.trim().toLowerCase(Locale.US) : "";
@@ -161,18 +268,22 @@ public final class AuthManager {
 
         Exception lastErr = null;
         final int maxAttempts = 3;
+        List<String> ipv4List = Collections.emptyList();
+        URL origUrl;
+        try {
+            origUrl = new URL(getAuthBaseUrl() + path);
+            if ("https".equalsIgnoreCase(origUrl.getProtocol())) {
+                ipv4List = resolveIpv4Addresses(origUrl.getHost());
+            }
+        } catch (Exception e) {
+            res.ok = false;
+            res.message = "Invalid auth URL";
+            return res;
+        }
 
         for (int attempt = 1; attempt <= maxAttempts; attempt++) {
             HttpURLConnection conn = null;
             try {
-                // On retry after a timeout/connect failure, prefer IPv4 to avoid broken 4G+ IPv6 routes
-                if (attempt >= 2) {
-                    try {
-                        System.setProperty("java.net.preferIPv4Stack", "true");
-                        System.setProperty("http.keepAlive", "false");
-                    } catch (Throwable ignored) {}
-                }
-
                 JSONObject body = new JSONObject();
                 body.put("email", normEmail);
                 body.put("device_id", deviceId);
@@ -181,11 +292,10 @@ public final class AuthManager {
                 if (sessionKey != null) body.put("session_key", sessionKey);
                 if (otpCode != null && !otpCode.isEmpty()) body.put("otp_code", otpCode.trim());
 
-                URL url = new URL(getAuthBaseUrl() + path);
-                conn = (HttpURLConnection) url.openConnection();
+                conn = openAuthConnection(origUrl, ipv4List, attempt);
                 conn.setRequestMethod("POST");
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout(20000);
+                conn.setConnectTimeout(attempt == 1 ? 8000 : 12000);
+                conn.setReadTimeout(attempt == 1 ? 12000 : 18000);
                 conn.setUseCaches(false);
                 conn.setDoOutput(true);
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
