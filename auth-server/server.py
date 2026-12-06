@@ -11,9 +11,12 @@ import re
 import secrets
 import socket
 import sqlite3
+import ssl
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -24,6 +27,29 @@ HOST = os.environ.get("CRYONEX_HOST", "0.0.0.0")
 PORT = int(os.environ.get("SERVER_PORT", os.environ.get("PORT", os.environ.get("CRYONEX_PORT", "8787"))))
 ADMIN_PASSWORD = os.environ.get("CRYONEX_ADMIN_PASS", "").strip()
 TRIAL_DAYS = 7
+
+# Resend Email OTP Verification (set RESEND_API_KEY + RESEND_FROM_EMAIL in Altare env vars)
+RESEND_API_KEY = os.environ.get("RESEND_API_KEY", "").strip()
+RESEND_FROM_EMAIL = os.environ.get("RESEND_FROM_EMAIL", "Cryonex Auth <onboarding@resend.dev>").strip()
+OTP_TTL_SECONDS = int(os.environ.get("CRYONEX_OTP_TTL", "600"))
+OTP_COOLDOWN_SECONDS = int(os.environ.get("CRYONEX_OTP_COOLDOWN", "60"))
+OTP_MAX_ATTEMPTS = 5
+
+DEFAULT_ALLOWED_DOMAINS = {
+    "gmail.com", "googlemail.com",
+    "outlook.com", "hotmail.com", "live.com", "msn.com",
+    "yahoo.com", "ymail.com", "rocketmail.com",
+    "icloud.com", "me.com", "mac.com",
+    "proton.me", "protonmail.com",
+    "zoho.com", "gmx.com", "mail.com", "yandex.com",
+}
+_ENV_DOMAINS = os.environ.get("CRYONEX_ALLOWED_DOMAINS", "").strip()
+if _ENV_DOMAINS == "*":
+    ALLOWED_EMAIL_DOMAINS = {"*"}
+elif _ENV_DOMAINS:
+    ALLOWED_EMAIL_DOMAINS = {d.strip().lower() for d in _ENV_DOMAINS.split(",") if d.strip()}
+else:
+    ALLOWED_EMAIL_DOMAINS = DEFAULT_ALLOWED_DOMAINS
 
 # Provided via encrypted environment variable (must match CryonexApp/jni/auth_config.h)
 _HMAC_HEX = os.environ.get("CRYONEX_HMAC_SECRET", "").strip()
@@ -86,8 +112,18 @@ def init_db() -> None:
                     detail TEXT NOT NULL DEFAULT ''
                 );
 
+                CREATE TABLE IF NOT EXISTS email_otps (
+                    email TEXT PRIMARY KEY,
+                    code_hash TEXT NOT NULL,
+                    device_id TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    sent_at INTEGER NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
                 CREATE INDEX IF NOT EXISTS idx_users_device ON users(device_id);
+                CREATE INDEX IF NOT EXISTS idx_otps_device ON email_otps(device_id);
                 """
             )
             conn.commit()
@@ -109,6 +145,175 @@ def verify_password(password: str, salt_hex: str, stored_hash: str) -> bool:
 
 def clean_field(s: str, max_len: int) -> str:
     return (s or "").replace("|", "").replace("\r", "").replace("\n", "").strip()[:max_len]
+
+
+def canonicalize_email(email: str) -> str:
+    em = clean_field(email.lower(), 96)
+    if "@" not in em:
+        return em
+    local, domain = em.rsplit("@", 1)
+    if domain in ("gmail.com", "googlemail.com"):
+        domain = "gmail.com"
+        if "+" in local:
+            local = local.split("+", 1)[0]
+        local = local.replace(".", "")
+    return f"{local}@{domain}"
+
+
+def validate_email_policy(email: str) -> tuple:
+    if not EMAIL_RE.match(email):
+        return False, "Enter a valid email address."
+    local, domain = email.rsplit("@", 1)
+    if "*" not in ALLOWED_EMAIL_DOMAINS and domain not in ALLOWED_EMAIL_DOMAINS:
+        return False, "Use a real email provider (Gmail, Outlook, Yahoo, iCloud, or Proton)."
+    alnum = re.sub(r"[^a-z0-9]", "", local)
+    if len(alnum) < 3 or (len(alnum) >= 4 and len(set(alnum)) <= 2):
+        return False, "Please enter your real email address."
+    return True, ""
+
+
+def hash_otp(email: str, code: str) -> str:
+    key = HMAC_KEY if HMAC_KEY else b"cryonex-otp-fallback"
+    return hmac.new(key, f"otp:{email.lower()}:{code}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def format_remaining_human(sec: int) -> str:
+    if sec <= 0:
+        return "expired"
+    days = sec // 86400
+    hrs = (sec % 86400) // 3600
+    mins = (sec % 3600) // 60
+    if days > 0:
+        return f"{days}d {hrs}h left"
+    if hrs > 0:
+        return f"{hrs}h {mins}m left"
+    return f"{max(1, mins)}m left"
+
+
+def get_device_trial_hint(conn: sqlite3.Connection, device_id: str, ts: int) -> dict:
+    if not device_id or len(device_id) < 8:
+        return {
+            "has_prior_trial": False,
+            "trial_active": False,
+            "hint_email": "",
+            "hint_remaining": "",
+            "hint_message": "",
+        }
+
+    trial_row = conn.execute(
+        "SELECT first_email, claimed_at FROM used_trial_devices WHERE device_id = ?",
+        (device_id,),
+    ).fetchone()
+
+    active_row = None
+    if trial_row is not None:
+        first_user = conn.execute(
+            "SELECT email, plan, expires_at, banned FROM users WHERE email = ?",
+            (trial_row["first_email"],),
+        ).fetchone()
+        if first_user is not None and not first_user["banned"] and int(first_user["expires_at"]) > ts:
+            active_row = first_user
+
+    if active_row is None:
+        other_active = conn.execute(
+            "SELECT email, plan, expires_at, banned FROM users WHERE device_id = ? AND banned = 0 AND expires_at > ? ORDER BY expires_at DESC LIMIT 1",
+            (device_id, ts),
+        ).fetchone()
+        if other_active is not None:
+            active_row = other_active
+
+    if active_row is not None:
+        hint_email = active_row["email"]
+        rem_str = format_remaining_human(int(active_row["expires_at"]) - ts)
+        msg = f"Trial already claimed on this device under {hint_email} ({rem_str}). Sign in with that email."
+        return {
+            "has_prior_trial": True,
+            "trial_active": True,
+            "hint_email": hint_email,
+            "hint_remaining": rem_str,
+            "hint_message": msg,
+        }
+
+    if trial_row is not None:
+        hint_email = trial_row["first_email"]
+        msg = f"Free trial already claimed on this device under {hint_email}. Purchase a plan on Telegram."
+        return {
+            "has_prior_trial": True,
+            "trial_active": False,
+            "hint_email": hint_email,
+            "hint_remaining": "",
+            "hint_message": msg,
+        }
+
+    return {
+        "has_prior_trial": False,
+        "trial_active": False,
+        "hint_email": "",
+        "hint_remaining": "",
+        "hint_message": "",
+    }
+
+
+def send_otp_via_resend(to_email: str, code: str) -> tuple:
+    if not RESEND_API_KEY:
+        return False, "OTP service not configured on server."
+
+    html_body = (
+        "<div style='font-family:Segoe UI,Arial,sans-serif;background:#070a12;color:#f1f5f9;"
+        "padding:28px;border-radius:12px;max-width:460px;margin:auto;border:1px solid #1e2c49;'>"
+        "<h2 style='margin:0 0 8px;color:#38bdf8;letter-spacing:2px;'>CRYONEX V1.6</h2>"
+        "<p style='color:#94a3b8;font-size:14px;margin:0 0 20px;'>Use the 6-digit verification code below to complete your account registration:</p>"
+        f"<div style='background:#0e1424;border:1px solid #38bdf8;border-radius:10px;padding:16px;text-align:center;"
+        f"font-size:32px;font-weight:800;letter-spacing:10px;color:#ffffff;'>{code}</div>"
+        "<p style='color:#94a3b8;font-size:12px;margin:18px 0 0;'>This code expires in 10 minutes. If you did not request this, ignore this email.</p>"
+        "</div>"
+    )
+    text_body = f"Cryonex V1.6 Verification Code: {code}\n\nThis code expires in 10 minutes."
+
+    payload = json.dumps(
+        {
+            "from": RESEND_FROM_EMAIL,
+            "to": [to_email],
+            "subject": f"Cryonex Verification Code: {code}",
+            "html": html_body,
+            "text": text_body,
+        }
+    ).encode("utf-8")
+
+    req = urllib.request.Request(
+        "https://api.resend.com/emails",
+        data=payload,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {RESEND_API_KEY}",
+            "Content-Type": "application/json",
+            "User-Agent": "CryonexAuth/1.6",
+        },
+    )
+    try:
+        ctx = ssl.create_default_context()
+        with urllib.request.urlopen(req, timeout=12, context=ctx) as resp:
+            status = getattr(resp, "status", 200)
+            if 200 <= status < 300:
+                return True, ""
+            return False, f"Email provider returned HTTP {status}."
+    except urllib.error.HTTPError as e:
+        err_body = ""
+        try:
+            err_body = e.read().decode("utf-8", errors="replace")[:300]
+        except Exception:
+            pass
+        sys.stderr.write(f"[RESEND ERROR] HTTP {e.code} to={to_email}: {err_body}\n")
+        sys.stderr.flush()
+        if e.code == 403:
+            return False, "Email sender domain not verified on Resend. Contact admin."
+        if e.code == 429:
+            return False, "Too many verification requests. Wait a minute and try again."
+        return False, "Failed to send verification email. Please try again."
+    except Exception as e:
+        sys.stderr.write(f"[RESEND EXCEPTION] to={to_email}: {e}\n")
+        sys.stderr.flush()
+        return False, "Verification email service temporarily unreachable. Try again."
 
 
 def sign_token(email: str, device_id: str, plan: str, expires_at: int, server_now: int) -> str:
@@ -170,8 +375,21 @@ def get_lan_ip() -> str:
         s.close()
 
 
+class CryonexHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 64
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 class CryonexHandler(BaseHTTPRequestHandler):
     server_version = "CryonexAuth/1.6"
+
+    def setup(self) -> None:
+        super().setup()
+        try:
+            self.request.settimeout(15.0)
+        except Exception:
+            pass
 
     def log_message(self, fmt: str, *args) -> None:
         ts = time.strftime("%H:%M:%S")
@@ -184,6 +402,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(raw)
 
@@ -198,6 +417,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(raw)
 
@@ -265,7 +485,11 @@ class CryonexHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         body = self._read_json()
 
-        if path == "/api/register":
+        if path == "/api/device-status":
+            self._handle_device_status(body)
+        elif path == "/api/send-otp":
+            self._handle_send_otp(body)
+        elif path == "/api/register":
             self._handle_register(body)
         elif path == "/api/login":
             self._handle_login(body)
@@ -294,14 +518,171 @@ class CryonexHandler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------------
     # Client Auth Endpoints
     # ------------------------------------------------------------------
+    def _handle_device_status(self, body: dict) -> None:
+        device_id = clean_field(str(body.get("device_id", "")), 64)
+        ts = now_epoch()
+        with DB_LOCK:
+            conn = get_db()
+            try:
+                hint = get_device_trial_hint(conn, device_id, ts)
+            finally:
+                conn.close()
+
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "otp_required": bool(RESEND_API_KEY),
+                "has_prior_trial": hint["has_prior_trial"],
+                "trial_active_hint": hint["trial_active"],
+                "hint_email": hint["hint_email"],
+                "hint_remaining": hint["hint_remaining"],
+                "hint_message": hint["hint_message"],
+                "message": hint["hint_message"] if hint["trial_active"] else "OK",
+                "server_now": ts,
+            },
+        )
+
+    def _handle_send_otp(self, body: dict) -> None:
+        email = clean_field(str(body.get("email", "")).lower(), 96)
+        device_id = clean_field(str(body.get("device_id", "")), 64)
+
+        ok_em, em_err = validate_email_policy(email)
+        if not ok_em:
+            self._send_json(400, {"ok": False, "message": em_err})
+            return
+        if len(device_id) < 8:
+            self._send_json(400, {"ok": False, "message": "Invalid device identifier."})
+            return
+
+        ts = now_epoch()
+        canon = canonicalize_email(email)
+
+        with DB_LOCK:
+            conn = get_db()
+            try:
+                existing = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+                is_preprovisioned = False
+                if existing is not None:
+                    if existing["password_hash"]:
+                        self._send_json(409, {"ok": False, "message": "Account already exists. Please Sign In."})
+                        return
+                    if existing["banned"]:
+                        self._send_json(403, {"ok": False, "banned": True, "email": email, "message": "Account suspended."})
+                        return
+                    is_preprovisioned = True
+
+                # Check canonical Gmail duplicates (e.g. a.b+1@gmail.com == ab@gmail.com)
+                if not is_preprovisioned and canon.endswith("@gmail.com"):
+                    all_gmail = conn.execute("SELECT email, password_hash FROM users WHERE email LIKE '%@gmail.com' OR email LIKE '%@googlemail.com'").fetchall()
+                    for r in all_gmail:
+                        if canonicalize_email(r["email"]) == canon and r["email"] != email:
+                            self._send_json(409, {"ok": False, "message": "This Gmail address is already registered. Please Sign In."})
+                            return
+
+                # Check device trial lock BEFORE sending OTP (unless admin pre-provisioned this email)
+                if not is_preprovisioned:
+                    hint = get_device_trial_hint(conn, device_id, ts)
+                    if hint["has_prior_trial"]:
+                        self._send_json(
+                            403,
+                            {
+                                "ok": False,
+                                "expired": not hint["trial_active"],
+                                "trial_blocked": True,
+                                "trial_active_hint": hint["trial_active"],
+                                "hint_email": hint["hint_email"],
+                                "hint_remaining": hint["hint_remaining"],
+                                "hint_message": hint["hint_message"],
+                                "email": hint["hint_email"] or email,
+                                "message": hint["hint_message"],
+                                "server_now": ts,
+                            },
+                        )
+                        return
+
+                # If RESEND_API_KEY is not configured yet, let client register directly without OTP
+                if not RESEND_API_KEY:
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "otp_required": False,
+                            "message": "Proceed to create account.",
+                            "server_now": ts,
+                        },
+                    )
+                    return
+
+                # Cooldown per email (60s) & per device rate limit (max 5 OTPs / hour)
+                prev_otp = conn.execute("SELECT sent_at FROM email_otps WHERE email = ?", (email,)).fetchone()
+                if prev_otp is not None:
+                    wait_sec = OTP_COOLDOWN_SECONDS - (ts - int(prev_otp["sent_at"]))
+                    if wait_sec > 0:
+                        self._send_json(
+                            429,
+                            {"ok": False, "otp_required": True, "message": f"Please wait {wait_sec}s before requesting another code."},
+                        )
+                        return
+
+                recent_dev_otps = conn.execute(
+                    "SELECT COUNT(*) FROM email_otps WHERE device_id = ? AND sent_at > ?",
+                    (device_id, ts - 3600),
+                ).fetchone()[0]
+                if recent_dev_otps >= 5:
+                    self._send_json(429, {"ok": False, "otp_required": True, "message": "Too many verification emails sent. Try again later."})
+                    return
+
+                code = f"{secrets.randbelow(1_000_000):06d}"
+                code_hash = hash_otp(email, code)
+            finally:
+                conn.close()
+
+        # Send email via Resend OUTSIDE DB_LOCK so network latency never blocks other users
+        sent_ok, send_err = send_otp_via_resend(email, code)
+        if not sent_ok:
+            self._send_json(502, {"ok": False, "otp_required": True, "message": send_err})
+            return
+
+        with DB_LOCK:
+            conn = get_db()
+            try:
+                conn.execute(
+                    """INSERT INTO email_otps (email, code_hash, device_id, expires_at, sent_at, attempts)
+                       VALUES (?, ?, ?, ?, ?, 0)
+                       ON CONFLICT(email) DO UPDATE SET
+                           code_hash = excluded.code_hash,
+                           device_id = excluded.device_id,
+                           expires_at = excluded.expires_at,
+                           sent_at = excluded.sent_at,
+                           attempts = 0""",
+                    (email, code_hash, device_id, ts + OTP_TTL_SECONDS, ts),
+                )
+                log_audit(conn, "client", "SEND_OTP", email, f"device={device_id[:12]}")
+                conn.commit()
+            finally:
+                conn.close()
+
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "otp_required": True,
+                "message": f"6-digit verification code sent to {email}. Check Inbox or Spam.",
+                "server_now": ts,
+            },
+        )
+
     def _handle_register(self, body: dict) -> None:
         email = clean_field(str(body.get("email", "")).lower(), 96)
         password = str(body.get("password", ""))
         device_id = clean_field(str(body.get("device_id", "")), 64)
         app_ver = clean_field(str(body.get("app_version", "")), 16)
+        otp_code = clean_field(str(body.get("otp_code", "")), 12)
 
-        if not EMAIL_RE.match(email):
-            self._send_json(400, {"ok": False, "message": "Enter a valid email address."})
+        ok_em, em_err = validate_email_policy(email)
+        if not ok_em:
+            self._send_json(400, {"ok": False, "message": em_err})
             return
         if len(password) < 6 or len(password) > 128:
             self._send_json(400, {"ok": False, "message": "Password must be 6-128 characters."})
@@ -311,6 +692,8 @@ class CryonexHandler(BaseHTTPRequestHandler):
             return
 
         ts = now_epoch()
+        canon = canonicalize_email(email)
+        # Hash password OUTSIDE DB_LOCK so PBKDF2 never stalls concurrent requests
         salt = secrets.token_hex(16)
         pw_hash = hash_password(password, salt)
         session_key = secrets.token_hex(24)
@@ -319,8 +702,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
             conn = get_db()
             try:
                 existing = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
-
-                # Pre-provisioned by admin before user created a password -> complete setup seamlessly
+                is_preprovisioned = False
                 if existing is not None:
                     if existing["password_hash"]:
                         self._send_json(409, {"ok": False, "message": "Account already exists. Please Sign In."})
@@ -328,6 +710,81 @@ class CryonexHandler(BaseHTTPRequestHandler):
                     if existing["banned"]:
                         self._send_json(403, {"ok": False, "banned": True, "email": email, "message": "Account suspended."})
                         return
+                    is_preprovisioned = True
+
+                # Block canonical Gmail duplicates
+                if not is_preprovisioned and canon.endswith("@gmail.com"):
+                    all_gmail = conn.execute("SELECT email FROM users WHERE email LIKE '%@gmail.com' OR email LIKE '%@googlemail.com'").fetchall()
+                    for r in all_gmail:
+                        if canonicalize_email(r["email"]) == canon and r["email"] != email:
+                            self._send_json(409, {"ok": False, "message": "This Gmail address is already registered. Please Sign In."})
+                            return
+
+                # Check device trial lock BEFORE creating account (do NOT pollute DB with junk accounts!)
+                if not is_preprovisioned:
+                    hint = get_device_trial_hint(conn, device_id, ts)
+                    if hint["has_prior_trial"]:
+                        log_audit(
+                            conn,
+                            "client",
+                            "TRIAL_BLOCKED",
+                            email,
+                            f"device={device_id[:12]} prior={hint['hint_email']}",
+                        )
+                        conn.commit()
+                        self._send_json(
+                            403,
+                            {
+                                "ok": False,
+                                "expired": not hint["trial_active"],
+                                "trial_blocked": True,
+                                "trial_active_hint": hint["trial_active"],
+                                "hint_email": hint["hint_email"],
+                                "hint_remaining": hint["hint_remaining"],
+                                "hint_message": hint["hint_message"],
+                                "email": hint["hint_email"] or email,
+                                "plan": "none",
+                                "expires_at": 0,
+                                "server_now": ts,
+                                "message": hint["hint_message"],
+                            },
+                        )
+                        return
+
+                # Verify 6-digit Email OTP when RESEND_API_KEY is active
+                if RESEND_API_KEY:
+                    if not otp_code or not otp_code.isdigit() or len(otp_code) != 6:
+                        self._send_json(400, {"ok": False, "otp_required": True, "message": "Enter the 6-digit verification code sent to your email."})
+                        return
+                    otp_row = conn.execute("SELECT * FROM email_otps WHERE email = ?", (email,)).fetchone()
+                    if otp_row is None:
+                        self._send_json(400, {"ok": False, "otp_required": True, "message": "No verification code found. Tap Send Code first."})
+                        return
+                    if int(otp_row["expires_at"]) < ts:
+                        conn.execute("DELETE FROM email_otps WHERE email = ?", (email,))
+                        conn.commit()
+                        self._send_json(400, {"ok": False, "otp_required": True, "message": "Verification code expired. Request a new code."})
+                        return
+                    if otp_row["device_id"] != device_id:
+                        self._send_json(403, {"ok": False, "otp_required": True, "message": "Verification code must be used on the same device."})
+                        return
+                    if int(otp_row["attempts"]) >= OTP_MAX_ATTEMPTS:
+                        conn.execute("DELETE FROM email_otps WHERE email = ?", (email,))
+                        conn.commit()
+                        self._send_json(429, {"ok": False, "otp_required": True, "message": "Too many wrong codes. Request a new code."})
+                        return
+                    expected_hash = hash_otp(email, otp_code)
+                    if not hmac.compare_digest(expected_hash, otp_row["code_hash"]):
+                        conn.execute("UPDATE email_otps SET attempts = attempts + 1 WHERE email = ?", (email,))
+                        conn.commit()
+                        left = OTP_MAX_ATTEMPTS - (int(otp_row["attempts"]) + 1)
+                        self._send_json(400, {"ok": False, "otp_required": True, "message": f"Invalid 6-digit code ({max(0, left)} attempts left)."})
+                        return
+                    # OTP verified -> consume it
+                    conn.execute("DELETE FROM email_otps WHERE email = ?", (email,))
+
+                # Pre-provisioned by admin before user created a password -> complete setup seamlessly
+                if is_preprovisioned:
                     conn.execute(
                         """UPDATE users SET password_hash = ?, salt = ?, device_id = ?, session_key = ?,
                            app_version = ?, last_seen = ? WHERE email = ?""",
@@ -368,82 +825,35 @@ class CryonexHandler(BaseHTTPRequestHandler):
                         )
                     return
 
-                # Check 1-free-trial-per-device lock
-                trial_row = conn.execute(
-                    "SELECT first_email, claimed_at FROM used_trial_devices WHERE device_id = ?",
-                    (device_id,),
-                ).fetchone()
-
-                if trial_row is None:
-                    # Eligible for 7-day free trial!
-                    exp = ts + TRIAL_DAYS * 86400
-                    plan = "trial"
-                    conn.execute(
-                        """INSERT INTO users (email, password_hash, salt, device_id, plan, expires_at,
-                           banned, session_key, app_version, created_at, last_seen)
-                           VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)""",
-                        (email, pw_hash, salt, device_id, plan, exp, session_key, app_ver, ts, ts),
-                    )
-                    conn.execute(
-                        "INSERT INTO used_trial_devices (device_id, first_email, claimed_at) VALUES (?, ?, ?)",
-                        (device_id, email, ts),
-                    )
-                    log_audit(conn, "client", "REGISTER_TRIAL", email, f"7d trial device={device_id[:12]}")
-                    conn.commit()
-                    tok = sign_token(email, device_id, plan, exp, ts)
-                    self._send_json(
-                        200,
-                        {
-                            "ok": True,
-                            "email": email,
-                            "plan": plan,
-                            "expires_at": exp,
-                            "server_now": ts,
-                            "session_key": session_key,
-                            "token": tok,
-                            "message": "7-Day Free Trial activated!",
-                        },
-                    )
-                else:
-                    # Device ALREADY claimed its 1-time free trial -> register without trial
-                    conn.execute(
-                        """INSERT INTO users (email, password_hash, salt, device_id, plan, expires_at,
-                           banned, session_key, app_version, created_at, last_seen, notes)
-                           VALUES (?, ?, ?, ?, 'none', 0, 0, ?, ?, ?, ?, ?)""",
-                        (
-                            email,
-                            pw_hash,
-                            salt,
-                            device_id,
-                            session_key,
-                            app_ver,
-                            ts,
-                            ts,
-                            f"Trial already used by {trial_row['first_email']}",
-                        ),
-                    )
-                    log_audit(
-                        conn,
-                        "client",
-                        "TRIAL_BLOCKED",
-                        email,
-                        f"device={device_id[:12]} prior={trial_row['first_email']}",
-                    )
-                    conn.commit()
-                    self._send_json(
-                        403,
-                        {
-                            "ok": False,
-                            "expired": True,
-                            "trial_blocked": True,
-                            "email": email,
-                            "plan": "none",
-                            "expires_at": 0,
-                            "server_now": ts,
-                            "session_key": session_key,
-                            "message": "Free trial already claimed on this device. Purchase a plan on Telegram.",
-                        },
-                    )
+                # Eligible for 7-day free trial!
+                exp = ts + TRIAL_DAYS * 86400
+                plan = "trial"
+                conn.execute(
+                    """INSERT INTO users (email, password_hash, salt, device_id, plan, expires_at,
+                       banned, session_key, app_version, created_at, last_seen)
+                       VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)""",
+                    (email, pw_hash, salt, device_id, plan, exp, session_key, app_ver, ts, ts),
+                )
+                conn.execute(
+                    "INSERT INTO used_trial_devices (device_id, first_email, claimed_at) VALUES (?, ?, ?)",
+                    (device_id, email, ts),
+                )
+                log_audit(conn, "client", "REGISTER_TRIAL", email, f"7d trial device={device_id[:12]}")
+                conn.commit()
+                tok = sign_token(email, device_id, plan, exp, ts)
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "email": email,
+                        "plan": plan,
+                        "expires_at": exp,
+                        "server_now": ts,
+                        "session_key": session_key,
+                        "token": tok,
+                        "message": "Email verified! 7-Day Free Trial activated!",
+                    },
+                )
             finally:
                 conn.close()
 
@@ -458,96 +868,119 @@ class CryonexHandler(BaseHTTPRequestHandler):
             return
 
         ts = now_epoch()
+        # Step 1: Read user + device trial hint quickly inside DB_LOCK
         with DB_LOCK:
             conn = get_db()
             try:
                 user = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
-                if user is None:
-                    self._send_json(401, {"ok": False, "message": "Account not found. Tap Create Account."})
-                    return
+                hint = get_device_trial_hint(conn, device_id, ts) if user is None else None
+            finally:
+                conn.close()
 
-                if not user["password_hash"]:
-                    self._send_json(
-                        403,
-                        {
-                            "ok": False,
-                            "message": "Pre-activated account found! Switch to Create Account to set your password.",
-                        },
-                    )
-                    return
+        if user is None:
+            if hint and hint["trial_active"]:
+                self._send_json(
+                    401,
+                    {
+                        "ok": False,
+                        "trial_active_hint": True,
+                        "hint_email": hint["hint_email"],
+                        "hint_remaining": hint["hint_remaining"],
+                        "hint_message": hint["hint_message"],
+                        "message": f"Account not found. {hint['hint_message']}",
+                    },
+                )
+            else:
+                self._send_json(401, {"ok": False, "message": "Account not found. Tap New Account."})
+            return
 
-                if not verify_password(password, user["salt"], user["password_hash"]):
-                    self._send_json(401, {"ok": False, "message": "Incorrect email or password."})
-                    return
+        if not user["password_hash"]:
+            self._send_json(
+                403,
+                {
+                    "ok": False,
+                    "message": "Pre-activated account found! Switch to New Account to set your password.",
+                },
+            )
+            return
 
-                if user["banned"]:
-                    self._send_json(
-                        403,
-                        {
-                            "ok": False,
-                            "banned": True,
-                            "email": email,
-                            "plan": user["plan"],
-                            "expires_at": int(user["expires_at"]),
-                            "server_now": ts,
-                            "message": "Account suspended by administrator.",
-                        },
-                    )
-                    return
+        # Step 2: Verify PBKDF2 password OUTSIDE DB_LOCK so concurrent requests never stall
+        if not verify_password(password, user["salt"], user["password_hash"]):
+            self._send_json(401, {"ok": False, "message": "Incorrect email or password."})
+            return
 
-                bound_dev = user["device_id"]
-                if bound_dev and bound_dev != device_id:
-                    self._send_json(
-                        403,
-                        {
-                            "ok": False,
-                            "email": email,
-                            "message": "Account is locked to another device. Ask admin on Telegram to reset Device ID.",
-                        },
-                    )
-                    return
+        if user["banned"]:
+            self._send_json(
+                403,
+                {
+                    "ok": False,
+                    "banned": True,
+                    "email": email,
+                    "plan": user["plan"],
+                    "expires_at": int(user["expires_at"]),
+                    "server_now": ts,
+                    "message": "Account suspended by administrator.",
+                },
+            )
+            return
 
-                session_key = secrets.token_hex(24)
+        bound_dev = user["device_id"]
+        if bound_dev and bound_dev != device_id:
+            self._send_json(
+                403,
+                {
+                    "ok": False,
+                    "email": email,
+                    "message": "Account is locked to another device. Ask admin on Telegram to reset Device ID.",
+                },
+            )
+            return
+
+        # Step 3: Commit new session quickly inside DB_LOCK
+        session_key = secrets.token_hex(24)
+        with DB_LOCK:
+            conn = get_db()
+            try:
                 conn.execute(
                     "UPDATE users SET device_id = ?, session_key = ?, app_version = ?, last_seen = ? WHERE id = ?",
                     (device_id, session_key, app_ver, ts, user["id"]),
                 )
                 conn.commit()
-
-                exp = int(user["expires_at"])
-                plan = user["plan"]
-                if exp <= ts:
-                    self._send_json(
-                        403,
-                        {
-                            "ok": False,
-                            "expired": True,
-                            "email": email,
-                            "plan": plan,
-                            "expires_at": exp,
-                            "server_now": ts,
-                            "session_key": session_key,
-                            "message": "Subscription expired. Purchase 1D / 3D / 7D / 30D on Telegram.",
-                        },
-                    )
-                    return
-
-                tok = sign_token(email, device_id, plan, exp, ts)
-                self._send_json(
-                    200,
-                    {
-                        "ok": True,
-                        "email": email,
-                        "plan": plan,
-                        "expires_at": exp,
-                        "server_now": ts,
-                        "session_key": session_key,
-                        "token": tok,
-                        "message": "Welcome back!",
-                    },
-                )
             finally:
                 conn.close()
+
+        exp = int(user["expires_at"])
+        plan = user["plan"]
+        if exp <= ts:
+            self._send_json(
+                403,
+                {
+                    "ok": False,
+                    "expired": True,
+                    "email": email,
+                    "plan": plan,
+                    "expires_at": exp,
+                    "server_now": ts,
+                    "session_key": session_key,
+                    "message": "Subscription expired. Purchase 1D / 3D / 7D / 30D on Telegram.",
+                },
+            )
+            return
+
+        tok = sign_token(email, device_id, plan, exp, ts)
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "email": email,
+                "plan": plan,
+                "expires_at": exp,
+                "server_now": ts,
+                "session_key": session_key,
+                "token": tok,
+                "message": "Welcome back!",
+            },
+        )
 
     def _handle_verify(self, body: dict) -> None:
         email = clean_field(str(body.get("email", "")).lower(), 96)
@@ -856,12 +1289,13 @@ def main() -> None:
         print("ERROR: Set CRYONEX_HMAC_SECRET (64 hex chars) environment variable before starting.", file=sys.stderr)
         sys.exit(1)
     init_db()
-    srv = ThreadingHTTPServer((HOST, PORT), CryonexHandler)
+    srv = CryonexHTTPServer((HOST, PORT), CryonexHandler)
     print("=" * 62)
     print("  CRYONEX V1.6 AUTH SERVER & ADMIN PANEL (DOCKER)")
     print("=" * 62)
     print(f"  Listening : {HOST}:{PORT}")
     print(f"  Database  : {DB_PATH}")
+    print(f"  Resend OTP: {'ENABLED (' + RESEND_FROM_EMAIL + ')' if RESEND_API_KEY else 'DISABLED (set RESEND_API_KEY)'}")
     print("=" * 62)
     try:
         srv.serve_forever()
