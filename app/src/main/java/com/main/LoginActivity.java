@@ -250,7 +250,7 @@ public class LoginActivity extends AppCompatActivity {
     }
 
     private void showExpiredCard(AuthManager.AuthResult res) {
-        lastExpiredEmail = !res.hintEmail.isEmpty() ? res.hintEmail : res.email;
+        lastExpiredEmail = !res.email.isEmpty() ? res.email : res.hintEmail;
         cardAuthForm.setVisibility(View.GONE);
         cardExpired.setVisibility(View.VISIBLE);
         txtExpiredEmail.setText("Account: " + lastExpiredEmail);
@@ -258,9 +258,9 @@ public class LoginActivity extends AppCompatActivity {
             txtExpiredTitle.setText("ACCOUNT SUSPENDED");
             txtExpiredDesc.setText("This account has been suspended by the administrator.\nContact @CryonexPubg on Telegram for support.");
         } else if (res.trialAlreadyUsed) {
-            txtExpiredTitle.setText("FREE TRIAL ALREADY USED");
+            txtExpiredTitle.setText("ACCOUNT CREATED (NO FREE TRIAL)");
             String desc = !res.hintMessage.isEmpty()
-                    ? res.hintMessage + "\nPurchase a 1D / 3D / 7D / 30D subscription on Telegram and send your account email below for activation."
+                    ? res.hintMessage + "\n\nOr purchase a 1D / 3D / 7D / 30D plan on Telegram and send your new account email below for activation."
                     : "This device has already claimed its 1-time 7-day free trial.\nPurchase a 1D / 3D / 7D / 30D subscription on Telegram and send your account email below for activation.";
             txtExpiredDesc.setText(desc);
         } else {
@@ -310,6 +310,9 @@ public class LoginActivity extends AppCompatActivity {
                 setBusy(false);
                 if (res.ok) {
                     serverOtpRequired = res.otpRequired;
+                    if (res.trialActiveHint && !res.hintMessage.isEmpty()) {
+                        applyDeviceHintBanner(res.hintEmail, res.hintMessage, false);
+                    }
                     if (!res.otpRequired) {
                         // Server has OTP disabled -> complete registration directly
                         completeRegistration(email, pass, "");
@@ -323,14 +326,6 @@ public class LoginActivity extends AppCompatActivity {
                     etOtpCode.requestFocus();
                     startResendCooldown();
                     Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
-                } else if (res.trialActiveHint && !res.hintMessage.isEmpty()) {
-                    // Device still has an active trial under a prior email -> guide user back to Sign In!
-                    applyDeviceHintBanner(res.hintEmail, res.hintMessage, false);
-                    setMode(false);
-                    if (!res.hintEmail.isEmpty()) {
-                        etEmail.setText(res.hintEmail);
-                    }
-                    showError(res.hintMessage);
                 } else if (res.expired || res.banned || res.trialAlreadyUsed) {
                     showExpiredCard(res);
                 } else {
@@ -351,14 +346,10 @@ public class LoginActivity extends AppCompatActivity {
                 if (res.ok && AuthManager.isAuthorized()) {
                     Toast.makeText(this, res.message, Toast.LENGTH_SHORT).show();
                     proceedToDashboard();
-                } else if (res.trialActiveHint && !res.hintMessage.isEmpty()) {
-                    applyDeviceHintBanner(res.hintEmail, res.hintMessage, false);
-                    setMode(false);
-                    if (!res.hintEmail.isEmpty()) {
-                        etEmail.setText(res.hintEmail);
-                    }
-                    showError(res.hintMessage);
                 } else if (res.expired || res.banned || res.trialAlreadyUsed) {
+                    if (res.trialActiveHint && !res.hintMessage.isEmpty()) {
+                        applyDeviceHintBanner(res.hintEmail, res.hintMessage, false);
+                    }
                     showExpiredCard(res);
                 } else {
                     showError(res.message);

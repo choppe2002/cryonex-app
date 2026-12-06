@@ -580,26 +580,14 @@ class CryonexHandler(BaseHTTPRequestHandler):
                             self._send_json(409, {"ok": False, "message": "This Gmail address is already registered. Please Sign In."})
                             return
 
-                # Check device trial lock BEFORE sending OTP (unless admin pre-provisioned this email)
-                if not is_preprovisioned:
-                    hint = get_device_trial_hint(conn, device_id, ts)
-                    if hint["has_prior_trial"]:
-                        self._send_json(
-                            403,
-                            {
-                                "ok": False,
-                                "expired": not hint["trial_active"],
-                                "trial_blocked": True,
-                                "trial_active_hint": hint["trial_active"],
-                                "hint_email": hint["hint_email"],
-                                "hint_remaining": hint["hint_remaining"],
-                                "hint_message": hint["hint_message"],
-                                "email": hint["hint_email"] or email,
-                                "message": hint["hint_message"],
-                                "server_now": ts,
-                            },
-                        )
-                        return
+                # Fetch device trial hint (still allow creating a new verified account without a 2nd trial)
+                hint = get_device_trial_hint(conn, device_id, ts) if not is_preprovisioned else {
+                    "has_prior_trial": False,
+                    "trial_active": False,
+                    "hint_email": "",
+                    "hint_remaining": "",
+                    "hint_message": "",
+                }
 
                 # If RESEND_API_KEY is not configured yet, let client register directly without OTP
                 if not RESEND_API_KEY:
@@ -608,6 +596,10 @@ class CryonexHandler(BaseHTTPRequestHandler):
                         {
                             "ok": True,
                             "otp_required": False,
+                            "trial_active_hint": hint["trial_active"],
+                            "hint_email": hint["hint_email"],
+                            "hint_remaining": hint["hint_remaining"],
+                            "hint_message": hint["hint_message"],
                             "message": "Proceed to create account.",
                             "server_now": ts,
                         },
@@ -668,6 +660,10 @@ class CryonexHandler(BaseHTTPRequestHandler):
             {
                 "ok": True,
                 "otp_required": True,
+                "trial_active_hint": hint["trial_active"],
+                "hint_email": hint["hint_email"],
+                "hint_remaining": hint["hint_remaining"],
+                "hint_message": hint["hint_message"],
                 "message": f"6-digit verification code sent to {email}. Check Inbox or Spam.",
                 "server_now": ts,
             },
@@ -720,38 +716,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
                             self._send_json(409, {"ok": False, "message": "This Gmail address is already registered. Please Sign In."})
                             return
 
-                # Check device trial lock BEFORE creating account (do NOT pollute DB with junk accounts!)
-                if not is_preprovisioned:
-                    hint = get_device_trial_hint(conn, device_id, ts)
-                    if hint["has_prior_trial"]:
-                        log_audit(
-                            conn,
-                            "client",
-                            "TRIAL_BLOCKED",
-                            email,
-                            f"device={device_id[:12]} prior={hint['hint_email']}",
-                        )
-                        conn.commit()
-                        self._send_json(
-                            403,
-                            {
-                                "ok": False,
-                                "expired": not hint["trial_active"],
-                                "trial_blocked": True,
-                                "trial_active_hint": hint["trial_active"],
-                                "hint_email": hint["hint_email"],
-                                "hint_remaining": hint["hint_remaining"],
-                                "hint_message": hint["hint_message"],
-                                "email": hint["hint_email"] or email,
-                                "plan": "none",
-                                "expires_at": 0,
-                                "server_now": ts,
-                                "message": hint["hint_message"],
-                            },
-                        )
-                        return
-
-                # Verify 6-digit Email OTP when RESEND_API_KEY is active
+                # Verify 6-digit Email OTP when RESEND_API_KEY is active (always required for real email ownership)
                 if RESEND_API_KEY:
                     if not otp_code or not otp_code.isdigit() or len(otp_code) != 6:
                         self._send_json(400, {"ok": False, "otp_required": True, "message": "Enter the 6-digit verification code sent to your email."})
@@ -823,6 +788,54 @@ class CryonexHandler(BaseHTTPRequestHandler):
                                 "message": "Subscription expired. Renew on Telegram.",
                             },
                         )
+                    return
+
+                # Check device trial lock: still allow creating the new verified account (plan='none', no 2nd trial)
+                hint = get_device_trial_hint(conn, device_id, ts)
+                if hint["has_prior_trial"]:
+                    prior_email = hint["hint_email"]
+                    conn.execute(
+                        """INSERT INTO users (email, password_hash, salt, device_id, plan, expires_at,
+                           banned, session_key, app_version, created_at, last_seen, notes)
+                           VALUES (?, ?, ?, ?, 'none', 0, 0, ?, ?, ?, ?, ?)""",
+                        (
+                            email,
+                            pw_hash,
+                            salt,
+                            device_id,
+                            session_key,
+                            app_ver,
+                            ts,
+                            ts,
+                            f"Trial already used by {prior_email}",
+                        ),
+                    )
+                    log_audit(
+                        conn,
+                        "client",
+                        "TRIAL_BLOCKED",
+                        email,
+                        f"device={device_id[:12]} prior={prior_email}",
+                    )
+                    conn.commit()
+                    self._send_json(
+                        403,
+                        {
+                            "ok": False,
+                            "expired": True,
+                            "trial_blocked": True,
+                            "trial_active_hint": hint["trial_active"],
+                            "hint_email": prior_email,
+                            "hint_remaining": hint["hint_remaining"],
+                            "hint_message": hint["hint_message"],
+                            "email": email,
+                            "plan": "none",
+                            "expires_at": 0,
+                            "server_now": ts,
+                            "session_key": session_key,
+                            "message": hint["hint_message"],
+                        },
+                    )
                     return
 
                 # Eligible for 7-day free trial!
