@@ -663,7 +663,19 @@ public class MainActivity extends AppCompatActivity {
             if (!savedCrash.isEmpty()) {
                 sb.append("=== SAVED CRASH ===\n").append(savedCrash).append("\n\n");
             }
-            sb.append("=== LIVE LOGCAT TAIL (LAST 120 LINES) ===\n");
+            sb.append("=== CRASH BUFFER ===\n");
+            try {
+                Process pc = Runtime.getRuntime().exec(new String[]{"logcat", "-b", "crash", "-d", "-t", "50"});
+                try (java.io.BufferedReader br = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(pc.getInputStream()))) {
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        sb.append(line).append('\n');
+                    }
+                }
+                pc.destroy();
+            } catch (Throwable ignored) {}
+            sb.append("\n=== LIVE LOGCAT TAIL (LAST 120 LINES) ===\n");
             try {
                 Process p = Runtime.getRuntime().exec(new String[]{"logcat", "-d", "-t", "500"});
                 java.util.ArrayDeque<String> tail = new java.util.ArrayDeque<>(140);
