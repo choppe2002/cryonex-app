@@ -62,6 +62,11 @@ public class MainActivity extends AppCompatActivity {
     private TextView txtFirewallRules;
     private TextView txtFirewallStats;
     private Button btnFirewallRules;
+    private TextView txtPacketShieldBadge;
+    private Switch swPacketShield;
+    private TextView txtPacketShieldRules;
+    private TextView txtPacketShieldStats;
+    private Button btnPacketShieldRules;
     private TextView txtRoot;
     private TextView txtPubgLabel;
     private TextView txtPubg;
@@ -128,6 +133,11 @@ public class MainActivity extends AppCompatActivity {
         txtFirewallRules = findViewById(R.id.txtFirewallRules);
         txtFirewallStats = findViewById(R.id.txtFirewallStats);
         btnFirewallRules = findViewById(R.id.btnFirewallRules);
+        txtPacketShieldBadge = findViewById(R.id.txtPacketShieldBadge);
+        swPacketShield = findViewById(R.id.swPacketShield);
+        txtPacketShieldRules = findViewById(R.id.txtPacketShieldRules);
+        txtPacketShieldStats = findViewById(R.id.txtPacketShieldStats);
+        btnPacketShieldRules = findViewById(R.id.btnPacketShieldRules);
         btnStart = findViewById(R.id.btnStart);
         Button btnStop = findViewById(R.id.btnStop);
         btnUpdateDaemon = findViewById(R.id.btnUpdateDaemon);
@@ -145,6 +155,7 @@ public class MainActivity extends AppCompatActivity {
             stopService(new Intent(this, Overlay.class));
             stopFirewallService();
             VirtualSpaceManager.stopAllVirtualGames();
+            PacketShieldStore.clearLiveStats(this);
             AuthManager.logout(this);
             Intent i = new Intent(this, LoginActivity.class);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
@@ -259,11 +270,22 @@ public class MainActivity extends AppCompatActivity {
         });
         btnFirewallRules.setOnClickListener(v -> showFirewallRulesDialog());
 
+        PacketShieldStore.syncNativeConfig(this, CryonexConfig.packetShieldEnabled);
+        swPacketShield.setChecked(CryonexConfig.packetShieldEnabled);
+        swPacketShield.setOnCheckedChangeListener((btn, isChecked) -> {
+            CryonexConfig.packetShieldEnabled = isChecked;
+            CryonexConfig.save(this);
+            PacketShieldStore.syncNativeConfig(this, isChecked);
+            refreshPacketShieldCard();
+        });
+        btnPacketShieldRules.setOnClickListener(v -> showPacketShieldRulesDialog());
+
         btnNonRootGuide.setOnClickListener(v -> showNonRootGuideDialog());
 
         applyRemoteLockControls();
         refreshSelectedGameInfo();
         refreshFirewallCard();
+        refreshPacketShieldCard();
 
         btnStart.setOnClickListener(v -> launchCryonex(selectedMode));
 
@@ -273,8 +295,10 @@ public class MainActivity extends AppCompatActivity {
             stopService(new Intent(this, Overlay.class));
             stopFirewallService();
             VirtualSpaceManager.stopAllVirtualGames();
+            PacketShieldStore.clearLiveStats(this);
             refreshServiceBadge();
             refreshFirewallCard();
+            refreshPacketShieldCard();
             Toast.makeText(this, "All Cryonex services, firewall & virtual space stopped", Toast.LENGTH_SHORT).show();
         });
 
@@ -302,6 +326,7 @@ public class MainActivity extends AppCompatActivity {
         refreshServiceBadge();
         refreshSelectedGameInfo();
         refreshFirewallCard();
+        refreshPacketShieldCard();
         refreshRemoteConfigAsync();
     }
 
@@ -644,8 +669,14 @@ public class MainActivity extends AppCompatActivity {
                 .putBoolean("nonRootMode", mode == CryonexConfig.MODE_VM)
                 .apply();
 
+        PacketShieldStore.syncNativeConfig(this, CryonexConfig.packetShieldEnabled);
+        if (mode == CryonexConfig.MODE_VM) {
+            PacketShieldStore.clearLiveStats(this);
+        }
+
         startFloatServices(mode == CryonexConfig.MODE_VM);
         refreshFirewallCard();
+        refreshPacketShieldCard();
 
         if (mode == CryonexConfig.MODE_VM) {
             launchPackageInVirtualSpaceAsync(gamePkg);
@@ -866,6 +897,156 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void refreshPacketShieldCard() {
+        if (txtPacketShieldBadge == null || txtPacketShieldRules == null || txtPacketShieldStats == null) return;
+        List<String> rules = PacketShieldStore.loadRules(this);
+        boolean exact = PacketShieldStore.isExactMatch(this);
+        txtPacketShieldRules.setText(PacketShieldStore.summarizeRules(rules) + (exact ? " • EXACT" : " • CONTAINS"));
+
+        if (!CryonexConfig.packetShieldEnabled) {
+            txtPacketShieldBadge.setText("● OFF");
+            txtPacketShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_muted));
+            txtPacketShieldStats.setText("Disabled (in-process Lua filter off)");
+            return;
+        }
+
+        PacketShieldStore.LiveStats st = PacketShieldStore.readLiveStats(this);
+        if ("HOOKED_NETUTIL".equals(st.status)) {
+            txtPacketShieldBadge.setText("● HOOKED");
+            txtPacketShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
+        } else if ("HOOKED_VM".equals(st.status)) {
+            txtPacketShieldBadge.setText("● VM ATTACHED");
+            txtPacketShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
+        } else if ("WAITING_LIB".equals(st.status)) {
+            txtPacketShieldBadge.setText("● WATCHING");
+            txtPacketShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
+        } else if ("SYMBOLS_STRIPPED".equals(st.status)) {
+            txtPacketShieldBadge.setText("● NEED RVA");
+            txtPacketShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_warn));
+        } else {
+            txtPacketShieldBadge.setText("● ARMED");
+            txtPacketShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
+        }
+
+        if ("SYMBOLS_STRIPPED".equals(st.status)) {
+            txtPacketShieldStats.setText("Stripped " + st.module + " • Add RVA overrides in PACKET RULES");
+        } else if ("HOOKED_NETUTIL".equals(st.status) || st.blocked > 0 || st.allowed > 0) {
+            String lastPart = (st.lastBlocked != null && !st.lastBlocked.isEmpty() && !"none".equals(st.lastBlocked))
+                    ? (" • Last: " + st.lastBlocked) : "";
+            txtPacketShieldStats.setText(String.format(Locale.US, "Blocked: %d • Allowed: %d%s",
+                    st.blocked, st.allowed, lastPart));
+        } else if ("HOOKED_VM".equals(st.status)) {
+            txtPacketShieldStats.setText("VM attached (" + st.module + ") • Waiting for NetUtil...");
+        } else if ("WAITING_LIB".equals(st.status)) {
+            txtPacketShieldStats.setText("Watching guest process for libUE4.so / Lua runtime...");
+        } else {
+            txtPacketShieldStats.setText("Armed for Non-Root launch • Blocked: 0");
+        }
+    }
+
+    private void showPacketShieldRulesDialog() {
+        final List<String> rules = PacketShieldStore.loadRules(this);
+        final String[] items = new String[rules.size()];
+        for (int i = 0; i < rules.size(); i++) {
+            items[i] = "BLOCK  " + rules.get(i);
+        }
+        String modeTag = PacketShieldStore.isExactMatch(this) ? "EXACT" : "CONTAINS";
+        new AlertDialog.Builder(this)
+                .setTitle("Layer-7 Lua Packet Rules (" + modeTag + ")")
+                .setItems(items, (d, which) -> new AlertDialog.Builder(this)
+                        .setTitle("Remove Packet Rule?")
+                        .setMessage("Remove blocked packet pattern '" + rules.get(which) + "'?")
+                        .setPositiveButton("Delete", (d2, w2) -> {
+                            PacketShieldStore.removeRuleAt(this, which);
+                            PacketShieldStore.syncNativeConfig(this, CryonexConfig.packetShieldEnabled);
+                            refreshPacketShieldCard();
+                        })
+                        .setNegativeButton("Cancel", null)
+                        .show())
+                .setPositiveButton("Add Packet", (d, w) -> showAddPacketRuleDialog())
+                .setNeutralButton("Options / RVA", (d, w) -> showPacketShieldOptionsDialog())
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void showAddPacketRuleDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = Math.round(18 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad / 2, pad, 0);
+
+        EditText etName = new EditText(this);
+        etName.setHint("Packet name (e.g. TssSdkReport)");
+        etName.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        box.addView(etName);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Block Lua NetUtil Packet")
+                .setView(box)
+                .setPositiveButton("Save", (d, w) -> {
+                    String name = etName.getText().toString().trim();
+                    if (name.isEmpty()) {
+                        Toast.makeText(this, "Enter a non-empty packet name", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    PacketShieldStore.addRule(this, name);
+                    PacketShieldStore.syncNativeConfig(this, CryonexConfig.packetShieldEnabled);
+                    refreshPacketShieldCard();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showPacketShieldOptionsDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = Math.round(18 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad / 2, pad, 0);
+
+        final Switch swExact = new Switch(this);
+        swExact.setText("Exact packet-name match (off = substring)");
+        swExact.setChecked(PacketShieldStore.isExactMatch(this));
+        box.addView(swExact);
+
+        TextView tvHint = new TextView(this);
+        tvHint.setText("\nOptional RVA overrides (for stripped libUE4.so):\n"
+                + "rva_lua_loadbufferx=0x...\n"
+                + "rva_lua_pcallk=0x...\n"
+                + "rva_lua_pushcclosure=0x...\n"
+                + "rva_lua_tolstring=0x...");
+        tvHint.setTextSize(11f);
+        box.addView(tvHint);
+
+        final EditText etRva = new EditText(this);
+        etRva.setHint("key=0xOFFSET (one per line, optional)");
+        etRva.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        etRva.setMinLines(3);
+        etRva.setMaxLines(8);
+        etRva.setText(PacketShieldStore.getRvaOverrides(this));
+        box.addView(etRva);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Lua Packet Shield Options")
+                .setView(box)
+                .setPositiveButton("Save", (d, w) -> {
+                    PacketShieldStore.setExactMatch(this, swExact.isChecked());
+                    PacketShieldStore.setRvaOverrides(this, etRva.getText().toString());
+                    PacketShieldStore.syncNativeConfig(this, CryonexConfig.packetShieldEnabled);
+                    refreshPacketShieldCard();
+                    Toast.makeText(this, "Packet Shield config synced", Toast.LENGTH_SHORT).show();
+                })
+                .setNeutralButton("Reset Defaults", (d, w) -> {
+                    PacketShieldStore.resetDefaults(this);
+                    PacketShieldStore.setExactMatch(this, false);
+                    PacketShieldStore.setRvaOverrides(this, "");
+                    PacketShieldStore.syncNativeConfig(this, CryonexConfig.packetShieldEnabled);
+                    refreshPacketShieldCard();
+                    Toast.makeText(this, "Default Layer-7 packet rules restored", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
     private void startFloatServices(boolean autoStartOverlay) {
         Intent floatIntent = new Intent(this, FloatLogo.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -884,7 +1065,7 @@ public class MainActivity extends AppCompatActivity {
             btnStart.setText("LAUNCH PUBG");
             txtRoot.setText("Non-Root Space");
             txtRoot.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
-            txtModeHint.setText("Launches selected PUBG client inside Cryonex Virtual Space with ESP overlay + TCP VPN Firewall.");
+            txtModeHint.setText("Launches selected PUBG client inside Cryonex Virtual Space with ESP overlay, Lua Packet Shield & TCP Firewall.");
         } else {
             btnStart.setText("START CRYONEX V" + BuildConfig.VERSION_NAME);
             txtModeHint.setText("Direct native execution via Magisk, KernelSU, APatch, or rooted emulator (highest stability).");

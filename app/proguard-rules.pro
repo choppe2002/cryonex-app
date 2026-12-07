@@ -73,6 +73,7 @@
 -keep class com.main.VirtualSpaceManager { *; }
 -keep class com.main.CryonexFirewallService { *; }
 -keep class com.main.FirewallRuleStore { *; }
+-keep class com.main.PacketShieldStore { *; }
 
 # Strip verbose debug log calls in release builds
 -assumenosideeffects class android.util.Log {

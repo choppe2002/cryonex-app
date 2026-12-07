@@ -114,6 +114,7 @@ public final class CryonexConfig {
     public static volatile int execMode = MODE_ROOT;
     public static volatile int gameVersion = GAME_GLOBAL;
     public static volatile boolean firewallEnabled = true;
+    public static volatile boolean packetShieldEnabled = true;
     public static volatile boolean virtualSpaceAutoLaunch = true;
 
     // 7. UI Settings
@@ -261,6 +262,7 @@ public final class CryonexConfig {
         gameVersion = p.getInt("gameVersion", GAME_GLOBAL);
         if (gameVersion < GAME_GLOBAL || gameVersion > GAME_TW) gameVersion = GAME_GLOBAL;
         firewallEnabled = p.getBoolean("firewallEnabled", true);
+        packetShieldEnabled = p.getBoolean("packetShieldEnabled", true);
         virtualSpaceAutoLaunch = p.getBoolean("virtualSpaceAutoLaunch", true);
 
         showHudTop = p.getBoolean("showHudTop", true);
@@ -360,6 +362,7 @@ public final class CryonexConfig {
                 .putInt("execMode", execMode)
                 .putInt("gameVersion", gameVersion)
                 .putBoolean("firewallEnabled", firewallEnabled)
+                .putBoolean("packetShieldEnabled", packetShieldEnabled)
                 .putBoolean("virtualSpaceAutoLaunch", virtualSpaceAutoLaunch)
                 .putBoolean("showHudTop", showHudTop)
                 .putBoolean("showFps", showFps)

@@ -13,6 +13,7 @@
 #include <Hook/BinderHook.h>
 #include <Hook/DexFileHook.h>
 #include <Hook/RuntimeHook.h>
+#include <Hook/PacketShieldHook.h>
 #include "Utils/HexDump.h"
 #include "hidden_api.h"
 
@@ -100,17 +101,44 @@ void init(JNIEnv *env, jobject clazz, jint api_level) {
     JniHook::InitJniHook(env, api_level);
 }
 
+void setContainerIdentity(JNIEnv *env, jclass clazz, jstring host_pkg,
+                          jstring guest_pkg, jstring guest_proc, jstring cache_dir) {
+    const char *hostC = host_pkg ? env->GetStringUTFChars(host_pkg, JNI_FALSE) : nullptr;
+    const char *guestC = guest_pkg ? env->GetStringUTFChars(guest_pkg, JNI_FALSE) : nullptr;
+    const char *procC = guest_proc ? env->GetStringUTFChars(guest_proc, JNI_FALSE) : nullptr;
+    const char *cacheC = cache_dir ? env->GetStringUTFChars(cache_dir, JNI_FALSE) : nullptr;
+    IO::setIdentity(hostC, guestC, procC, cacheC);
+    if (hostC) env->ReleaseStringUTFChars(host_pkg, hostC);
+    if (guestC) env->ReleaseStringUTFChars(guest_pkg, guestC);
+    if (procC) env->ReleaseStringUTFChars(guest_proc, procC);
+    if (cacheC) env->ReleaseStringUTFChars(cache_dir, cacheC);
+}
+
 void addIORule(JNIEnv *env, jclass clazz, jstring target_path,
                jstring relocate_path) {
-    ALOGD("set addIORule");
-    IO::addRule(env->GetStringUTFChars(target_path, JNI_FALSE),
-                env->GetStringUTFChars(relocate_path, JNI_FALSE));
+    const char *targetC = target_path ? env->GetStringUTFChars(target_path, JNI_FALSE) : nullptr;
+    const char *relocateC = relocate_path ? env->GetStringUTFChars(relocate_path, JNI_FALSE) : nullptr;
+    if (targetC && relocateC) {
+        IO::addRule(targetC, relocateC);
+    }
+    if (targetC) env->ReleaseStringUTFChars(target_path, targetC);
+    if (relocateC) env->ReleaseStringUTFChars(relocate_path, relocateC);
+}
+
+void configurePacketShield(JNIEnv *env, jclass clazz, jboolean enabled,
+                           jstring config_path, jstring stats_path) {
+    const char *cfgC = config_path ? env->GetStringUTFChars(config_path, JNI_FALSE) : nullptr;
+    const char *statsC = stats_path ? env->GetStringUTFChars(stats_path, JNI_FALSE) : nullptr;
+    PacketShieldHook::configure(enabled == JNI_TRUE, cfgC, statsC);
+    if (cfgC) env->ReleaseStringUTFChars(config_path, cfgC);
+    if (statsC) env->ReleaseStringUTFChars(stats_path, statsC);
 }
 
 void enableIO(JNIEnv *env, jclass clazz) {
     ALOGD("set enableIO");
     IO::init(env);
     nativeHook(env);
+    PacketShieldHook::init();
 }
 
 bool disableHiddenApi(JNIEnv *env, jclass clazz) {
@@ -132,12 +160,14 @@ bool disableResourceLoading(JNIEnv *env, jclass clazz) {
 }
 
 static JNINativeMethod gMethods[] = {
-        {"disableHiddenApi", "()Z",                               (void *) disableHiddenApi},
-        {"disableResourceLoading", "()Z",                         (void *) disableResourceLoading},
-        {"hideXposed", "()V",                                     (void *) hideXposed},
-        {"addIORule",  "(Ljava/lang/String;Ljava/lang/String;)V", (void *) addIORule},
-        {"enableIO",   "()V",                                     (void *) enableIO},
-        {"init",       "(I)V",                                    (void *) init},
+        {"disableHiddenApi",       "()Z",                                                                      (void *) disableHiddenApi},
+        {"disableResourceLoading", "()Z",                                                                      (void *) disableResourceLoading},
+        {"hideXposed",             "()V",                                                                      (void *) hideXposed},
+        {"setContainerIdentity",   "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", (void *) setContainerIdentity},
+        {"configurePacketShield",  "(ZLjava/lang/String;Ljava/lang/String;)V",                                   (void *) configurePacketShield},
+        {"addIORule",              "(Ljava/lang/String;Ljava/lang/String;)V",                                  (void *) addIORule},
+        {"enableIO",               "()V",                                                                      (void *) enableIO},
+        {"init",                   "(I)V",                                                                     (void *) init},
 };
 
 int registerNativeMethods(JNIEnv *env, const char *className,

@@ -159,6 +159,19 @@ public class IOCore {
         for (String s : blackRule) {
             get().addBlackRedirect(s);
         }
+        try {
+            String hostPkg = BlackBoxCore.getHostPkg();
+            String guestProc = BlackBoxCore.getAppProcessName();
+            File hostFilesDir = BlackBoxCore.getContext() != null ? BlackBoxCore.getContext().getFilesDir() : null;
+            String cacheDirPath = (BlackBoxCore.getContext() != null && BlackBoxCore.getContext().getCacheDir() != null)
+                    ? BlackBoxCore.getContext().getCacheDir().getAbsolutePath() : "";
+            NativeCore.setContainerIdentity(hostPkg, packageName, guestProc, cacheDirPath);
+            if (hostFilesDir != null) {
+                File cfgFile = new File(hostFilesDir, "packet_shield.cfg");
+                File statsFile = new File(hostFilesDir, "packet_shield_stats.txt");
+                NativeCore.configurePacketShield(cfgFile.exists(), cfgFile.getAbsolutePath(), statsFile.getAbsolutePath());
+            }
+        } catch (Throwable ignored) {}
         NativeCore.enableIO();
     }
 

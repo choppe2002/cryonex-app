@@ -28,6 +28,10 @@ public class NativeCore {
 
     public static native void init(int apiLevel);
 
+    public static native void setContainerIdentity(String hostPkg, String guestPkg, String guestProc, String cacheDir);
+
+    public static native void configurePacketShield(boolean enabled, String configPath, String statsPath);
+
     public static native void enableIO();
 
     public static native void addIORule(String targetPath, String relocatePath);

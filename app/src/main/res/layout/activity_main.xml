@@ -33,7 +33,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:letterSpacing="0.18"
-                android:text="CRYONEX V1.6.16"
+                android:text="CRYONEX V1.6.17"
                 android:textColor="@color/cx_white"
                 android:textSize="23sp"
                 android:textStyle="bold" />
@@ -267,7 +267,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="Engine Binary (v1.6.16)"
+                    android:text="Engine Binary (v1.6.17)"
                     android:textColor="@color/cx_silver"
                     android:textSize="13sp" />
 
@@ -540,6 +540,94 @@
             </LinearLayout>
         </LinearLayout>
 
+        <!-- Layer-7 Lua Packet Shield Card (In-Process NetUtil Filter) -->
+        <LinearLayout
+            android:id="@+id/cardPacketShield"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/card_dark"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:letterSpacing="0.14"
+                    android:text="LUA PACKET SHIELD (NETUTIL)"
+                    android:textColor="@color/cx_accent"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/txtPacketShieldBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/badge_pill"
+                    android:paddingStart="9dp"
+                    android:paddingTop="3dp"
+                    android:paddingEnd="9dp"
+                    android:paddingBottom="3dp"
+                    android:text="● READY"
+                    android:textColor="@color/cx_accent"
+                    android:textSize="9.5sp"
+                    android:textStyle="bold" />
+
+                <Switch
+                    android:id="@+id/swPacketShield"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:checked="true" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/txtPacketShieldRules"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="BLOCK [TssSdkReport, AntiCheatReport, OperationalStats, TssDataReport +4 more]"
+                android:textColor="@color/cx_silver"
+                android:textSize="11sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/txtPacketShieldStats"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Blocked: 0 • Allowed: 0"
+                    android:textColor="@color/cx_muted"
+                    android:textSize="11sp" />
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btnPacketShieldRules"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:background="@drawable/btn_outline_cyan"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:text="PACKET RULES"
+                    android:textAllCaps="true"
+                    android:textColor="@color/cx_accent"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+        </LinearLayout>
+
         <!-- Execution Mode & Architecture Card -->
         <LinearLayout
             android:layout_width="match_parent"
@@ -677,7 +765,7 @@
             android:layout_marginTop="16dp"
             android:background="@drawable/btn_primary"
             android:letterSpacing="0.10"
-            android:text="START CRYONEX V1.6.16"
+            android:text="START CRYONEX V1.6.17"
             android:textAllCaps="true"
             android:textColor="@color/cx_bg"
             android:textSize="14.5sp"
