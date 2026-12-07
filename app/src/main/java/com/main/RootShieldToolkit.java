@@ -144,6 +144,79 @@ public final class RootShieldToolkit {
         }
     }
 
+    public static final class HealthRow {
+        public final String label;
+        public final String value;
+        public final int level; // 1 = OK (green), 2 = WARN (amber), 0 = NEUTRAL (muted)
+
+        public HealthRow(String label, String value, int level) {
+            this.label = label;
+            this.value = value;
+            this.level = level;
+        }
+    }
+
+    /**
+     * Runs a structured Root/Non-Root environment health check with color-coded status rows.
+     */
+    public static List<HealthRow> runStructuredHealthCheck(Context ctx, String targetPkg, boolean isRootMode) {
+        List<HealthRow> rows = new ArrayList<>();
+        String safe = sanitizePkg(targetPkg);
+
+        if (!isRootMode) {
+            rows.add(new HealthRow("Protection Mode", "NON-ROOT", 1));
+            rows.add(new HealthRow("VPN Firewall (L3/L4/L6/L7)",
+                    CryonexFirewallService.isRunning ? "ACTIVE" : "READY",
+                    CryonexFirewallService.isRunning ? 1 : 0));
+            PacketShieldStore.LiveStats st = PacketShieldStore.readLiveStats(ctx);
+            boolean hooked = "HOOKED_NETUTIL".equals(st.status);
+            rows.add(new HealthRow("Lua Packet Shield",
+                    hooked ? "HOOKED" : (CryonexConfig.packetShieldEnabled ? "ARMED" : "OFF"),
+                    hooked ? 1 : (CryonexConfig.packetShieldEnabled ? 1 : 0)));
+            rows.add(new HealthRow("Capture Privacy (FLAG_SECURE)",
+                    CryonexConfig.hideFromCapture ? "ON" : "OFF",
+                    CryonexConfig.hideFromCapture ? 1 : 2));
+            return rows;
+        }
+
+        String script =
+                "echo SELINUX=$(getenforce 2>/dev/null || echo unknown); " +
+                "echo ADB=$(settings get global adb_enabled 2>/dev/null || echo unknown); " +
+                "echo IPT=$(iptables -L CRYONEX_FW -n 2>/dev/null | head -n 1 | grep -c CRYONEX_FW); " +
+                "echo XTS=$(iptables -m string --help >/dev/null 2>&1 && echo YES || echo NO); " +
+                "echo WRAP=$(getprop wrap." + safe + " 2>/dev/null); ";
+        String raw = runSu(script);
+
+        String selinux = "Unknown", adb = "0", ipt = "0", xts = "NO", wrap = "";
+        for (String l : raw.split("\n")) {
+            if (l.startsWith("SELINUX=")) selinux = l.substring(8).trim();
+            else if (l.startsWith("ADB=")) adb = l.substring(4).trim();
+            else if (l.startsWith("IPT=")) ipt = l.substring(4).trim();
+            else if (l.startsWith("XTS=")) xts = l.substring(4).trim();
+            else if (l.startsWith("WRAP=")) wrap = l.substring(5).trim();
+        }
+
+        boolean seOk = "Enforcing".equalsIgnoreCase(selinux);
+        rows.add(new HealthRow("SELinux Mode", selinux.toUpperCase(Locale.US), seOk ? 1 : 2));
+        boolean adbOn = "1".equals(adb);
+        rows.add(new HealthRow("USB Debugging (ADB)", adbOn ? "ON (WARN)" : "OFF (SAFE)", adbOn ? 2 : 1));
+        boolean iptOk = "1".equals(ipt);
+        rows.add(new HealthRow("Kernel Firewall (L3/L4)", iptOk ? "ACTIVE" : "STANDBY", iptOk ? 1 : 0));
+        int reapp = RootIptablesFirewall.watchdogReapplies.get();
+        rows.add(new HealthRow("Netd Auto-Watchdog", iptOk ? ("GUARDING (" + reapp + ")") : "STANDBY", iptOk ? 1 : 0));
+        boolean xtsOk = "YES".equalsIgnoreCase(xts);
+        rows.add(new HealthRow("Kernel L6/L7 Filter", xtsOk ? "SUPPORTED" : "FALLBACK", xtsOk ? 1 : 2));
+        rows.add(new HealthRow("Hosts Sinkhole",
+                RootIptablesFirewall.hostsSinkholeActive ? "ACTIVE" : "STANDBY",
+                RootIptablesFirewall.hostsSinkholeActive ? 1 : 0));
+        boolean luaOk = !wrap.isEmpty();
+        rows.add(new HealthRow("Root Lua Packet Shield", luaOk ? "ARMED" : "OFF", luaOk ? 1 : 0));
+        rows.add(new HealthRow("Capture Privacy (FLAG_SECURE)",
+                CryonexConfig.hideFromCapture ? "ON" : "OFF",
+                CryonexConfig.hideFromCapture ? 1 : 2));
+        return rows;
+    }
+
     /**
      * Runs a clean Root environment health summary for the dashboard dialog.
      */

@@ -64,9 +64,6 @@ public class MainActivity extends AppCompatActivity {
     private LinearLayout rowShieldBlocked;
     private TextView txtShieldTotalBlocked;
     private TextView txtShieldSubStatus;
-    private Button btnFirewallRules;
-    private Button btnPacketShieldRules;
-    private Button btnIpDomainRules;
     private Button btnLiveSockets;
     private Button btnEnvHealth;
     private Button btnCleanLogs;
@@ -109,6 +106,15 @@ public class MainActivity extends AppCompatActivity {
         CryonexConfig.load(this);
         AuthManager.loadCachedAppConfig(this);
 
+        TextView txtMainTitle = findViewById(R.id.txtMainTitle);
+        if (txtMainTitle != null) {
+            txtMainTitle.setText("CRYONEX V" + BuildConfig.VERSION_NAME);
+        }
+        TextView txtEngineLabel = findViewById(R.id.txtEngineLabel);
+        if (txtEngineLabel != null) {
+            txtEngineLabel.setText("Engine Binary (v" + BuildConfig.VERSION_NAME + ")");
+        }
+
         txtRoot = findViewById(R.id.txtRootStatus);
         txtPubgLabel = findViewById(R.id.txtPubgLabel);
         txtPubg = findViewById(R.id.txtPubgStatus);
@@ -138,9 +144,6 @@ public class MainActivity extends AppCompatActivity {
         rowShieldBlocked = findViewById(R.id.rowShieldBlocked);
         txtShieldTotalBlocked = findViewById(R.id.txtShieldTotalBlocked);
         txtShieldSubStatus = findViewById(R.id.txtShieldSubStatus);
-        btnFirewallRules = findViewById(R.id.btnFirewallRules);
-        btnPacketShieldRules = findViewById(R.id.btnPacketShieldRules);
-        btnIpDomainRules = findViewById(R.id.btnIpDomainRules);
         btnLiveSockets = findViewById(R.id.btnLiveSockets);
         btnEnvHealth = findViewById(R.id.btnEnvHealth);
         btnCleanLogs = findViewById(R.id.btnCleanLogs);
@@ -300,9 +303,6 @@ public class MainActivity extends AppCompatActivity {
             }
         });
         rowShieldBlocked.setOnClickListener(v -> showShieldBlockedDialog());
-        btnFirewallRules.setOnClickListener(v -> showFirewallRulesDialog());
-        btnPacketShieldRules.setOnClickListener(v -> showPacketShieldRulesDialog());
-        if (btnIpDomainRules != null) btnIpDomainRules.setOnClickListener(v -> showIpDomainRulesDialog());
         if (btnLiveSockets != null) btnLiveSockets.setOnClickListener(v -> showLiveSocketsDialog());
         if (btnEnvHealth != null) btnEnvHealth.setOnClickListener(v -> showEnvHealthDialog());
         if (btnCleanLogs != null) btnCleanLogs.setOnClickListener(v -> runCleanLogsAsync());
@@ -908,8 +908,8 @@ public class MainActivity extends AppCompatActivity {
 
         if (txtShieldModeInfo != null) {
             txtShieldModeInfo.setText(isRoot
-                    ? "Root: L3 IP • L4 TCP/UDP • L6 SNI • L7 DNS & Lua"
-                    : "Non-Root: L3 IP • L4 TCP/UDP • L6 SNI • L7 DNS & Lua");
+                    ? "Root Protection • Automatic Multi-Layer Shield"
+                    : "Non-Root Protection • Automatic Multi-Layer Shield");
         }
 
         PacketShieldStore.LiveStats luaSt = isRoot
@@ -1040,20 +1040,19 @@ public class MainActivity extends AppCompatActivity {
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 refreshUnifiedShieldCard();
-                new AlertDialog.Builder(this)
-                        .setTitle("Cryonex Shield — Blocked Activity (" + totalBlocked + ")")
-                        .setMessage(msg)
-                        .setPositiveButton("Refresh", (d, w) -> showShieldBlockedDialog())
-                        .setNeutralButton("Copy Log", (d, w) -> {
+                AppUpdater.showStyledBlockedActivityDialog(
+                        this,
+                        totalBlocked,
+                        msg,
+                        this::showShieldBlockedDialog,
+                        () -> {
                             android.content.ClipboardManager cm =
                                     (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                             if (cm != null) {
                                 cm.setPrimaryClip(android.content.ClipData.newPlainText("cryonex_shield_log", msg));
-                                Toast.makeText(this, "Shield log copied!", Toast.LENGTH_SHORT).show();
+                                AppUpdater.showBanner(this, "Shield log copied!", AppUpdater.BANNER_SUCCESS);
                             }
-                        })
-                        .setNegativeButton("Close", null)
-                        .show();
+                        });
             });
         }).start();
     }
@@ -1296,16 +1295,14 @@ public class MainActivity extends AppCompatActivity {
 
     private void showEnvHealthDialog() {
         final String pkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
+        final String label = CryonexConfig.getGameLabel(selectedGame);
+        final boolean isRoot = (selectedMode == CryonexConfig.MODE_ROOT);
         new Thread(() -> {
-            final String report = RootShieldToolkit.runSystemHealthCheck(this, pkg);
+            final List<RootShieldToolkit.HealthRow> rows =
+                    RootShieldToolkit.runStructuredHealthCheck(this, pkg, isRoot);
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
-                new AlertDialog.Builder(this)
-                        .setTitle("Root Shield & System Health")
-                        .setMessage(report)
-                        .setPositiveButton("Clean Logs", (d, w) -> runCleanLogsAsync())
-                        .setNegativeButton("Close", null)
-                        .show();
+                AppUpdater.showStyledHealthDialog(this, label, rows, this::runCleanLogsAsync);
             });
         }).start();
     }

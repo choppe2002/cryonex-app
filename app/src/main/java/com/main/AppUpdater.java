@@ -502,6 +502,269 @@ public final class AppUpdater {
         dlg.show();
     }
 
+    /**
+     * Sleek Cyber-Dark animated Shield Health modal with color-coded status badges.
+     */
+    public static void showStyledHealthDialog(
+            Activity activity, String targetLabel,
+            java.util.List<RootShieldToolkit.HealthRow> rows, Runnable onCleanLogs) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setBackground(makeGradientCard(activity));
+        int p = dp(activity, 20);
+        card.setPadding(p, p, p, p);
+
+        // Header row: Logo + Title + Target pill
+        FrameLayout logoWrap = new FrameLayout(activity);
+        logoWrap.setBackground(makeRoundedRect(
+                Color.parseColor("#FF0C1526"), Color.parseColor("#884ADE80"),
+                dp(activity, 1.4f), dp(activity, 16)));
+        int lp = dp(activity, 9);
+        logoWrap.setPadding(lp, lp, lp, lp);
+        ImageView iv = new ImageView(activity);
+        iv.setImageResource(R.drawable.cx_logo);
+        logoWrap.addView(iv, new FrameLayout.LayoutParams(dp(activity, 32), dp(activity, 32), Gravity.CENTER));
+        card.addView(logoWrap, new LinearLayout.LayoutParams(dp(activity, 52), dp(activity, 52)));
+        final ObjectAnimator pulseAnim = startPulseAnimation(logoWrap);
+
+        TextView tvTitle = new TextView(activity);
+        tvTitle.setText("Shield Health Check");
+        tvTitle.setTextColor(Color.parseColor("#FFF8FAFC"));
+        tvTitle.setTextSize(18f);
+        tvTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+        tvTitle.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(activity, 10);
+        card.addView(tvTitle, tlp);
+
+        TextView pill = new TextView(activity);
+        pill.setText("TARGET: " + targetLabel.toUpperCase(Locale.US));
+        pill.setTextColor(Color.parseColor("#FF38BDF8"));
+        pill.setTextSize(10.5f);
+        pill.setTypeface(null, android.graphics.Typeface.BOLD);
+        pill.setBackground(makeRoundedRect(
+                Color.parseColor("#1F38BDF8"), Color.parseColor("#5538BDF8"),
+                dp(activity, 1), dp(activity, 12)));
+        pill.setPadding(dp(activity, 12), dp(activity, 4), dp(activity, 12), dp(activity, 4));
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.topMargin = dp(activity, 6);
+        card.addView(pill, plp);
+
+        // Inner dark list card
+        LinearLayout listBox = new LinearLayout(activity);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        listBox.setBackground(makeRoundedRect(
+                Color.parseColor("#FF0A101D"), Color.parseColor("#FF1D2B44"),
+                dp(activity, 1), dp(activity, 14)));
+        listBox.setPadding(dp(activity, 13), dp(activity, 6), dp(activity, 13), dp(activity, 6));
+        LinearLayout.LayoutParams lblp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lblp.topMargin = dp(activity, 14);
+
+        for (int i = 0; i < rows.size(); i++) {
+            RootShieldToolkit.HealthRow r = rows.get(i);
+            LinearLayout row = new LinearLayout(activity);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(activity, 8), 0, dp(activity, 8));
+
+            TextView tvL = new TextView(activity);
+            tvL.setText(r.label);
+            tvL.setTextColor(Color.parseColor("#FFCBD5E1"));
+            tvL.setTextSize(12f);
+            row.addView(tvL, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            int valColor;
+            int valBg;
+            int valBorder;
+            if (r.level == 1) {
+                valColor = Color.parseColor("#FF4ADE80");
+                valBg = Color.parseColor("#224ADE80");
+                valBorder = Color.parseColor("#664ADE80");
+            } else if (r.level == 2) {
+                valColor = Color.parseColor("#FFFACC15");
+                valBg = Color.parseColor("#22FACC15");
+                valBorder = Color.parseColor("#66FACC15");
+            } else {
+                valColor = Color.parseColor("#FF94A3B8");
+                valBg = Color.parseColor("#1A94A3B8");
+                valBorder = Color.parseColor("#4494A3B8");
+            }
+
+            TextView tvV = new TextView(activity);
+            tvV.setText(r.value);
+            tvV.setTextColor(valColor);
+            tvV.setTextSize(10f);
+            tvV.setTypeface(null, android.graphics.Typeface.BOLD);
+            tvV.setBackground(makeRoundedRect(valBg, valBorder, dp(activity, 1), dp(activity, 8)));
+            tvV.setPadding(dp(activity, 8), dp(activity, 3), dp(activity, 8), dp(activity, 3));
+            row.addView(tvV);
+
+            listBox.addView(row);
+
+            if (i < rows.size() - 1) {
+                View div = new View(activity);
+                div.setBackgroundColor(Color.parseColor("#1838BDF8"));
+                listBox.addView(div, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 1)));
+            }
+        }
+        card.addView(listBox, lblp);
+
+        // Action row: CLEAN LOGS + CLOSE
+        LinearLayout btnRow = new LinearLayout(activity);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams brlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brlp.topMargin = dp(activity, 16);
+
+        AppCompatButton btnClean = new AppCompatButton(activity);
+        btnClean.setText("CLEAN LOGS");
+        btnClean.setTextColor(Color.parseColor("#FF38BDF8"));
+        btnClean.setTextSize(11.5f);
+        btnClean.setTypeface(null, android.graphics.Typeface.BOLD);
+        btnClean.setAllCaps(true);
+        btnClean.setBackgroundResource(R.drawable.btn_outline_cyan);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(activity, 42), 1f);
+        clp.rightMargin = dp(activity, 6);
+        btnRow.addView(btnClean, clp);
+
+        AppCompatButton btnClose = new AppCompatButton(activity);
+        btnClose.setText("CLOSE");
+        btnClose.setTextColor(Color.parseColor("#FF070910"));
+        btnClose.setTextSize(12f);
+        btnClose.setTypeface(null, android.graphics.Typeface.BOLD);
+        btnClose.setAllCaps(true);
+        btnClose.setBackgroundResource(R.drawable.btn_primary);
+        LinearLayout.LayoutParams xlp = new LinearLayout.LayoutParams(0, dp(activity, 42), 1f);
+        xlp.leftMargin = dp(activity, 6);
+        btnRow.addView(btnClose, xlp);
+
+        card.addView(btnRow, brlp);
+
+        Dialog dlg = wrapInDarkDialog(activity, card, true);
+        dlg.setOnDismissListener(d -> {
+            try { pulseAnim.cancel(); } catch (Throwable ignored) {}
+        });
+        btnClean.setOnClickListener(v -> {
+            try { dlg.dismiss(); } catch (Throwable ignored) {}
+            if (onCleanLogs != null) onCleanLogs.run();
+        });
+        btnClose.setOnClickListener(v -> {
+            try { dlg.dismiss(); } catch (Throwable ignored) {}
+        });
+        dlg.show();
+    }
+
+    /**
+     * Sleek Cyber-Dark animated Blocked Activity modal (replaces plain grey AlertDialog).
+     */
+    public static void showStyledBlockedActivityDialog(
+            Activity activity, long totalBlocked, String summaryBody,
+            Runnable onRefresh, Runnable onCopy) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setBackground(makeGradientCard(activity));
+        int p = dp(activity, 20);
+        card.setPadding(p, p, p, p);
+
+        TextView tvTitle = new TextView(activity);
+        tvTitle.setText("Cryonex Shield Activity");
+        tvTitle.setTextColor(Color.parseColor("#FFF8FAFC"));
+        tvTitle.setTextSize(18f);
+        tvTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+        tvTitle.setGravity(Gravity.CENTER);
+        card.addView(tvTitle);
+
+        TextView countPill = new TextView(activity);
+        countPill.setText("TOTAL BLOCKED: " + totalBlocked);
+        countPill.setTextColor(totalBlocked > 0 ? Color.parseColor("#FF4ADE80") : Color.parseColor("#FF38BDF8"));
+        countPill.setTextSize(11f);
+        countPill.setTypeface(null, android.graphics.Typeface.BOLD);
+        countPill.setBackground(makeRoundedRect(
+                Color.parseColor("#1F38BDF8"), Color.parseColor("#5538BDF8"),
+                dp(activity, 1), dp(activity, 12)));
+        countPill.setPadding(dp(activity, 14), dp(activity, 4), dp(activity, 14), dp(activity, 4));
+        LinearLayout.LayoutParams cplp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cplp.topMargin = dp(activity, 8);
+        card.addView(countPill, cplp);
+
+        android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
+        scroll.setBackground(makeRoundedRect(
+                Color.parseColor("#FF0A101D"), Color.parseColor("#FF1D2B44"),
+                dp(activity, 1), dp(activity, 14)));
+        scroll.setPadding(dp(activity, 13), dp(activity, 11), dp(activity, 13), dp(activity, 11));
+        TextView tvBody = new TextView(activity);
+        tvBody.setText(summaryBody);
+        tvBody.setTextColor(Color.parseColor("#FFCBD5E1"));
+        tvBody.setTextSize(11.5f);
+        tvBody.setLineSpacing(dp(activity, 3), 1.0f);
+        scroll.addView(tvBody);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 250));
+        slp.topMargin = dp(activity, 14);
+        card.addView(scroll, slp);
+
+        LinearLayout btnRow = new LinearLayout(activity);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams brlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brlp.topMargin = dp(activity, 16);
+
+        AppCompatButton btnRef = new AppCompatButton(activity);
+        btnRef.setText("REFRESH");
+        btnRef.setTextColor(Color.parseColor("#FF38BDF8"));
+        btnRef.setTextSize(11f);
+        btnRef.setTypeface(null, android.graphics.Typeface.BOLD);
+        btnRef.setBackgroundResource(R.drawable.btn_outline_cyan);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(0, dp(activity, 40), 1f);
+        rlp.rightMargin = dp(activity, 5);
+        btnRow.addView(btnRef, rlp);
+
+        AppCompatButton btnCopy = new AppCompatButton(activity);
+        btnCopy.setText("COPY");
+        btnCopy.setTextColor(Color.parseColor("#FFCBD5E1"));
+        btnCopy.setTextSize(11f);
+        btnCopy.setTypeface(null, android.graphics.Typeface.BOLD);
+        btnCopy.setBackgroundResource(R.drawable.btn_outline_cyan);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(activity, 40), 0.85f);
+        clp.leftMargin = dp(activity, 5);
+        clp.rightMargin = dp(activity, 5);
+        btnRow.addView(btnCopy, clp);
+
+        AppCompatButton btnClose = new AppCompatButton(activity);
+        btnClose.setText("CLOSE");
+        btnClose.setTextColor(Color.parseColor("#FF070910"));
+        btnClose.setTextSize(11.5f);
+        btnClose.setTypeface(null, android.graphics.Typeface.BOLD);
+        btnClose.setBackgroundResource(R.drawable.btn_primary);
+        LinearLayout.LayoutParams xlp = new LinearLayout.LayoutParams(0, dp(activity, 40), 1f);
+        xlp.leftMargin = dp(activity, 5);
+        btnRow.addView(btnClose, xlp);
+
+        card.addView(btnRow, brlp);
+
+        Dialog dlg = wrapInDarkDialog(activity, card, true);
+        btnRef.setOnClickListener(v -> {
+            try { dlg.dismiss(); } catch (Throwable ignored) {}
+            if (onRefresh != null) onRefresh.run();
+        });
+        btnCopy.setOnClickListener(v -> {
+            if (onCopy != null) onCopy.run();
+        });
+        btnClose.setOnClickListener(v -> {
+            try { dlg.dismiss(); } catch (Throwable ignored) {}
+        });
+        dlg.show();
+    }
+
     public static void checkForUpdate(Activity activity, boolean silent) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         if (silent && alreadyPromptedThisSession) return;

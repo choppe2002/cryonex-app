@@ -18,6 +18,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.AppCompatButton;
 import androidx.core.content.ContextCompat;
 
+import com.cryonex.app.BuildConfig;
 import com.cryonex.app.R;
 
 public class LoginActivity extends AppCompatActivity {
@@ -55,6 +56,11 @@ public class LoginActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_login);
+
+        TextView txtLoginTitle = findViewById(R.id.txtLoginTitle);
+        if (txtLoginTitle != null) {
+            txtLoginTitle.setText("CRYONEX V" + BuildConfig.VERSION_NAME);
+        }
 
         cardAuthForm = findViewById(R.id.cardAuthForm);
         cardExpired = findViewById(R.id.cardExpired);

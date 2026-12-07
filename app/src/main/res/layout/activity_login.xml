@@ -23,11 +23,12 @@
             android:src="@drawable/cx_logo" />
 
         <TextView
+            android:id="@+id/txtLoginTitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
             android:letterSpacing="0.18"
-            android:text="CRYONEX V1.6.3"
+            android:text="CRYONEX V1.6.20"
             android:textColor="@color/cx_white"
             android:textSize="24sp"
             android:textStyle="bold" />
