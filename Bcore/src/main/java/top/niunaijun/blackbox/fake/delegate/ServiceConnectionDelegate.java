@@ -58,6 +58,7 @@ public class ServiceConnectionDelegate extends IServiceConnection.Stub {
         try {
             Method m = mConn.getClass().getMethod(
                     "connected", ComponentName.class, IBinder.class, IBinderSession.class, boolean.class);
+            m.setAccessible(true);
             m.invoke(mConn, target, service, session, dead);
             return true;
         } catch (NoSuchMethodException ignored) {
@@ -71,21 +72,22 @@ public class ServiceConnectionDelegate extends IServiceConnection.Stub {
     private boolean invokeConnected3(ComponentName target, IBinder service, boolean dead) {
         if (mConn == null) return true;
         try {
-            if (BRIServiceConnectionO.get(mConn)._check_connected() != null) {
-                BRIServiceConnectionO.get(mConn).connected(target, service, dead);
-                return true;
-            }
-        } catch (Throwable ignored) {}
-        try {
             Method m = mConn.getClass().getMethod(
                     "connected", ComponentName.class, IBinder.class, boolean.class);
+            m.setAccessible(true);
             m.invoke(mConn, target, service, dead);
             return true;
         } catch (NoSuchMethodException ignored) {
-            return false;
+            // Fall through to BRIServiceConnectionO / 4-arg check
         } catch (Throwable t) {
             t.printStackTrace();
             return true;
+        }
+        try {
+            BRIServiceConnectionO.get(mConn).connected(target, service, dead);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
