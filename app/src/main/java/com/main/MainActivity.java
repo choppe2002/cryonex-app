@@ -56,10 +56,6 @@ public class MainActivity extends AppCompatActivity {
     private Button btnGameBgmi;
     private Button btnGameVn;
     private Button btnGameTw;
-    private TextView txtVirtualBadge;
-    private TextView txtVirtualInfo;
-    private Button btnVirtualClone;
-    private Button btnVirtualLaunch;
     private TextView txtFirewallBadge;
     private Switch swFirewall;
     private TextView txtFirewallRules;
@@ -126,10 +122,6 @@ public class MainActivity extends AppCompatActivity {
         btnGameBgmi = findViewById(R.id.btnGameBgmi);
         btnGameVn = findViewById(R.id.btnGameVn);
         btnGameTw = findViewById(R.id.btnGameTw);
-        txtVirtualBadge = findViewById(R.id.txtVirtualBadge);
-        txtVirtualInfo = findViewById(R.id.txtVirtualInfo);
-        btnVirtualClone = findViewById(R.id.btnVirtualClone);
-        btnVirtualLaunch = findViewById(R.id.btnVirtualLaunch);
         txtFirewallBadge = findViewById(R.id.txtFirewallBadge);
         swFirewall = findViewById(R.id.swFirewall);
         txtFirewallRules = findViewById(R.id.txtFirewallRules);
@@ -142,6 +134,7 @@ public class MainActivity extends AppCompatActivity {
         Button btnTelegram = findViewById(R.id.btnTelegram);
         btnCheckUpdate.setText("CHECK FOR UPDATES (v" + BuildConfig.VERSION_NAME + ")");
         TextView btnNonRootGuide = findViewById(R.id.btnNonRootGuide);
+        TextView btnSpaceLog = findViewById(R.id.btnSpaceLog);
 
         refreshAccountCard();
 
@@ -214,7 +207,7 @@ public class MainActivity extends AppCompatActivity {
             boolean unlocked = (requested == CryonexConfig.MODE_ROOT)
                     ? AuthManager.appConfig.modeRoot : AuthManager.appConfig.modeNonRoot;
             if (!unlocked) {
-                showLockedToast(requested == CryonexConfig.MODE_ROOT ? "Root Mode" : "VM / Non-Root Mode");
+                showLockedToast(requested == CryonexConfig.MODE_ROOT ? "Root Mode" : "Non-Root Mode");
                 suppressRadioCallbacks = true;
                 rbRootMode.setChecked(selectedMode == CryonexConfig.MODE_ROOT);
                 rbNonRootMode.setChecked(selectedMode == CryonexConfig.MODE_VM);
@@ -250,12 +243,7 @@ public class MainActivity extends AppCompatActivity {
         btnGameVn.setOnClickListener(v -> onGameVersionClicked(CryonexConfig.GAME_VN));
         btnGameTw.setOnClickListener(v -> onGameVersionClicked(CryonexConfig.GAME_TW));
 
-        btnVirtualClone.setOnClickListener(v -> cloneSelectedGameToVirtualSpace());
-        btnVirtualLaunch.setOnClickListener(v -> launchSelectedGameInVirtualSpace());
-        txtVirtualInfo.setOnClickListener(v -> {
-            String crash = VirtualSpaceManager.readLastCrashLog(this);
-            if (!crash.isEmpty()) showVirtualCrashDialog(crash);
-        });
+        btnSpaceLog.setOnClickListener(v -> showSpaceLogcatDialog());
 
         swFirewall.setChecked(CryonexConfig.firewallEnabled);
         swFirewall.setOnCheckedChangeListener((btn, isChecked) -> {
@@ -274,7 +262,6 @@ public class MainActivity extends AppCompatActivity {
 
         applyRemoteLockControls();
         refreshSelectedGameInfo();
-        refreshVirtualSpaceCard();
         refreshFirewallCard();
 
         btnStart.setOnClickListener(v -> launchCryonex(selectedMode));
@@ -287,7 +274,6 @@ public class MainActivity extends AppCompatActivity {
             VirtualSpaceManager.stopAllVirtualGames();
             refreshServiceBadge();
             refreshFirewallCard();
-            refreshVirtualSpaceCard();
             Toast.makeText(this, "All Cryonex services, firewall & virtual space stopped", Toast.LENGTH_SHORT).show();
         });
 
@@ -314,7 +300,6 @@ public class MainActivity extends AppCompatActivity {
         refreshAccountCard();
         refreshServiceBadge();
         refreshSelectedGameInfo();
-        refreshVirtualSpaceCard();
         refreshFirewallCard();
         refreshRemoteConfigAsync();
     }
@@ -360,7 +345,6 @@ public class MainActivity extends AppCompatActivity {
         CryonexConfig.save(this);
         updateGameButtonsUi();
         refreshSelectedGameInfo();
-        refreshVirtualSpaceCard();
     }
 
     private void refreshRemoteConfigAsync() {
@@ -382,7 +366,7 @@ public class MainActivity extends AppCompatActivity {
         // 1. Execution Modes
         rbRootMode.setText(cfg.modeRoot ? "Root" : "Root 🔒");
         rbRootMode.setAlpha(cfg.modeRoot ? 1.0f : 0.45f);
-        rbNonRootMode.setText(cfg.modeNonRoot ? "VM / Non-Root" : "VM / Non-Root 🔒");
+        rbNonRootMode.setText(cfg.modeNonRoot ? "Non-Root" : "Non-Root 🔒");
         rbNonRootMode.setAlpha(cfg.modeNonRoot ? 1.0f : 0.45f);
 
         if (selectedMode == CryonexConfig.MODE_ROOT && !cfg.modeRoot && cfg.modeNonRoot) {
@@ -552,7 +536,7 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         if (mode == CryonexConfig.MODE_VM && !cfg.modeNonRoot) {
-            showLockedToast("VM / Non-Root Mode");
+            showLockedToast("Non-Root Mode");
             return;
         }
         if (selected64 && !cfg.arch64) {
@@ -636,112 +620,86 @@ public class MainActivity extends AppCompatActivity {
         startFloatServices(mode == CryonexConfig.MODE_VM);
         refreshFirewallCard();
 
-        if (mode == CryonexConfig.MODE_VM && VirtualSpaceManager.isEngineAvailable()
-                && CryonexConfig.virtualSpaceAutoLaunch) {
+        if (mode == CryonexConfig.MODE_VM) {
             launchPackageInVirtualSpaceAsync(gamePkg);
         } else {
             Toast.makeText(this,
-                    "Cryonex V" + BuildConfig.VERSION_NAME + " started (" + gameLabel
-                            + (mode == CryonexConfig.MODE_VM ? " • Non-Root)" : ")"),
+                    "Cryonex V" + BuildConfig.VERSION_NAME + " started (" + gameLabel + ")",
                     Toast.LENGTH_SHORT).show();
         }
     }
 
-    private void refreshVirtualSpaceCard() {
-        if (txtVirtualBadge == null || txtVirtualInfo == null) return;
-        String label = CryonexConfig.getGameLabel(selectedGame);
-        String pkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
-        if (!VirtualSpaceManager.isEngineAvailable()) {
-            String err = CryonexApplication.virtualEngineError;
-            if (!VirtualSpaceManager.isArmDevice()) {
-                txtVirtualBadge.setText("ARM ONLY");
-                txtVirtualBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_warn));
-                txtVirtualInfo.setText("Virtual Space container requires ARM64/ARMv7 device (" + pkg + ").");
-            } else {
-                txtVirtualBadge.setText("INIT ERR");
-                txtVirtualBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_err));
-                txtVirtualInfo.setText("Engine init failed: " + ((err != null && !err.isEmpty()) ? err : "restart app"));
+    private void showSpaceLogcatDialog() {
+        new Thread(() -> {
+            StringBuilder sb = new StringBuilder();
+            String savedCrash = VirtualSpaceManager.readLastCrashLog(this);
+            if (!savedCrash.isEmpty()) {
+                sb.append("=== SAVED CRASH ===\n").append(savedCrash).append("\n\n");
             }
-            return;
-        }
-        boolean cloned = VirtualSpaceManager.isVirtualInstalled(pkg);
-        boolean hostInst = VirtualSpaceManager.isHostInstalled(this, pkg);
-        if (cloned) {
-            String lastCrash = VirtualSpaceManager.readLastCrashLog(this);
-            if (!lastCrash.isEmpty()) {
-                txtVirtualBadge.setText("CRASH LOG");
-                txtVirtualBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_err));
-                String firstLine = lastCrash.replace("\r", "").split("\n")[0];
-                txtVirtualInfo.setText("Last launch crashed (" + firstLine + "). Tap here to view crash log.");
-            } else {
-                txtVirtualBadge.setText("CLONED");
-                txtVirtualBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
-                txtVirtualInfo.setText(label + " (" + pkg + ") is cloned inside Cryonex Virtual Space and ready for Non-Root launch.");
+            sb.append("=== LIVE LOGCAT (THIS UID) ===\n");
+            try {
+                Process p = Runtime.getRuntime().exec(new String[]{"logcat", "-d", "-t", "200"});
+                try (java.io.BufferedReader br = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(p.getInputStream()))) {
+                    String line;
+                    int kept = 0;
+                    while ((line = br.readLine()) != null) {
+                        if (line.contains("AndroidRuntime") || line.contains("FATAL")
+                                || line.contains("SIGSEGV") || line.contains("SIGABRT")
+                                || line.contains("BlackBox") || line.contains("BActivityThread")
+                                || line.contains("HCallback") || line.contains("SplashScreen")
+                                || line.contains("ProxyActivity") || line.contains("ActivityStack")
+                                || line.contains("NativeCore") || line.contains("BPackage")
+                                || line.contains("BAL") || line.contains("igfit")
+                                || line.contains("tencent") || line.contains(" E ")) {
+                            sb.append(line).append('\n');
+                            kept++;
+                            if (kept >= 90) break;
+                        }
+                    }
+                }
+                p.destroy();
+            } catch (Throwable t) {
+                sb.append("logcat error: ").append(t.getMessage());
             }
-        } else if (hostInst) {
-            txtVirtualBadge.setText("NOT CLONED");
-            txtVirtualBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
-            txtVirtualInfo.setText(label + " (" + pkg + ") detected on host. Tap CLONE GAME or LAUNCH IN SPACE.");
-        } else {
-            txtVirtualBadge.setText("NO GAME");
-            txtVirtualBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_warn));
-            txtVirtualInfo.setText("Install " + label + " (" + pkg + ") on device to clone into Virtual Space.");
-        }
+            final String fullLog = sb.toString();
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                showVirtualCrashDialog(fullLog);
+            });
+        }).start();
     }
 
     private void showVirtualCrashDialog(String crashLog) {
         new AlertDialog.Builder(this)
-                .setTitle("Virtual Space Crash Diagnostic")
-                .setMessage(crashLog.length() > 2500 ? crashLog.substring(0, 2500) + "\n..." : crashLog)
+                .setTitle("Non-Root Virtual Space Diagnostic Log")
+                .setMessage(crashLog.length() > 3500 ? crashLog.substring(0, 3500) + "\n..." : crashLog)
                 .setPositiveButton("Copy Log", (d, w) -> {
                     android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                     if (cm != null) {
-                        cm.setPrimaryClip(android.content.ClipData.newPlainText("cryonex_vspace_crash", crashLog));
-                        Toast.makeText(this, "Crash log copied!", Toast.LENGTH_SHORT).show();
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("cryonex_vspace_log", crashLog));
+                        Toast.makeText(this, "Diagnostic log copied!", Toast.LENGTH_SHORT).show();
                     }
                 })
                 .setNeutralButton("Clear", (d, w) -> {
                     VirtualSpaceManager.clearLastCrashLog(this);
-                    refreshVirtualSpaceCard();
+                    Toast.makeText(this, "Saved crash log cleared", Toast.LENGTH_SHORT).show();
                 })
                 .setNegativeButton("Close", null)
                 .show();
     }
 
-    private void cloneSelectedGameToVirtualSpace() {
-        final String pkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
-        btnVirtualClone.setEnabled(false);
-        btnVirtualClone.setText("CLONING...");
-        new Thread(() -> {
-            VirtualSpaceManager.ActionResult res = VirtualSpaceManager.cloneToVirtualSpace(this, pkg);
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                btnVirtualClone.setEnabled(true);
-                btnVirtualClone.setText("CLONE GAME");
-                refreshVirtualSpaceCard();
-                Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
-            });
-        }).start();
-    }
-
-    private void launchSelectedGameInVirtualSpace() {
-        final String pkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
-        if (CryonexConfig.firewallEnabled && !CryonexFirewallService.isRunning) {
-            requestStartFirewall(false, CryonexConfig.MODE_VM);
-        }
-        launchPackageInVirtualSpaceAsync(pkg);
-    }
-
     private void launchPackageInVirtualSpaceAsync(String pkg) {
-        btnVirtualLaunch.setEnabled(false);
-        btnVirtualLaunch.setText("LAUNCHING...");
+        btnStart.setEnabled(false);
+        btnStart.setText("LAUNCHING PUBG...");
         new Thread(() -> {
             VirtualSpaceManager.ActionResult res = VirtualSpaceManager.launchInVirtualSpace(this, pkg);
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
-                btnVirtualLaunch.setEnabled(true);
-                btnVirtualLaunch.setText("LAUNCH IN SPACE");
-                refreshVirtualSpaceCard();
+                btnStart.setEnabled(true);
+                btnStart.setText(selectedMode == CryonexConfig.MODE_VM
+                        ? "LAUNCH PUBG"
+                        : ("START CRYONEX V" + BuildConfig.VERSION_NAME));
                 Toast.makeText(this, res.message, Toast.LENGTH_SHORT).show();
             });
         }).start();
@@ -889,10 +847,10 @@ public class MainActivity extends AppCompatActivity {
 
     private void applyModeUi(int mode, boolean showPopupIfDenied) {
         if (mode == CryonexConfig.MODE_VM) {
-            btnStart.setText("START CRYONEX V" + BuildConfig.VERSION_NAME + " (VIRTUAL SPACE)");
-            txtRoot.setText("Virtual Space (Non-Root)");
+            btnStart.setText("LAUNCH PUBG");
+            txtRoot.setText("Non-Root Space");
             txtRoot.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
-            txtModeHint.setText("Runs cloned PUBG Mobile inside Cryonex Virtual Space with Non-Root engine + built-in TCP VPN Firewall.");
+            txtModeHint.setText("Launches selected PUBG client inside Cryonex Virtual Space with ESP overlay + TCP VPN Firewall.");
         } else {
             btnStart.setText("START CRYONEX V" + BuildConfig.VERSION_NAME);
             txtModeHint.setText("Direct native execution via Magisk, KernelSU, APatch, or rooted emulator (highest stability).");
