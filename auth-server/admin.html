@@ -219,6 +219,21 @@
     </div>
   </div>
 
+  <!-- Database Backup & Restore Panel -->
+  <div class="panel">
+    <div class="panel-head">
+      <div class="panel-title">Database Backup &amp; Restore (Anti-Wipe Protection)</div>
+      <span class="pill" id="tgBackupPill">Telegram Auto-Backup: Checking...</span>
+    </div>
+    <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
+      <button class="btn btn-ok" onclick="downloadBackup()">⬇ Download Backup (.json)</button>
+      <button class="btn btn-warn" onclick="document.getElementById('restoreFileInput').click()">⬆ Restore Backup (.json)</button>
+      <input id="restoreFileInput" type="file" accept=".json,application/json" style="display:none;" onchange="handleRestoreFile(event)" />
+      <button class="btn btn-primary" onclick="sendTelegramBackupNow()">✈ Send Backup to Telegram Now</button>
+      <span style="font-size:12px; color:var(--muted);">Saves all users, passwords, subscriptions, device locks &amp; app lock settings.</span>
+    </div>
+  </div>
+
   <!-- Add / Grant Subscription By Email -->
   <div class="panel">
     <div class="panel-head">
@@ -426,6 +441,18 @@ async function loadStats() {
   document.getElementById('kBan').textContent = s.banned;
   document.getElementById('kDev').textContent = s.trial_devices;
   if (data.lan_url) document.getElementById('lanPill').textContent = 'API: ' + data.lan_url;
+  const tgPill = document.getElementById('tgBackupPill');
+  if (tgPill) {
+    if (data.telegram_backup_enabled) {
+      tgPill.textContent = 'Telegram Auto-Backup: ON';
+      tgPill.style.color = 'var(--ok)';
+      tgPill.style.borderColor = 'rgba(74, 222, 128, 0.45)';
+    } else {
+      tgPill.textContent = 'Telegram Auto-Backup: OFF (set TELEGRAM_BOT_TOKEN & TELEGRAM_BACKUP_CHAT_ID)';
+      tgPill.style.color = 'var(--warn)';
+      tgPill.style.borderColor = 'rgba(250, 204, 21, 0.45)';
+    }
+  }
 }
 
 async function loadUsers() {
@@ -566,6 +593,62 @@ async function toggleAppConfig(key) {
   } else {
     toast(data.message || 'Update failed', true);
   }
+}
+
+async function downloadBackup() {
+  try {
+    const res = await fetch('/admin/api/backup?download=1', {
+      headers: { 'Authorization': 'Bearer ' + adminToken }
+    });
+    if (!res.ok) { toast('Backup download failed', true); return; }
+    const blob = await res.blob();
+    const disp = res.headers.get('Content-Disposition') || '';
+    const m = disp.match(/filename="([^"]+)"/);
+    const fname = m ? m[1] : 'cryonex_backup.json';
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fname;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast('Downloaded ' + fname);
+  } catch (e) {
+    toast('Backup download error: ' + e.message, true);
+  }
+}
+
+async function handleRestoreFile(ev) {
+  const file = ev.target.files && ev.target.files[0];
+  ev.target.value = '';
+  if (!file) return;
+  try {
+    const txt = await file.text();
+    const parsed = JSON.parse(txt);
+    if (parsed.format !== 'cryonex-backup-v1' || !Array.isArray(parsed.users)) {
+      toast('Invalid Cryonex backup JSON file', true);
+      return;
+    }
+    const uCnt = parsed.users.length;
+    const dCnt = Array.isArray(parsed.used_trial_devices) ? parsed.used_trial_devices.length : 0;
+    if (!confirm(`Restore ${uCnt} user(s) and ${dCnt} trial device lock(s) from ${file.name}?\n(Existing newer accounts will be kept/merged.)`)) {
+      return;
+    }
+    const { data } = await api('/admin/api/restore', {
+      method: 'POST',
+      body: JSON.stringify({ mode: 'merge', snapshot: parsed })
+    });
+    toast(data.message || (data.ok ? 'Restored!' : 'Restore failed'), !data.ok);
+    if (data.ok) refreshAll();
+  } catch (e) {
+    toast('Could not parse backup file: ' + e.message, true);
+  }
+}
+
+async function sendTelegramBackupNow() {
+  const { data } = await api('/admin/api/backup-telegram', { method: 'POST', body: '{}' });
+  toast(data.message || (data.ok ? 'Sent to Telegram!' : 'Failed'), !data.ok);
 }
 
 async function refreshAll() {

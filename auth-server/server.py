@@ -38,9 +38,20 @@ OTP_TTL_SECONDS = int(os.environ.get("CRYONEX_OTP_TTL", "600"))
 OTP_COOLDOWN_SECONDS = int(os.environ.get("CRYONEX_OTP_COOLDOWN", "60"))
 OTP_MAX_ATTEMPTS = 5
 
+# Automatic Telegram DB Backup (optional — set both env vars on Altare)
+TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_BACKUP_CHAT_ID = os.environ.get("TELEGRAM_BACKUP_CHAT_ID", "").strip()
+TELEGRAM_BACKUP_COOLDOWN = int(os.environ.get("CRYONEX_BACKUP_COOLDOWN", "30"))
+_TG_BACKUP_LOCK = threading.Lock()
+_LAST_TG_BACKUP_TS = 0
+
 
 def otp_enabled() -> bool:
     return bool(RESEND_API_KEY or BREVO_API_KEY)
+
+
+def telegram_backup_enabled() -> bool:
+    return bool(TELEGRAM_BOT_TOKEN and TELEGRAM_BACKUP_CHAT_ID)
 
 
 def parse_sender_name_email(raw: str) -> tuple:
@@ -468,6 +479,237 @@ def get_app_config(conn: sqlite3.Connection) -> dict:
     return cfg
 
 
+def build_backup_snapshot() -> dict:
+    ts = now_epoch()
+    with DB_LOCK:
+        conn = get_db()
+        try:
+            users = [dict(r) for r in conn.execute("SELECT * FROM users ORDER BY id ASC").fetchall()]
+            trials = [dict(r) for r in conn.execute("SELECT * FROM used_trial_devices ORDER BY claimed_at ASC").fetchall()]
+            settings = [dict(r) for r in conn.execute("SELECT * FROM app_settings ORDER BY key ASC").fetchall()]
+        finally:
+            conn.close()
+
+    active_paid = 0
+    active_trial = 0
+    for u in users:
+        st = compute_user_status(u, ts)
+        if st == "active":
+            active_paid += 1
+        elif st == "trial":
+            active_trial += 1
+
+    return {
+        "ok": True,
+        "format": "cryonex-backup-v1",
+        "exported_at": ts,
+        "summary": {
+            "total_users": len(users),
+            "active_paid": active_paid,
+            "active_trial": active_trial,
+            "trial_devices": len(trials),
+            "app_settings": len(settings),
+        },
+        "users": users,
+        "used_trial_devices": trials,
+        "app_settings": settings,
+    }
+
+
+def restore_backup_snapshot(payload: dict, mode: str = "merge") -> tuple:
+    if not isinstance(payload, dict) or payload.get("format") != "cryonex-backup-v1":
+        return False, "Invalid backup file (expected cryonex-backup-v1 JSON).", {}
+
+    users = payload.get("users")
+    trials = payload.get("used_trial_devices", [])
+    settings = payload.get("app_settings", [])
+    if not isinstance(users, list) or not isinstance(trials, list) or not isinstance(settings, list):
+        return False, "Backup file structure is corrupted.", {}
+
+    replace_all = (mode == "replace")
+    restored_users = 0
+    restored_trials = 0
+    restored_settings = 0
+    ts = now_epoch()
+
+    with DB_LOCK:
+        conn = get_db()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            if replace_all:
+                conn.execute("DELETE FROM users")
+                conn.execute("DELETE FROM used_trial_devices")
+                conn.execute("DELETE FROM app_settings")
+
+            for u in users:
+                if not isinstance(u, dict):
+                    continue
+                email = clean_field(str(u.get("email", "")).lower(), 96)
+                if not email or "@" not in email:
+                    continue
+                conn.execute(
+                    """INSERT INTO users (email, password_hash, salt, device_id, plan, expires_at,
+                       banned, session_key, app_version, created_at, last_seen, notes)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(email) DO UPDATE SET
+                           password_hash = excluded.password_hash,
+                           salt = excluded.salt,
+                           device_id = excluded.device_id,
+                           plan = excluded.plan,
+                           expires_at = excluded.expires_at,
+                           banned = excluded.banned,
+                           session_key = excluded.session_key,
+                           app_version = excluded.app_version,
+                           created_at = excluded.created_at,
+                           last_seen = excluded.last_seen,
+                           notes = excluded.notes""",
+                    (
+                        email,
+                        str(u.get("password_hash", "")),
+                        str(u.get("salt", "")),
+                        clean_field(str(u.get("device_id", "")), 64),
+                        clean_field(str(u.get("plan", "none")), 20),
+                        int(u.get("expires_at", 0) or 0),
+                        1 if u.get("banned") else 0,
+                        clean_field(str(u.get("session_key", "")), 96),
+                        clean_field(str(u.get("app_version", "")), 16),
+                        int(u.get("created_at", ts) or ts),
+                        int(u.get("last_seen", 0) or 0),
+                        clean_field(str(u.get("notes", "")), 200),
+                    ),
+                )
+                restored_users += 1
+
+            for t in trials:
+                if not isinstance(t, dict):
+                    continue
+                dev = clean_field(str(t.get("device_id", "")), 64)
+                first_em = clean_field(str(t.get("first_email", "")).lower(), 96)
+                if not dev or not first_em:
+                    continue
+                conn.execute(
+                    """INSERT INTO used_trial_devices (device_id, first_email, claimed_at)
+                       VALUES (?, ?, ?)
+                       ON CONFLICT(device_id) DO UPDATE SET
+                           first_email = excluded.first_email,
+                           claimed_at = excluded.claimed_at""",
+                    (dev, first_em, int(t.get("claimed_at", ts) or ts)),
+                )
+                restored_trials += 1
+
+            for s in settings:
+                if not isinstance(s, dict):
+                    continue
+                k = str(s.get("key", "")).strip()
+                if k not in DEFAULT_APP_CONFIG:
+                    continue
+                v = "1" if str(s.get("value", "0")).strip().lower() in ("1", "true", "yes", "on") else "0"
+                conn.execute(
+                    """INSERT INTO app_settings (key, value, updated_at)
+                       VALUES (?, ?, ?)
+                       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at""",
+                    (k, v, int(s.get("updated_at", ts) or ts)),
+                )
+                restored_settings += 1
+
+            log_audit(
+                conn,
+                "admin",
+                "RESTORE_BACKUP",
+                "",
+                f"mode={mode} users={restored_users} trials={restored_trials} settings={restored_settings}",
+            )
+            conn.commit()
+        except Exception as e:
+            conn.rollback()
+            return False, f"Restore failed: {e}", {}
+        finally:
+            conn.close()
+
+    stats = {"users": restored_users, "trial_devices": restored_trials, "app_settings": restored_settings}
+    return True, f"Restored {restored_users} user(s), {restored_trials} device lock(s), {restored_settings} setting(s)!", stats
+
+
+def send_telegram_backup(reason: str = "manual", force: bool = False) -> tuple:
+    global _LAST_TG_BACKUP_TS
+    if not telegram_backup_enabled():
+        return False, "Telegram backup not configured (set TELEGRAM_BOT_TOKEN & TELEGRAM_BACKUP_CHAT_ID)."
+
+    now = now_epoch()
+    with _TG_BACKUP_LOCK:
+        if not force and (now - _LAST_TG_BACKUP_TS) < TELEGRAM_BACKUP_COOLDOWN:
+            return True, "Skipped (recent backup already sent)."
+        _LAST_TG_BACKUP_TS = now
+
+    snap = build_backup_snapshot()
+    raw_bytes = json.dumps(snap, separators=(",", ":")).encode("utf-8")
+    stamp = time.strftime("%Y%m%d_%H%M%S", time.gmtime(snap["exported_at"]))
+    filename = f"cryonex_backup_{stamp}.json"
+    s = snap["summary"]
+    caption = (
+        f"Cryonex Backup ({reason})\n"
+        f"Users: {s['total_users']} | Paid: {s['active_paid']} | Trials: {s['active_trial']} | Devices: {s['trial_devices']}"
+    )
+
+    boundary = "----CryonexBackup" + secrets.token_hex(8)
+    parts = []
+    for field_name, field_val in (("chat_id", TELEGRAM_BACKUP_CHAT_ID), ("caption", caption)):
+        parts.append(f"--{boundary}\r\n".encode("utf-8"))
+        parts.append(f'Content-Disposition: form-data; name="{field_name}"\r\n\r\n'.encode("utf-8"))
+        parts.append(str(field_val).encode("utf-8"))
+        parts.append(b"\r\n")
+    parts.append(f"--{boundary}\r\n".encode("utf-8"))
+    parts.append(f'Content-Disposition: form-data; name="document"; filename="{filename}"\r\n'.encode("utf-8"))
+    parts.append(b"Content-Type: application/json\r\n\r\n")
+    parts.append(raw_bytes)
+    parts.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+    body = b"".join(parts)
+
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendDocument"
+    req = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Content-Length": str(len(body)),
+            "User-Agent": "CryonexAuth/1.6.1",
+        },
+    )
+    try:
+        ctx = ssl.create_default_context()
+        with urllib.request.urlopen(req, timeout=15, context=ctx) as resp:
+            if 200 <= getattr(resp, "status", 200) < 300:
+                return True, f"Backup sent to Telegram ({filename}, {s['total_users']} users)!"
+            return False, f"Telegram returned HTTP {getattr(resp, 'status', 500)}."
+    except urllib.error.HTTPError as e:
+        err_txt = ""
+        try:
+            err_txt = e.read().decode("utf-8", errors="replace")[:200]
+        except Exception:
+            pass
+        sys.stderr.write(f"[TG BACKUP ERROR] HTTP {e.code}: {err_txt}\n")
+        sys.stderr.flush()
+        return False, f"Telegram API error (HTTP {e.code}). Check bot token & chat ID."
+    except Exception as e:
+        sys.stderr.write(f"[TG BACKUP EXCEPTION] {e}\n")
+        sys.stderr.flush()
+        return False, f"Telegram backup failed: {e}"
+
+
+def trigger_auto_backup(reason: str) -> None:
+    if not telegram_backup_enabled():
+        return
+
+    def _run():
+        ok, msg = send_telegram_backup(reason=reason, force=False)
+        if not ok:
+            sys.stderr.write(f"[AUTO BACKUP] {reason}: {msg}\n")
+            sys.stderr.flush()
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
 def compute_user_status(row: sqlite3.Row, ts: int) -> str:
     if row["banned"]:
         return "banned"
@@ -552,12 +794,12 @@ class CryonexHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def _read_json(self) -> dict:
+    def _read_json(self, max_bytes: int = 65536) -> dict:
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             return {}
-        if length <= 0 or length > 65536:
+        if length <= 0 or length > max_bytes:
             return {}
         raw = self.rfile.read(length)
         try:
@@ -620,11 +862,20 @@ class CryonexHandler(BaseHTTPRequestHandler):
             self._handle_admin_logs()
             return
 
+        if path == "/admin/api/backup":
+            if not self._require_admin():
+                return
+            qs = parse_qs(parsed.query)
+            as_download = (qs.get("download", ["0"])[0] == "1")
+            self._handle_admin_backup(as_download)
+            return
+
         self._send_json(404, {"ok": False, "message": "Not found"})
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
-        body = self._read_json()
+        max_len = 8 * 1024 * 1024 if path == "/admin/api/restore" else 65536
+        body = self._read_json(max_bytes=max_len)
 
         if path == "/api/device-status":
             self._handle_device_status(body)
@@ -656,6 +907,12 @@ class CryonexHandler(BaseHTTPRequestHandler):
         elif path == "/admin/api/app-config":
             if self._require_admin():
                 self._handle_admin_update_app_config(body)
+        elif path == "/admin/api/restore":
+            if self._require_admin():
+                self._handle_admin_restore(body)
+        elif path == "/admin/api/backup-telegram":
+            if self._require_admin():
+                self._handle_admin_backup_telegram()
         else:
             self._send_json(404, {"ok": False, "message": "Endpoint not found"})
 
@@ -913,6 +1170,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
                     )
                     log_audit(conn, "client", "CLAIM_PREPROVISION", email, f"device={device_id[:12]}")
                     conn.commit()
+                    trigger_auto_backup(f"claim:{email}")
                     exp = int(existing["expires_at"])
                     plan = existing["plan"]
                     if exp > ts:
@@ -1011,6 +1269,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
                 )
                 log_audit(conn, "client", "REGISTER_TRIAL", email, f"7d trial device={device_id[:12]}")
                 conn.commit()
+                trigger_auto_backup(f"register:{email}")
                 tok = sign_token(email, device_id, plan, exp, ts)
                 app_cfg = get_app_config(conn)
                 self._send_json(
@@ -1280,6 +1539,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "server_now": ts,
                 "lan_url": f"http://{get_lan_ip()}:{PORT}",
+                "telegram_backup_enabled": telegram_backup_enabled(),
                 "stats": {
                     "total_users": total,
                     "active_total": active_paid + active_trial + pending,
@@ -1378,6 +1638,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
             finally:
                 conn.close()
 
+        trigger_auto_backup(f"grant:{email}")
         self._send_json(200, {"ok": True, "message": f"Granted {days:g} day(s) ({plan_label}) to {email}", "expires_at": new_exp})
 
     def _handle_admin_revoke(self, body: dict) -> None:
@@ -1396,6 +1657,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
                 conn.commit()
             finally:
                 conn.close()
+        trigger_auto_backup(f"revoke:{email}")
         self._send_json(200, {"ok": True, "message": f"Revoked subscription for {email}"})
 
     def _handle_admin_ban(self, body: dict) -> None:
@@ -1415,6 +1677,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
                 conn.commit()
             finally:
                 conn.close()
+        trigger_auto_backup(f"ban:{email}")
         self._send_json(200, {"ok": True, "message": f"{'Banned' if banned else 'Unbanned'} {email}"})
 
     def _handle_admin_reset_device(self, body: dict) -> None:
@@ -1445,6 +1708,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
                 conn.commit()
             finally:
                 conn.close()
+        trigger_auto_backup(f"delete:{email}")
         self._send_json(200, {"ok": True, "message": f"Deleted {email}"})
 
     def _handle_admin_update_app_config(self, body: dict) -> None:
@@ -1480,7 +1744,37 @@ class CryonexHandler(BaseHTTPRequestHandler):
             finally:
                 conn.close()
 
+        trigger_auto_backup("app_config")
         self._send_json(200, {"ok": True, "config": cfg, "message": "App lock controls updated!"})
+
+    def _handle_admin_backup(self, as_download: bool) -> None:
+        snap = build_backup_snapshot()
+        raw = json.dumps(snap, indent=2).encode("utf-8")
+        stamp = time.strftime("%Y%m%d_%H%M%S", time.gmtime(snap["exported_at"]))
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        if as_download:
+            self.send_header("Content-Disposition", f'attachment; filename="cryonex_backup_{stamp}.json"')
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _handle_admin_restore(self, body: dict) -> None:
+        mode = str(body.get("mode", "merge")).strip().lower()
+        if mode not in ("merge", "replace"):
+            mode = "merge"
+        snapshot = body.get("snapshot") if isinstance(body.get("snapshot"), dict) else body
+        ok, msg, stats = restore_backup_snapshot(snapshot, mode=mode)
+        if not ok:
+            self._send_json(400, {"ok": False, "message": msg})
+            return
+        self._send_json(200, {"ok": True, "message": msg, "restored": stats})
+
+    def _handle_admin_backup_telegram(self) -> None:
+        ok, msg = send_telegram_backup(reason="manual", force=True)
+        self._send_json(200 if ok else 400, {"ok": ok, "message": msg})
 
     def _handle_admin_logs(self) -> None:
         with DB_LOCK:
@@ -1510,6 +1804,7 @@ def main() -> None:
     print(f"  Resend OTP: {'ENABLED (' + RESEND_FROM_EMAIL + ')' if RESEND_API_KEY else 'DISABLED'}")
     print(f"  Brevo  OTP: {'ENABLED (' + (BREVO_FROM_EMAIL or RESEND_FROM_EMAIL) + ')' if BREVO_API_KEY else 'DISABLED'}")
     print(f"  Primary   : {OTP_PROVIDER.upper()} (auto-failover enabled)")
+    print(f"  TG Backup : {'ENABLED (chat ' + TELEGRAM_BACKUP_CHAT_ID + ')' if telegram_backup_enabled() else 'DISABLED'}")
     print("=" * 62)
     try:
         srv.serve_forever()
