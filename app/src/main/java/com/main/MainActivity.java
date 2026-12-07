@@ -636,9 +636,9 @@ public class MainActivity extends AppCompatActivity {
             if (!savedCrash.isEmpty()) {
                 sb.append("=== SAVED CRASH ===\n").append(savedCrash).append("\n\n");
             }
-            sb.append("=== LIVE LOGCAT TAIL (UE4/CRASH/ERR) ===\n");
+            sb.append("=== LIVE LOGCAT TAIL (LAST 120 LINES) ===\n");
             try {
-                Process p = Runtime.getRuntime().exec(new String[]{"logcat", "-d", "-t", "2000"});
+                Process p = Runtime.getRuntime().exec(new String[]{"logcat", "-d", "-t", "500"});
                 java.util.ArrayDeque<String> tail = new java.util.ArrayDeque<>(140);
                 try (java.io.BufferedReader br = new java.io.BufferedReader(
                         new java.io.InputStreamReader(p.getInputStream()))) {
@@ -646,16 +646,6 @@ public class MainActivity extends AppCompatActivity {
                     while ((line = br.readLine()) != null) {
                         if (line.contains("W Bundle") || line.contains("avc:  denied")) continue;
                         if (line.contains("D NativeCore: set addIORule") || line.contains("D NativeCore: AccessFlag")) continue;
-                        boolean interesting = line.contains(" E ") || line.contains(" F ")
-                                || line.contains("UE4") || line.contains("GameActivity")
-                                || line.contains("AndroidRuntime") || line.contains("FATAL")
-                                || line.contains("Fatal signal") || line.contains("SIGSEGV")
-                                || line.contains("SIGABRT") || line.contains("Process")
-                                || line.contains("onDestroy") || line.contains("finish")
-                                || line.contains("ActivityThread") || line.contains("ProxyActivity")
-                                || line.contains("SplashScreen") || line.contains("anogs")
-                                || line.contains("tersafe") || line.contains("anort");
-                        if (!interesting) continue;
                         if (tail.size() >= 120) tail.removeFirst();
                         tail.addLast(line);
                     }

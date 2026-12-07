@@ -338,10 +338,21 @@ public class BlackBoxCore extends ClientConfiguration {
         return getServiceInternal(name);
     }
     
+    public void clearCachedService(String name) {
+        if (name != null) {
+            mServices.remove(name);
+        } else {
+            mServices.clear();
+        }
+    }
+
     private IBinder getServiceInternal(String name) {
         IBinder binder = mServices.get(name);
-        if (binder != null && binder.isBinderAlive()) {
+        if (binder != null && binder.isBinderAlive() && binder.pingBinder()) {
             return binder;
+        }
+        if (binder != null) {
+            mServices.remove(name);
         }
         
         

@@ -171,12 +171,24 @@ public class Overlay extends Service {
                             //noinspection ResultOfMethodCallIgnored
                             new File("/storage/emulated/0/Cryonex_classes.txt").delete();
                         } catch (Throwable ignored) {}
-                        File fBin = new File(daemonPath);
+                        // Android 10-16 SELinux W^X blocks execve() from app_data_file (/files/);
+                        // execute from nativeLibraryDir (libsock64.so / libsock.so) where exec is permitted.
+                        String nativeLibDir = getApplicationInfo().nativeLibraryDir;
+                        String execPath = daemonPath;
+                        if (nativeLibDir != null && !nativeLibDir.isEmpty()) {
+                            File lib64 = new File(nativeLibDir, "libsock64.so");
+                            File lib32 = new File(nativeLibDir, "libsock.so");
+                            if (lib64.exists()) execPath = lib64.getAbsolutePath();
+                            else if (lib32.exists()) execPath = lib32.getAbsolutePath();
+                        }
+                        File fBin = new File(execPath);
                         if (fBin.exists()) {
-                            //noinspection ResultOfMethodCallIgnored
-                            fBin.setExecutable(true, false);
+                            if (execPath.equals(daemonPath)) {
+                                //noinspection ResultOfMethodCallIgnored
+                                fBin.setExecutable(true, false);
+                            }
                             nonRootProcess = Runtime.getRuntime().exec(new String[]{
-                                    daemonPath, String.valueOf(w), String.valueOf(h), sessionSock,
+                                    execPath, String.valueOf(w), String.valueOf(h), sessionSock,
                                     "--game", String.valueOf(targetGame)
                             });
                         }

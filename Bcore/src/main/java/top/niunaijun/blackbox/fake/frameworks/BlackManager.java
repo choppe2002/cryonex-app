@@ -134,6 +134,10 @@ public abstract class BlackManager<Service extends IInterface> {
     
     public void clearServiceCache() {
         mService = null;
+        mServiceCreationFailed.set(false);
+        try {
+            BlackBoxCore.get().clearCachedService(getServiceName());
+        } catch (Throwable ignored) {}
         Log.d(TAG, "Cleared service cache for " + getServiceName());
     }
     

@@ -47,7 +47,7 @@ jobs:
                    app/src/main/jniLibs/x86 \
                    app/src/main/jniLibs/x86_64
 
-          # 1. Compile stripped Unix-socket daemons for all 4 ABIs (REMOTE ONLY — NOT bundled inside APK)
+          # 1. Compile stripped Unix-socket daemons for all 4 ABIs (remote release + jniLibs copy for Non-Root SELinux exec)
           "$NDK_BIN/aarch64-linux-android29-clang++" -O2 -s -DNDEBUG -fvisibility=hidden -std=c++20 -static-libstdc++ -fPIE -pie \
             -o dist-daemons/sock64 daemon/Main.cpp
 
@@ -59,6 +59,11 @@ jobs:
 
           "$NDK_BIN/x86_64-linux-android29-clang++" -O2 -s -DNDEBUG -fvisibility=hidden -std=c++20 -static-libstdc++ -fPIE -pie \
             -o dist-daemons/sock_x86_64 daemon/Main.cpp
+
+          cp dist-daemons/sock64      app/src/main/jniLibs/arm64-v8a/libsock64.so
+          cp dist-daemons/sock        app/src/main/jniLibs/armeabi-v7a/libsock.so
+          cp dist-daemons/sock_x86    app/src/main/jniLibs/x86/libsock.so
+          cp dist-daemons/sock_x86_64 app/src/main/jniLibs/x86_64/libsock64.so
 
           # 2. Compile stripped libcryonex.so JNI native bridge for all 4 ABIs
           "$NDK_BIN/aarch64-linux-android29-clang++" -O2 -s -DNDEBUG -std=c++20 -shared -fPIC -static-libstdc++ -llog \
