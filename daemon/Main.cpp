@@ -5,6 +5,7 @@
 #include "Protocol.h"
 #include "ItemTable.h"
 #include "TouchAim.h"
+#include "OffsetDumper.h"
 #include "../jni/auth_crypto.h"
 
 #include <arpa/inet.h>
@@ -1442,6 +1443,22 @@ static void ScannerThread() {
 }
 
 int main(int argc, char** argv) {
+    // One-tap live UE4 offset & Lua symbol scanner CLI mode (`--dump-offsets [--game <id>] [--pkg <pkg>]`)
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--dump-offsets") == 0) {
+            int reqGame = -1;
+            std::string reqPkg;
+            for (int j = 1; j < argc; ++j) {
+                if (strcmp(argv[j], "--game") == 0 && j + 1 < argc) {
+                    reqGame = atoi(argv[++j]);
+                } else if (strcmp(argv[j], "--pkg") == 0 && j + 1 < argc) {
+                    reqPkg = argv[++j];
+                }
+            }
+            return OffsetDumper::RunDumpOffsets(reqGame, reqPkg);
+        }
+    }
+
     nice(10);
     signal(SIGPIPE, SIG_IGN);
     signal(SIGTERM, HandleSignal);

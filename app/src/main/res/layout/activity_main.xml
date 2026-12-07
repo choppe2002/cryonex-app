@@ -33,7 +33,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:letterSpacing="0.18"
-                android:text="CRYONEX V1.6.17"
+                android:text="CRYONEX V1.6.18"
                 android:textColor="@color/cx_white"
                 android:textSize="23sp"
                 android:textStyle="bold" />
@@ -267,7 +267,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="Engine Binary (v1.6.17)"
+                    android:text="Engine Binary (v1.6.18)"
                     android:textColor="@color/cx_silver"
                     android:textSize="13sp" />
 
@@ -469,11 +469,12 @@
                 android:orientation="horizontal">
 
                 <TextView
+                    android:id="@+id/txtFirewallTitle"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:letterSpacing="0.14"
-                    android:text="TCP PORT FIREWALL (VPN)"
+                    android:text="TCP PORT FIREWALL (IPTABLES)"
                     android:textColor="@color/cx_accent"
                     android:textSize="10.5sp"
                     android:textStyle="bold" />
@@ -654,6 +655,21 @@
                     android:textStyle="bold" />
 
                 <TextView
+                    android:id="@+id/btnDumpOffsets"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/badge_pill"
+                    android:paddingStart="9dp"
+                    android:paddingTop="3dp"
+                    android:paddingEnd="9dp"
+                    android:paddingBottom="3dp"
+                    android:text="OFFSETS"
+                    android:textColor="@color/cx_ok"
+                    android:textSize="9.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
                     android:id="@+id/btnSpaceLog"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
@@ -765,7 +781,7 @@
             android:layout_marginTop="16dp"
             android:background="@drawable/btn_primary"
             android:letterSpacing="0.10"
-            android:text="START CRYONEX V1.6.17"
+            android:text="START CRYONEX V1.6.18"
             android:textAllCaps="true"
             android:textColor="@color/cx_bg"
             android:textSize="14.5sp"
