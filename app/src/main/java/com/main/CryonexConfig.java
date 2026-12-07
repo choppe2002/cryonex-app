@@ -19,12 +19,16 @@ public final class CryonexConfig {
     public static final int GAME_FLASH   = 1;
     public static final int GAME_KR      = 2;
     public static final int GAME_BGMI    = 3;
+    public static final int GAME_VN      = 4;
+    public static final int GAME_TW      = 5;
 
     public static String getGamePackage(int game) {
         switch (game) {
             case GAME_FLASH: return "com.tencent.igfit";
             case GAME_KR:    return "com.pubg.krmobile";
             case GAME_BGMI:  return "com.pubg.imobile";
+            case GAME_VN:    return "com.vng.pubgmobile";
+            case GAME_TW:    return "com.rekoo.pubgm";
             default:         return "com.tencent.ig";
         }
     }
@@ -34,6 +38,8 @@ public final class CryonexConfig {
             case GAME_FLASH: return "FLASH";
             case GAME_KR:    return "KR";
             case GAME_BGMI:  return "BGMI";
+            case GAME_VN:    return "VN";
+            case GAME_TW:    return "TW";
             default:         return "Global";
         }
     }
@@ -107,6 +113,8 @@ public final class CryonexConfig {
     public static volatile boolean smoothTracking = true;
     public static volatile int execMode = MODE_ROOT;
     public static volatile int gameVersion = GAME_GLOBAL;
+    public static volatile boolean firewallEnabled = true;
+    public static volatile boolean virtualSpaceAutoLaunch = true;
 
     // 7. UI Settings
     public static volatile boolean showHudTop = true;
@@ -251,7 +259,9 @@ public final class CryonexConfig {
         execMode = p.getInt("execMode", MODE_ROOT);
         if (execMode != MODE_ROOT && execMode != MODE_VM) execMode = MODE_ROOT;
         gameVersion = p.getInt("gameVersion", GAME_GLOBAL);
-        if (gameVersion < GAME_GLOBAL || gameVersion > GAME_BGMI) gameVersion = GAME_GLOBAL;
+        if (gameVersion < GAME_GLOBAL || gameVersion > GAME_TW) gameVersion = GAME_GLOBAL;
+        firewallEnabled = p.getBoolean("firewallEnabled", true);
+        virtualSpaceAutoLaunch = p.getBoolean("virtualSpaceAutoLaunch", true);
 
         showHudTop = p.getBoolean("showHudTop", true);
         showFps = p.getBoolean("showFps", true);
@@ -349,6 +359,8 @@ public final class CryonexConfig {
                 .putBoolean("smoothTracking", smoothTracking)
                 .putInt("execMode", execMode)
                 .putInt("gameVersion", gameVersion)
+                .putBoolean("firewallEnabled", firewallEnabled)
+                .putBoolean("virtualSpaceAutoLaunch", virtualSpaceAutoLaunch)
                 .putBoolean("showHudTop", showHudTop)
                 .putBoolean("showFps", showFps)
                 .putBoolean("showCrosshair", showCrosshair)

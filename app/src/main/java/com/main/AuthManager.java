@@ -59,13 +59,15 @@ public final class AuthManager {
 
     public static final class AppConfig {
         public volatile boolean modeRoot = true;
-        public volatile boolean modeNonRoot = false;
+        public volatile boolean modeNonRoot = true;
         public volatile boolean arch64 = true;
         public volatile boolean arch32 = false;
         public volatile boolean gameGlobal = true;
         public volatile boolean gameFlash = true;
         public volatile boolean gameKr = false;
         public volatile boolean gameBgmi = false;
+        public volatile boolean gameVn = false;
+        public volatile boolean gameTw = false;
         public volatile boolean syncedFromServer = false;
 
         public boolean isGameUnlocked(int gameId) {
@@ -74,6 +76,8 @@ public final class AuthManager {
                 case CryonexConfig.GAME_FLASH:  return gameFlash;
                 case CryonexConfig.GAME_KR:     return gameKr;
                 case CryonexConfig.GAME_BGMI:   return gameBgmi;
+                case CryonexConfig.GAME_VN:     return gameVn;
+                case CryonexConfig.GAME_TW:     return gameTw;
                 default: return false;
             }
         }
@@ -85,13 +89,15 @@ public final class AuthManager {
         if (ctx == null) return;
         SharedPreferences p = ctx.getSharedPreferences(CFG_PREFS, Context.MODE_PRIVATE);
         appConfig.modeRoot = p.getBoolean("mode_root", true);
-        appConfig.modeNonRoot = p.getBoolean("mode_nonroot", false);
+        appConfig.modeNonRoot = p.getBoolean("mode_nonroot", true);
         appConfig.arch64 = p.getBoolean("arch_64", true);
         appConfig.arch32 = p.getBoolean("arch_32", false);
         appConfig.gameGlobal = p.getBoolean("game_global", true);
         appConfig.gameFlash = p.getBoolean("game_flash", true);
         appConfig.gameKr = p.getBoolean("game_kr", false);
         appConfig.gameBgmi = p.getBoolean("game_bgmi", false);
+        appConfig.gameVn = p.getBoolean("game_vn", false);
+        appConfig.gameTw = p.getBoolean("game_tw", false);
     }
 
     public static void applyAppConfigJson(Context ctx, JSONObject cfg) {
@@ -104,6 +110,8 @@ public final class AuthManager {
         appConfig.gameFlash = cfg.optBoolean("game_flash", appConfig.gameFlash);
         appConfig.gameKr = cfg.optBoolean("game_kr", appConfig.gameKr);
         appConfig.gameBgmi = cfg.optBoolean("game_bgmi", appConfig.gameBgmi);
+        appConfig.gameVn = cfg.optBoolean("game_vn", appConfig.gameVn);
+        appConfig.gameTw = cfg.optBoolean("game_tw", appConfig.gameTw);
         appConfig.syncedFromServer = true;
         if (ctx != null) {
             ctx.getSharedPreferences(CFG_PREFS, Context.MODE_PRIVATE).edit()
@@ -115,6 +123,8 @@ public final class AuthManager {
                     .putBoolean("game_flash", appConfig.gameFlash)
                     .putBoolean("game_kr", appConfig.gameKr)
                     .putBoolean("game_bgmi", appConfig.gameBgmi)
+                    .putBoolean("game_vn", appConfig.gameVn)
+                    .putBoolean("game_tw", appConfig.gameTw)
                     .apply();
         }
     }

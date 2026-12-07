@@ -14,7 +14,9 @@ namespace Offsets {
     inline constexpr int GAME_FLASH  = 1;
     inline constexpr int GAME_KR     = 2;
     inline constexpr int GAME_BGMI   = 3;
-    inline constexpr int GAME_COUNT  = 4;
+    inline constexpr int GAME_VN     = 4;
+    inline constexpr int GAME_TW     = 5;
+    inline constexpr int GAME_COUNT  = 6;
 
     struct GameProfile {
         int id;
@@ -27,10 +29,12 @@ namespace Offsets {
     };
 
     inline constexpr GameProfile PROFILES[GAME_COUNT] = {
-        { GAME_GLOBAL, "Global", "com.tencent.ig",    0x0FC70A70, 0x0F9AE670, 0x0F6CA2D0, true  },
-        { GAME_FLASH,  "FLASH",  "com.tencent.igfit", 0x0FC4CB80, 0x0F98A670, 0x0F6A62D0, true  },
-        { GAME_KR,     "KR",     "com.pubg.krmobile", 0x0,        0x0,        0x0,        false },
-        { GAME_BGMI,   "BGMI",   "com.pubg.imobile",  0x0,        0x0,        0x0,        false },
+        { GAME_GLOBAL, "Global", "com.tencent.ig",      0x0FC70A70, 0x0F9AE670, 0x0F6CA2D0, true  },
+        { GAME_FLASH,  "FLASH",  "com.tencent.igfit",   0x0FC4CB80, 0x0F98A670, 0x0F6A62D0, true  },
+        { GAME_KR,     "KR",     "com.pubg.krmobile",   0x0,        0x0,        0x0,        false },
+        { GAME_BGMI,   "BGMI",   "com.pubg.imobile",    0x0,        0x0,        0x0,        false },
+        { GAME_VN,     "VN",     "com.vng.pubgmobile",  0x0,        0x0,        0x0,        false },
+        { GAME_TW,     "TW",     "com.rekoo.pubgm",     0x0,        0x0,        0x0,        false },
     };
 
     inline constexpr const char* TARGET_PACKAGE      = "com.tencent.ig";

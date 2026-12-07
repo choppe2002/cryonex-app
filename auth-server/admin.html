@@ -180,8 +180,8 @@
           <button class="lock-btn unlocked" id="cfg_mode_root" onclick="toggleAppConfig('mode_root')">UNLOCKED</button>
         </div>
         <div class="ctrl-row">
-          <div><div class="ctrl-name">VM / Non-Root Mode</div><div class="ctrl-sub">Virtual Master / Container</div></div>
-          <button class="lock-btn locked" id="cfg_mode_nonroot" onclick="toggleAppConfig('mode_nonroot')">LOCKED</button>
+          <div><div class="ctrl-name">VM / Non-Root Mode</div><div class="ctrl-sub">Virtual Space Container + VPN Firewall</div></div>
+          <button class="lock-btn unlocked" id="cfg_mode_nonroot" onclick="toggleAppConfig('mode_nonroot')">UNLOCKED</button>
         </div>
       </div>
 
@@ -214,6 +214,14 @@
         <div class="ctrl-row">
           <div><div class="ctrl-name">BGMI</div><div class="ctrl-sub mono">com.pubg.imobile</div></div>
           <button class="lock-btn locked" id="cfg_game_bgmi" onclick="toggleAppConfig('game_bgmi')">LOCKED</button>
+        </div>
+        <div class="ctrl-row">
+          <div><div class="ctrl-name">VN</div><div class="ctrl-sub mono">com.vng.pubgmobile</div></div>
+          <button class="lock-btn locked" id="cfg_game_vn" onclick="toggleAppConfig('game_vn')">LOCKED</button>
+        </div>
+        <div class="ctrl-row">
+          <div><div class="ctrl-name">TW</div><div class="ctrl-sub mono">com.rekoo.pubgm</div></div>
+          <button class="lock-btn locked" id="cfg_game_tw" onclick="toggleAppConfig('game_tw')">LOCKED</button>
         </div>
       </div>
     </div>
@@ -334,13 +342,15 @@ let curFilter = 'all';
 let curView = 'users';
 let appConfigState = {
   mode_root: true,
-  mode_nonroot: false,
+  mode_nonroot: true,
   arch_64: true,
   arch_32: false,
   game_global: true,
   game_flash: true,
   game_kr: false,
-  game_bgmi: false
+  game_bgmi: false,
+  game_vn: false,
+  game_tw: false
 };
 
 document.getElementById('adminPass').addEventListener('keydown', e => {

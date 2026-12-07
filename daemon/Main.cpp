@@ -938,6 +938,9 @@ static void ScannerThread() {
                 continue;
             }
             newPid = (pid > 0 && kill(pid, 0) == 0) ? pid : Memory::FindPidByPackage(reqProf.packageName);
+            if (newPid <= 0) {
+                newPid = Memory::FindPidByModuleSameUid("libUE4.so");
+            }
         } else {
             if (pid > 0 && kill(pid, 0) == 0) {
                 newPid = pid;
@@ -950,6 +953,12 @@ static void ScannerThread() {
                         newPid = found;
                         matchedGameId = gi;
                         break;
+                    }
+                }
+                if (newPid <= 0) {
+                    pid_t containerPid = Memory::FindPidByModuleSameUid("libUE4.so");
+                    if (containerPid > 0) {
+                        newPid = containerPid;
                     }
                 }
             }

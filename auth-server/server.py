@@ -95,13 +95,15 @@ ADMIN_TOKENS = {}  # token -> expiry_epoch
 # Remote App Feature Controls (True = Unlocked/Enabled, False = Locked by Admin)
 DEFAULT_APP_CONFIG = {
     "mode_root": True,
-    "mode_nonroot": False,
+    "mode_nonroot": True,
     "arch_64": True,
     "arch_32": False,
     "game_global": True,
     "game_flash": True,
     "game_kr": False,
     "game_bgmi": False,
+    "game_vn": False,
+    "game_tw": False,
 }
 
 

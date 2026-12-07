@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
+#include <sys/stat.h>
 #include <sys/uio.h>
 #include <unistd.h>
 
@@ -31,6 +32,50 @@ inline pid_t FindPidByPackage(const char* pkgName) {
         size_t n = fread(cmdline, 1, sizeof(cmdline) - 1, f);
         fclose(f);
         if (n > 0 && strcmp(cmdline, pkgName) == 0) {
+            result = pid;
+            break;
+        }
+    }
+    closedir(dir);
+    return result;
+}
+
+// Virtual container fallback: finds a same-UID process that has mapped libUE4.so
+// (e.g. com.cryonex.app:p0 stub process hosting the cloned target client in Non-Root mode).
+inline pid_t FindPidByModuleSameUid(const char* moduleName) {
+    DIR* dir = opendir("/proc");
+    if (!dir) return -1;
+
+    uid_t myUid = getuid();
+    pid_t myPid = getpid();
+    struct dirent* entry;
+    char procPath[64];
+    char mapsPath[64];
+    char line[512];
+    pid_t result = -1;
+
+    while ((entry = readdir(dir)) != nullptr) {
+        if (entry->d_name[0] < '0' || entry->d_name[0] > '9') continue;
+        pid_t pid = static_cast<pid_t>(atoi(entry->d_name));
+        if (pid <= 0 || pid == myPid) continue;
+
+        snprintf(procPath, sizeof(procPath), "/proc/%d", pid);
+        struct stat st{};
+        if (stat(procPath, &st) != 0) continue;
+        if (myUid != 0 && st.st_uid != myUid) continue;
+
+        snprintf(mapsPath, sizeof(mapsPath), "/proc/%d/maps", pid);
+        FILE* f = fopen(mapsPath, "r");
+        if (!f) continue;
+        bool found = false;
+        while (fgets(line, sizeof(line), f)) {
+            if (strstr(line, moduleName)) {
+                found = true;
+                break;
+            }
+        }
+        fclose(f);
+        if (found) {
             result = pid;
             break;
         }
