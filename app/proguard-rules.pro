@@ -46,11 +46,29 @@
 -keep public class * extends android.content.ContentProvider
 -keep public class * extends android.content.BroadcastReceiver
 
-# Preserve Virtual Space Container (Bcore / BlackReflection) reflection & JNI hooks
--keep class top.niunaijun.blackbox.** { *; }
--keep class top.niunaijun.jnihook.** { *; }
--keep class top.niunaijun.blackreflection.** { *; }
+# Preserve Virtual Space Container (Bcore / BlackReflection / FreeReflection) reflection & JNI hooks
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-keep class top.niunaijun.** { *; }
+-keep class black.** { *; }
 -keep class mirror.** { *; }
+-keep class me.weishu.** { *; }
+-keep class android.** { *; }
+-keep class com.android.** { *; }
+-keep @top.niunaijun.blackreflection.annotation.BClass class * { *; }
+-keep @top.niunaijun.blackreflection.annotation.BClassName class * { *; }
+-keep @top.niunaijun.blackreflection.annotation.BClassNameNotProcess class * { *; }
+-keepclasseswithmembernames class * {
+    @top.niunaijun.blackreflection.annotation.BField.* <methods>;
+    @top.niunaijun.blackreflection.annotation.BFieldNotProcess <methods>;
+    @top.niunaijun.blackreflection.annotation.BFieldSetNotProcess <methods>;
+    @top.niunaijun.blackreflection.annotation.BFieldCheckNotProcess <methods>;
+    @top.niunaijun.blackreflection.annotation.BMethod <methods>;
+    @top.niunaijun.blackreflection.annotation.BStaticField <methods>;
+    @top.niunaijun.blackreflection.annotation.BStaticMethod <methods>;
+    @top.niunaijun.blackreflection.annotation.BMethodCheckNotProcess <methods>;
+    @top.niunaijun.blackreflection.annotation.BConstructor <methods>;
+    @top.niunaijun.blackreflection.annotation.BConstructorNotProcess <methods>;
+}
 -keep class com.main.CryonexApplication { *; }
 -keep class com.main.VirtualSpaceManager { *; }
 -keep class com.main.CryonexFirewallService { *; }

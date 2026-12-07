@@ -135,7 +135,9 @@ public final class VirtualSpaceManager {
 
     public static ActionResult cloneToVirtualSpace(Context ctx, String pkg) {
         if (!isEngineAvailable()) {
-            return new ActionResult(false, "Virtual Space engine is not initialized on this ABI.");
+            String err = CryonexApplication.virtualEngineError;
+            String detail = (err != null && !err.isEmpty()) ? (" (" + err + ")") : "";
+            return new ActionResult(false, "Virtual Space engine not initialized" + detail);
         }
         if (!isHostInstalled(ctx, pkg)) {
             return new ActionResult(false, pkg + " is not installed on host device.");
@@ -159,7 +161,9 @@ public final class VirtualSpaceManager {
 
     public static ActionResult launchInVirtualSpace(Context ctx, String pkg) {
         if (!isEngineAvailable()) {
-            return new ActionResult(false, "Virtual Space engine unavailable on this device.");
+            String err = CryonexApplication.virtualEngineError;
+            String detail = (err != null && !err.isEmpty()) ? (" (" + err + ")") : "";
+            return new ActionResult(false, "Virtual Space engine unavailable" + detail);
         }
         try {
             BlackBoxCore.get().waitForServicesAvailable(5000L);

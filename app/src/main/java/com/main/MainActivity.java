@@ -648,9 +648,16 @@ public class MainActivity extends AppCompatActivity {
         String label = CryonexConfig.getGameLabel(selectedGame);
         String pkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
         if (!VirtualSpaceManager.isEngineAvailable()) {
-            txtVirtualBadge.setText("ARM ONLY");
-            txtVirtualBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_warn));
-            txtVirtualInfo.setText("Virtual Space container requires ARM64/ARMv7 device (" + pkg + ").");
+            String err = CryonexApplication.virtualEngineError;
+            if (!VirtualSpaceManager.isArmDevice()) {
+                txtVirtualBadge.setText("ARM ONLY");
+                txtVirtualBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_warn));
+                txtVirtualInfo.setText("Virtual Space container requires ARM64/ARMv7 device (" + pkg + ").");
+            } else {
+                txtVirtualBadge.setText("INIT ERR");
+                txtVirtualBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_err));
+                txtVirtualInfo.setText("Engine init failed: " + ((err != null && !err.isEmpty()) ? err : "restart app"));
+            }
             return;
         }
         boolean cloned = VirtualSpaceManager.isVirtualInstalled(pkg);

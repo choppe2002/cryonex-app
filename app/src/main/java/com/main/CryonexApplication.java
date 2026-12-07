@@ -12,6 +12,7 @@ import top.niunaijun.blackbox.app.configuration.ClientConfiguration;
  */
 public class CryonexApplication extends Application {
     public static volatile boolean virtualEngineReady = false;
+    public static volatile String virtualEngineError = "";
 
     @Override
     protected void attachBaseContext(Context base) {
@@ -28,7 +29,9 @@ public class CryonexApplication extends Application {
                     return false;
                 }
             });
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            virtualEngineError = "attach: " + t.getClass().getSimpleName() + ": " + t.getMessage();
+        }
     }
 
     @Override
@@ -36,9 +39,15 @@ public class CryonexApplication extends Application {
         super.onCreate();
         try {
             BlackBoxCore.get().doCreate();
-            virtualEngineReady = true;
+            virtualEngineReady = (BlackBoxCore.getContext() != null);
+            if (virtualEngineReady) {
+                virtualEngineError = "";
+            } else if (virtualEngineError.isEmpty()) {
+                virtualEngineError = "BlackBoxCore context null after init";
+            }
         } catch (Throwable t) {
             virtualEngineReady = false;
+            virtualEngineError = "create: " + t.getClass().getSimpleName() + ": " + t.getMessage();
         }
     }
 }

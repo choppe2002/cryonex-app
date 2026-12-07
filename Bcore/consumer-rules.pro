@@ -20,9 +20,14 @@
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
 
--keep class top.niunaijun.blackbox.** {*; }
--keep class top.niunaijun.jnihook.** {*; }
--keep class mirror.** {*; }
--keep class android.** {*; }
--keep class com.android.** {*; }
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-keep class top.niunaijun.** { *; }
+-keep class black.** { *; }
+-keep class mirror.** { *; }
+-keep class me.weishu.** { *; }
+-keep class android.** { *; }
+-keep class com.android.** { *; }
+-keep @top.niunaijun.blackreflection.annotation.BClass class * { *; }
+-keep @top.niunaijun.blackreflection.annotation.BClassName class * { *; }
+-keep @top.niunaijun.blackreflection.annotation.BClassNameNotProcess class * { *; }
 
