@@ -44,7 +44,13 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
     
     
     private boolean shouldUseFallbackMode() {
-        return transactionThrottler.getFailureCount() >= 2 || !isServiceHealthy();
+        if (transactionThrottler.getFailureCount() >= 2) {
+            return true;
+        }
+        if (!isServiceHealthy()) {
+            return getService() == null;
+        }
+        return false;
     }
 
     

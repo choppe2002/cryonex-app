@@ -8,6 +8,7 @@ import android.net.Uri;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.provider.Settings;
 import android.text.InputType;
 import android.widget.Button;
@@ -559,6 +560,32 @@ public class MainActivity extends AppCompatActivity {
             Toast.makeText(this, "Grant overlay permission and tap Start again", Toast.LENGTH_SHORT).show();
             return;
         }
+
+        if (mode == CryonexConfig.MODE_VM && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                && !Environment.isExternalStorageManager()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("All Files Access Required (OBB/PAK)")
+                    .setMessage("Non-Root Virtual Space needs 'All files access' permission so PUBG Mobile can read its OBB & PAK files without crashing.\n\nEnable Cryonex on the next screen, then tap LAUNCH PUBG again.")
+                    .setPositiveButton("Grant Permission", (d, w) -> {
+                        try {
+                            Intent i = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                    Uri.parse("package:" + getPackageName()));
+                            startActivity(i);
+                        } catch (Throwable t) {
+                            try {
+                                startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                            } catch (Throwable ignored) {}
+                        }
+                    })
+                    .setNegativeButton("Continue Anyway", (d, w) -> continueLaunchAfterPermissions(mode))
+                    .show();
+            return;
+        }
+
+        continueLaunchAfterPermissions(mode);
+    }
+
+    private void continueLaunchAfterPermissions(int mode) {
 
         refreshSelectedGameInfo();
         String gameLabel = CryonexConfig.getGameLabel(selectedGame);

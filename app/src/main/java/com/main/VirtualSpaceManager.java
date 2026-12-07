@@ -167,6 +167,12 @@ public final class VirtualSpaceManager {
         }
         try {
             BlackBoxCore.get().waitForServicesAvailable(5000L);
+            if (!BlackBoxCore.getBPackageManager().isServiceHealthy()) {
+                BlackBoxCore.getBPackageManager().forceReinitialize();
+            }
+            if (!BlackBoxCore.getBActivityManager().isServiceHealthy()) {
+                BlackBoxCore.getBActivityManager().clearServiceCache();
+            }
             if (!BlackBoxCore.get().isInstalled(pkg, DEFAULT_USER_ID)) {
                 ActionResult cloned = cloneToVirtualSpace(ctx, pkg);
                 if (!cloned.ok) return cloned;
