@@ -1,0 +1,181 @@
+package com.main;
+
+import android.content.Context;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * Root-mode diagnostic and network utility helper for Cryonex Shield:
+ *  - Cleans local UE4 log/crash cache directories
+ *  - Reads active TCP/UDP endpoints for the target app from /proc/<pid>/net/
+ *  - Runs a quick system environment health check (SELinux, iptables, ADB, Shield status)
+ */
+public final class RootShieldToolkit {
+    private RootShieldToolkit() {}
+
+    public static final class SocketEntry {
+        public final String proto;
+        public final String remoteIp;
+        public final int remotePort;
+        public final String state;
+
+        public SocketEntry(String proto, String remoteIp, int remotePort, String state) {
+            this.proto = proto;
+            this.remoteIp = remoteIp;
+            this.remotePort = remotePort;
+            this.state = state;
+        }
+
+        public String formatDisplay() {
+            return proto + "  " + remoteIp + ":" + remotePort + "  [" + state + "]";
+        }
+    }
+
+    private static String sanitizePkg(String pkg) {
+        if (pkg == null) return "";
+        return pkg.replaceAll("[^a-zA-Z0-9._-]", "");
+    }
+
+    private static String runSu(String script) {
+        Process p = null;
+        StringBuilder out = new StringBuilder();
+        try {
+            p = Runtime.getRuntime().exec(new String[]{"su", "-c", script});
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                String line;
+                while ((line = br.readLine()) != null) out.append(line).append('\n');
+            }
+            p.waitFor();
+            return out.toString();
+        } catch (Throwable t) {
+            return "";
+        } finally {
+            if (p != null) {
+                try { p.destroy(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    /**
+     * Cleans local UE4 log and temporary crash cache files for the selected package.
+     */
+    public static String cleanAppLogs(String pkg) {
+        String safe = sanitizePkg(pkg);
+        if (safe.isEmpty()) return "No target package selected.";
+        String script =
+                "rm -rf /storage/emulated/0/Android/data/" + safe + "/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/Logs/* 2>/dev/null; " +
+                "rm -rf /storage/emulated/0/Android/data/" + safe + "/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/Crashes/* 2>/dev/null; " +
+                "rm -rf /data/data/" + safe + "/files/tss_tmp/* /data/data/" + safe + "/files/ano_tmp/* 2>/dev/null; " +
+                "rm -rf /data/data/" + safe + "/cache/bugly* /data/data/" + safe + "/cache/crash* 2>/dev/null; " +
+                "rm -f /storage/emulated/0/Cryonex_log.txt /storage/emulated/0/Cryonex_classes.txt 2>/dev/null; " +
+                "echo CX_CLEAN_OK";
+        String out = runSu(script);
+        return out.contains("CX_CLEAN_OK")
+                ? ("Cleaned local logs & crash caches for " + safe)
+                : "Log cleanup requires root access.";
+    }
+
+    /**
+     * Reads active remote IPv4 TCP/UDP endpoints for the running target package.
+     */
+    public static List<SocketEntry> readLiveSockets(String pkg) {
+        List<SocketEntry> out = new ArrayList<>();
+        String safe = sanitizePkg(pkg);
+        if (safe.isEmpty()) return out;
+
+        String script = "PID=$(pidof " + safe + " 2>/dev/null | awk '{print $1}'); " +
+                "if [ -n \"$PID\" ]; then " +
+                "echo '===TCP==='; cat /proc/$PID/net/tcp 2>/dev/null; " +
+                "echo '===UDP==='; cat /proc/$PID/net/udp 2>/dev/null; " +
+                "fi";
+        String raw = runSu(script);
+        if (raw.isEmpty()) return out;
+
+        String curProto = "TCP";
+        Set<String> seen = new LinkedHashSet<>();
+        for (String line : raw.split("\n")) {
+            String t = line.trim();
+            if ("===TCP===".equals(t)) { curProto = "TCP"; continue; }
+            if ("===UDP===".equals(t)) { curProto = "UDP"; continue; }
+            if (t.isEmpty() || t.startsWith("sl")) continue;
+            String[] cols = t.split("\\s+");
+            if (cols.length < 4) continue;
+            String rem = cols[2];
+            String stHex = cols[3];
+            int colon = rem.indexOf(':');
+            if (colon <= 0) continue;
+            String ipHex = rem.substring(0, colon);
+            String portHex = rem.substring(colon + 1);
+            if (ipHex.length() != 8) continue;
+            try {
+                int port = Integer.parseInt(portHex, 16);
+                if (port <= 0) continue;
+                int b3 = Integer.parseInt(ipHex.substring(0, 2), 16);
+                int b2 = Integer.parseInt(ipHex.substring(2, 4), 16);
+                int b1 = Integer.parseInt(ipHex.substring(4, 6), 16);
+                int b0 = Integer.parseInt(ipHex.substring(6, 8), 16);
+                String ip = b0 + "." + b1 + "." + b2 + "." + b3;
+                if ("0.0.0.0".equals(ip) || "127.0.0.1".equals(ip)) continue;
+                String state = decodeTcpState(curProto, stHex);
+                String dedup = curProto + ":" + ip + ":" + port;
+                if (seen.add(dedup)) {
+                    out.add(new SocketEntry(curProto, ip, port, state));
+                }
+            } catch (NumberFormatException ignored) {}
+        }
+        return out;
+    }
+
+    private static String decodeTcpState(String proto, String hex) {
+        if ("UDP".equals(proto)) return "ACTIVE";
+        switch (hex.toUpperCase(Locale.US)) {
+            case "01": return "ESTABLISHED";
+            case "02": return "SYN_SENT";
+            case "06": return "TIME_WAIT";
+            case "08": return "CLOSE_WAIT";
+            case "0A": return "LISTEN";
+            default:   return "STATE_" + hex;
+        }
+    }
+
+    /**
+     * Runs a clean Root environment health summary for the dashboard dialog.
+     */
+    public static String runSystemHealthCheck(Context ctx, String targetPkg) {
+        String safe = sanitizePkg(targetPkg);
+        String script =
+                "echo SELINUX=$(getenforce 2>/dev/null || echo unknown); " +
+                "echo ADB=$(settings get global adb_enabled 2>/dev/null || echo unknown); " +
+                "echo IPT=$(iptables -L CRYONEX_FW -n 2>/dev/null | head -n 1 | grep -c CRYONEX_FW); " +
+                "echo XTS=$(iptables -m string --help >/dev/null 2>&1 && echo YES || echo NO); " +
+                "echo WRAP=$(getprop wrap." + safe + " 2>/dev/null); ";
+        String raw = runSu(script);
+
+        String selinux = "unknown", adb = "unknown", ipt = "0", xts = "NO", wrap = "";
+        for (String l : raw.split("\n")) {
+            if (l.startsWith("SELINUX=")) selinux = l.substring(8).trim();
+            else if (l.startsWith("ADB=")) adb = l.substring(4).trim();
+            else if (l.startsWith("IPT=")) ipt = l.substring(4).trim();
+            else if (l.startsWith("XTS=")) xts = l.substring(4).trim();
+            else if (l.startsWith("WRAP=")) wrap = l.substring(5).trim();
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("Target Package: ").append(safe).append("\n\n");
+        sb.append("• SELinux Mode: ").append(selinux).append('\n');
+        sb.append("• USB Debugging (ADB): ").append("1".equals(adb) ? "ON (recommended OFF while playing)" : "OFF (Good)").append('\n');
+        sb.append("• Kernel Firewall (CRYONEX_FW): ").append("1".equals(ipt) ? "ACTIVE" : "INACTIVE").append('\n');
+        sb.append("• Kernel Watchdog Re-applies: ").append(RootIptablesFirewall.watchdogReapplies.get()).append('\n');
+        sb.append("• Kernel L6/L7 String Match (xt_string): ").append(xts).append('\n');
+        sb.append("• Hosts Sinkhole: ").append(RootIptablesFirewall.hostsSinkholeActive ? "ACTIVE" : "STANDBY").append('\n');
+        sb.append("• Root Lua Preload: ").append(!wrap.isEmpty() ? "ARMED" : "OFF").append('\n');
+        sb.append("• Overlay Capture Privacy (FLAG_SECURE): ").append(CryonexConfig.hideFromCapture ? "ON" : "OFF").append('\n');
+        return sb.toString();
+    }
+}

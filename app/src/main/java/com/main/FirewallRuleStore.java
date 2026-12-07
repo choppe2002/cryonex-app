@@ -146,11 +146,15 @@ public final class FirewallRuleStore {
      *   3. Port 0 entries act as literal port-0 / default fallback (normal game/HTTPS ports allowed).
      */
     public static boolean isTcpAllowed(List<PortRule> rules, int destPort, boolean isWifi) {
+        return isPortAllowed(rules, "tcp", destPort, isWifi);
+    }
+
+    public static boolean isPortAllowed(List<PortRule> rules, String proto, int destPort, boolean isWifi) {
         if (rules == null || rules.isEmpty()) return true;
+        String p = (proto == null || proto.isEmpty()) ? "tcp" : proto.toLowerCase();
         if (destPort <= 0) {
-            // Check explicit port 0 rules: allow takes precedence if present first, otherwise deny
             for (PortRule r : rules) {
-                if (!"tcp".equals(r.proto) || r.port != 0) continue;
+                if (!p.equals(r.proto) || r.port != 0) continue;
                 if (r.isDeny) return false;
                 return isWifi ? r.allowWifi : r.allowMobile;
             }
@@ -158,15 +162,14 @@ public final class FirewallRuleStore {
         }
         // Pass 1: explicit non-zero DENY rules take highest priority
         for (PortRule r : rules) {
-            if (!"tcp".equals(r.proto) || r.port != destPort) continue;
+            if (!p.equals(r.proto) || r.port != destPort) continue;
             if (r.isDeny) return false;
         }
         // Pass 2: explicit non-zero ALLOW rules
         for (PortRule r : rules) {
-            if (!"tcp".equals(r.proto) || r.port != destPort) continue;
+            if (!p.equals(r.proto) || r.port != destPort) continue;
             if (!r.isDeny) return isWifi ? r.allowWifi : r.allowMobile;
         }
-        // Unlisted standard ports (e.g. 443/80/match servers) are allowed so normal connectivity works
         return true;
     }
 
@@ -174,15 +177,15 @@ public final class FirewallRuleStore {
         StringBuilder allow = new StringBuilder();
         StringBuilder deny = new StringBuilder();
         for (PortRule r : rules) {
-            if (!"tcp".equals(r.proto)) continue;
+            String tag = "udp".equals(r.proto) ? ("U:" + r.port) : String.valueOf(r.port);
             if (r.isDeny) {
                 if (deny.length() > 0) deny.append(",");
-                deny.append(r.port);
+                deny.append(tag);
             } else {
                 if (allow.length() > 0) allow.append(",");
-                allow.append(r.port);
+                allow.append(tag);
             }
         }
-        return "ALLOW TCP [" + allow + "] • DENY TCP [" + deny + "]";
+        return "ALLOW [" + allow + "] • DENY [" + deny + "]";
     }
 }

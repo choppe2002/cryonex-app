@@ -45,6 +45,7 @@ public final class PacketShieldStore {
         public long blocked = 0;
         public long allowed = 0;
         public String lastBlocked = "none";
+        public final List<String> blockedItems = new ArrayList<>();
     }
 
     private PacketShieldStore() {}
@@ -223,6 +224,13 @@ public final class PacketShieldStore {
                     try { st.allowed = Long.parseLong(v); } catch (NumberFormatException ignored) {}
                 } else if ("last_blocked".equals(k)) {
                     st.lastBlocked = v;
+                } else if ("blocked_item".equals(k) && !v.isEmpty()) {
+                    int colon = v.lastIndexOf(':');
+                    if (colon > 0) {
+                        st.blockedItems.add(v.substring(0, colon) + "  (" + v.substring(colon + 1) + " blocked)");
+                    } else {
+                        st.blockedItems.add(v);
+                    }
                 }
             }
         } catch (Throwable ignored) {}

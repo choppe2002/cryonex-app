@@ -74,8 +74,11 @@
 -keep class com.main.CryonexFirewallService { *; }
 -keep class com.main.FirewallRuleStore { *; }
 -keep class com.main.PacketShieldStore { *; }
+-keep class com.main.ShieldRulesStore { *; }
 -keep class com.main.RootIptablesFirewall { *; }
 -keep class com.main.RootPacketShield { *; }
+-keep class com.main.RootShieldToolkit { *; }
+-keep class com.main.LiveTelemetry { *; }
 
 # Strip verbose debug log calls in release builds
 -assumenosideeffects class android.util.Log {

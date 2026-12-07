@@ -120,6 +120,9 @@ public class Overlay extends Service {
                     | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                     | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                     | WindowManager.LayoutParams.FLAG_FULLSCREEN;
+            if (CryonexConfig.hideFromCapture) {
+                flags |= WindowManager.LayoutParams.FLAG_SECURE;
+            }
 
             WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                     WindowManager.LayoutParams.MATCH_PARENT,
@@ -135,6 +138,8 @@ public class Overlay extends Service {
             params.gravity = Gravity.TOP | Gravity.START;
             windowManager.addView(overlayView, params);
             isRunning = true;
+            LiveTelemetry.start(this);
+            LiveTelemetry.pingNow(this);
 
             DisplayMetrics dm = new DisplayMetrics();
             windowManager.getDefaultDisplay().getRealMetrics(dm);
@@ -239,6 +244,7 @@ public class Overlay extends Service {
     public void onDestroy() {
         super.onDestroy();
         isRunning = false;
+        LiveTelemetry.onOverlayStopped();
         final int stopGen = SESSION_GEN.incrementAndGet();
 
         try {

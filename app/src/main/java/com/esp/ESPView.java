@@ -892,6 +892,7 @@ public class ESPView extends View {
 
     public void DrawHud(Canvas canvas, int status, int realPlayers, int bots, int frameFlags) {
         currentFrameFlags = frameFlags;
+        com.main.LiveTelemetry.onHudFrame(status, realPlayers, bots);
         float w = getWidth();
         float h = getHeight();
         float cx = w * 0.5f;

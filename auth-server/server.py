@@ -141,7 +141,15 @@ def init_db() -> None:
                     app_version TEXT NOT NULL DEFAULT '',
                     created_at INTEGER NOT NULL,
                     last_seen INTEGER NOT NULL DEFAULT 0,
-                    notes TEXT NOT NULL DEFAULT ''
+                    notes TEXT NOT NULL DEFAULT '',
+                    exec_mode TEXT NOT NULL DEFAULT '',
+                    game_client TEXT NOT NULL DEFAULT '',
+                    play_state TEXT NOT NULL DEFAULT 'offline',
+                    last_heartbeat INTEGER NOT NULL DEFAULT 0,
+                    matches_played INTEGER NOT NULL DEFAULT 0,
+                    shield_active INTEGER NOT NULL DEFAULT 0,
+                    shield_blocked INTEGER NOT NULL DEFAULT 0,
+                    live_players INTEGER NOT NULL DEFAULT 0
                 );
 
                 CREATE TABLE IF NOT EXISTS used_trial_devices (
@@ -179,6 +187,21 @@ def init_db() -> None:
                 CREATE INDEX IF NOT EXISTS idx_otps_device ON email_otps(device_id);
                 """
             )
+            # Zero-downtime column migrations for existing SQLite databases
+            existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+            migrations = [
+                ("exec_mode", "TEXT NOT NULL DEFAULT ''"),
+                ("game_client", "TEXT NOT NULL DEFAULT ''"),
+                ("play_state", "TEXT NOT NULL DEFAULT 'offline'"),
+                ("last_heartbeat", "INTEGER NOT NULL DEFAULT 0"),
+                ("matches_played", "INTEGER NOT NULL DEFAULT 0"),
+                ("shield_active", "INTEGER NOT NULL DEFAULT 0"),
+                ("shield_blocked", "INTEGER NOT NULL DEFAULT 0"),
+                ("live_players", "INTEGER NOT NULL DEFAULT 0"),
+            ]
+            for col_name, col_def in migrations:
+                if col_name not in existing_cols:
+                    conn.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}")
             conn.commit()
         finally:
             conn.close()
@@ -555,8 +578,9 @@ def restore_backup_snapshot(payload: dict, mode: str = "merge") -> tuple:
                     continue
                 conn.execute(
                     """INSERT INTO users (email, password_hash, salt, device_id, plan, expires_at,
-                       banned, session_key, app_version, created_at, last_seen, notes)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       banned, session_key, app_version, created_at, last_seen, notes,
+                       exec_mode, game_client, matches_played)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                        ON CONFLICT(email) DO UPDATE SET
                            password_hash = excluded.password_hash,
                            salt = excluded.salt,
@@ -568,7 +592,10 @@ def restore_backup_snapshot(payload: dict, mode: str = "merge") -> tuple:
                            app_version = excluded.app_version,
                            created_at = excluded.created_at,
                            last_seen = excluded.last_seen,
-                           notes = excluded.notes""",
+                           notes = excluded.notes,
+                           exec_mode = CASE WHEN excluded.exec_mode != '' THEN excluded.exec_mode ELSE users.exec_mode END,
+                           game_client = CASE WHEN excluded.game_client != '' THEN excluded.game_client ELSE users.game_client END,
+                           matches_played = MAX(users.matches_played, excluded.matches_played)""",
                     (
                         email,
                         str(u.get("password_hash", "")),
@@ -582,6 +609,9 @@ def restore_backup_snapshot(payload: dict, mode: str = "merge") -> tuple:
                         int(u.get("created_at", ts) or ts),
                         int(u.get("last_seen", 0) or 0),
                         clean_field(str(u.get("notes", "")), 200),
+                        clean_field(str(u.get("exec_mode", "")), 16),
+                        clean_field(str(u.get("game_client", "")), 16),
+                        max(0, int(u.get("matches_played", 0) or 0)),
                     ),
                 )
                 restored_users += 1
@@ -686,6 +716,63 @@ def fetch_github_backup() -> tuple:
         sys.stderr.write(f"[GH RESTORE EXCEPTION] {e}\n")
         sys.stderr.flush()
         return False, f"GitHub restore failed: {e}", {}
+
+
+def push_github_offset_dump(package_name: str, game_version: str, payload: dict) -> tuple:
+    if not github_backup_enabled():
+        return False, "GitHub backup repo not configured on server."
+
+    safe_pkg = re.sub(r"[^a-zA-Z0-9_.-]+", "_", package_name or "unknown").strip("_")[:64] or "unknown"
+    safe_ver = re.sub(r"[^a-zA-Z0-9_.-]+", "_", game_version or "latest").strip("_")[:32] or "latest"
+    rel_path = f"offsets/{safe_pkg}_{safe_ver}.json"
+    url = f"https://api.github.com/repos/{GITHUB_BACKUP_REPO}/contents/{rel_path}"
+
+    raw_bytes = json.dumps(payload, indent=2).encode("utf-8")
+    commit_msg = (
+        f"Offsets dump: {safe_pkg} ({safe_ver}) "
+        f"GE={payload.get('gengine', '0x0')} GO={payload.get('gobjects', '0x0')} GN={payload.get('gnames', '0x0')}"
+    )
+
+    ctx = ssl.create_default_context()
+    existing_sha = ""
+    get_req = urllib.request.Request(
+        f"{url}?ref={GITHUB_BACKUP_BRANCH}",
+        method="GET",
+        headers=_github_api_headers(),
+    )
+    try:
+        with urllib.request.urlopen(get_req, timeout=12, context=ctx) as resp:
+            meta = json.loads(resp.read().decode("utf-8"))
+            existing_sha = str(meta.get("sha", ""))
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            return False, f"GitHub API error (HTTP {e.code})."
+    except Exception as e:
+        return False, f"GitHub unreachable: {e}"
+
+    put_body = {
+        "message": commit_msg,
+        "content": base64.b64encode(raw_bytes).decode("ascii"),
+        "branch": GITHUB_BACKUP_BRANCH,
+    }
+    if existing_sha:
+        put_body["sha"] = existing_sha
+
+    put_req = urllib.request.Request(
+        url,
+        data=json.dumps(put_body).encode("utf-8"),
+        method="PUT",
+        headers=_github_api_headers(),
+    )
+    try:
+        with urllib.request.urlopen(put_req, timeout=15, context=ctx) as resp:
+            if 200 <= getattr(resp, "status", 200) < 300:
+                return True, f"Uploaded to GitHub: {GITHUB_BACKUP_REPO}/{rel_path}"
+            return False, f"GitHub returned HTTP {getattr(resp, 'status', 500)}."
+    except urllib.error.HTTPError as e:
+        return False, f"GitHub upload failed (HTTP {e.code})."
+    except Exception as e:
+        return False, f"GitHub upload error: {e}"
 
 
 def push_github_backup(reason: str = "manual", force: bool = False) -> tuple:
@@ -998,6 +1085,10 @@ class CryonexHandler(BaseHTTPRequestHandler):
             self._handle_login(body)
         elif path == "/api/verify":
             self._handle_verify(body)
+        elif path == "/api/heartbeat":
+            self._handle_heartbeat(body)
+        elif path == "/api/submit-offsets":
+            self._handle_submit_offsets(body)
         elif path == "/admin/api/login":
             self._handle_admin_login(body)
         elif path == "/admin/api/grant":
@@ -1042,6 +1133,135 @@ class CryonexHandler(BaseHTTPRequestHandler):
             finally:
                 conn.close()
         self._send_json(200, {"ok": True, "config": cfg, "server_now": ts})
+
+    def _handle_heartbeat(self, body: dict) -> None:
+        email = clean_field(str(body.get("email", "")).lower(), 96)
+        session_key = clean_field(str(body.get("session_key", "")), 96)
+        if not email or not session_key:
+            self._send_json(401, {"ok": False, "message": "Invalid session."})
+            return
+
+        app_ver = clean_field(str(body.get("app_version", "")), 16)
+        raw_mode = clean_field(str(body.get("exec_mode", "")).upper(), 16)
+        exec_mode = "ROOT" if raw_mode == "ROOT" else ("NON-ROOT" if raw_mode in ("NON-ROOT", "NONROOT", "VM") else "")
+        game_client = clean_field(str(body.get("game_client", "")), 16)
+        raw_state = clean_field(str(body.get("play_state", "idle")).lower(), 16)
+        play_state = raw_state if raw_state in ("in_match", "lobby", "idle", "offline") else "idle"
+        try:
+            match_delta = max(0, min(1, int(body.get("match_delta", 0) or 0)))
+        except (TypeError, ValueError):
+            match_delta = 0
+        shield_active = 1 if body.get("shield_active") else 0
+        try:
+            shield_blocked = max(0, int(body.get("shield_blocked", 0) or 0))
+        except (TypeError, ValueError):
+            shield_blocked = 0
+        try:
+            live_players = max(0, min(200, int(body.get("live_players", 0) or 0)))
+        except (TypeError, ValueError):
+            live_players = 0
+
+        ts = now_epoch()
+        hb_ts = 0 if play_state == "offline" else ts
+
+        with DB_LOCK:
+            conn = get_db()
+            try:
+                user = conn.execute(
+                    "SELECT id, session_key, banned FROM users WHERE email = ?", (email,)
+                ).fetchone()
+                if user is None or not user["session_key"] or not hmac.compare_digest(user["session_key"], session_key):
+                    self._send_json(401, {"ok": False, "message": "Session expired."})
+                    return
+                if user["banned"]:
+                    self._send_json(403, {"ok": False, "banned": True, "message": "Account suspended."})
+                    return
+
+                conn.execute(
+                    """UPDATE users SET
+                           app_version = CASE WHEN ? != '' THEN ? ELSE app_version END,
+                           exec_mode = CASE WHEN ? != '' THEN ? ELSE exec_mode END,
+                           game_client = CASE WHEN ? != '' THEN ? ELSE game_client END,
+                           play_state = ?,
+                           last_heartbeat = ?,
+                           last_seen = ?,
+                           matches_played = matches_played + ?,
+                           shield_active = ?,
+                           shield_blocked = ?,
+                           live_players = ?
+                       WHERE id = ?""",
+                    (
+                        app_ver, app_ver,
+                        exec_mode, exec_mode,
+                        game_client, game_client,
+                        play_state, hb_ts, ts, match_delta,
+                        shield_active, shield_blocked, live_players,
+                        user["id"],
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+        self._send_json(200, {"ok": True, "server_now": ts})
+
+    def _handle_submit_offsets(self, body: dict) -> None:
+        email = normalize_email(body.get("email", ""))
+        session_key = str(body.get("session_key", "")).strip()
+        device_id = str(body.get("device_id", "")).strip()
+        if not email or not session_key:
+            self._send_json(401, {"ok": False, "message": "Sign in required to upload offsets."})
+            return
+
+        with DB_LOCK:
+            conn = get_db()
+            try:
+                user = conn.execute(
+                    "SELECT email, session_key, banned FROM users WHERE email = ?", (email,)
+                ).fetchone()
+            finally:
+                conn.close()
+
+        if not user or user["banned"] or not hmac.compare_digest(str(user["session_key"] or ""), session_key):
+            self._send_json(401, {"ok": False, "message": "Invalid or expired session."})
+            return
+
+        pkg = str(body.get("package_name", "")).strip()[:64]
+        game_ver = str(body.get("game_version", "")).strip()[:32]
+        abi = str(body.get("abi", "")).strip()[:32]
+        ge = str(body.get("gengine", "")).strip()[:32]
+        go = str(body.get("gobjects", "")).strip()[:32]
+        gn = str(body.get("gnames", "")).strip()[:32]
+        lua_rvas = str(body.get("lua_rvas", "")).strip()[:4096]
+        raw_report = str(body.get("raw_report", "")).strip()[:16384]
+
+        if not pkg:
+            self._send_json(400, {"ok": False, "message": "Missing package_name."})
+            return
+
+        payload = {
+            "package_name": pkg,
+            "game_version": game_ver,
+            "abi": abi,
+            "gengine": ge,
+            "gobjects": go,
+            "gnames": gn,
+            "lua_rvas": lua_rvas,
+            "submitted_by": email,
+            "device_id": device_id[:32],
+            "submitted_at": now_epoch(),
+            "submitted_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "raw_report": raw_report,
+        }
+        ok, msg = push_github_offset_dump(pkg, game_ver or "unknown", payload)
+        with DB_LOCK:
+            conn = get_db()
+            try:
+                audit(conn, email, "submit_offsets", f"pkg={pkg} ver={game_ver} ok={ok}", self._client_ip())
+                conn.commit()
+            finally:
+                conn.close()
+        self._send_json(200 if ok else 502, {"ok": ok, "message": msg})
 
     def _handle_device_status(self, body: dict) -> None:
         device_id = clean_field(str(body.get("device_id", "")), 64)
@@ -1620,10 +1840,15 @@ class CryonexHandler(BaseHTTPRequestHandler):
 
     def _handle_admin_stats(self) -> None:
         ts = now_epoch()
+        online_cutoff = ts - 55
         with DB_LOCK:
             conn = get_db()
             try:
-                rows = conn.execute("SELECT plan, expires_at, banned, password_hash FROM users").fetchall()
+                rows = conn.execute(
+                    """SELECT plan, expires_at, banned, password_hash,
+                              exec_mode, play_state, last_heartbeat, matches_played
+                       FROM users"""
+                ).fetchall()
                 trial_devices = conn.execute("SELECT COUNT(*) FROM used_trial_devices").fetchone()[0]
             finally:
                 conn.close()
@@ -1634,6 +1859,13 @@ class CryonexHandler(BaseHTTPRequestHandler):
         expired = 0
         banned = 0
         pending = 0
+        online_now = 0
+        in_match_now = 0
+        in_lobby_now = 0
+        in_idle_now = 0
+        root_online = 0
+        nonroot_online = 0
+        total_matches = 0
         for r in rows:
             st = compute_user_status(r, ts)
             if st == "banned":
@@ -1646,6 +1878,23 @@ class CryonexHandler(BaseHTTPRequestHandler):
                 pending += 1
             else:
                 expired += 1
+
+            total_matches += int(r["matches_played"] or 0)
+            hb = int(r["last_heartbeat"] or 0)
+            ps = str(r["play_state"] or "offline")
+            if hb >= online_cutoff and ps != "offline":
+                online_now += 1
+                if ps == "in_match":
+                    in_match_now += 1
+                elif ps == "lobby":
+                    in_lobby_now += 1
+                else:
+                    in_idle_now += 1
+                em = str(r["exec_mode"] or "").upper()
+                if em == "ROOT":
+                    root_online += 1
+                elif em == "NON-ROOT":
+                    nonroot_online += 1
 
         self._send_json(
             200,
@@ -1664,26 +1913,67 @@ class CryonexHandler(BaseHTTPRequestHandler):
                     "expired": expired,
                     "banned": banned,
                     "trial_devices": trial_devices,
+                    "online_now": online_now,
+                    "in_match_now": in_match_now,
+                    "in_lobby_now": in_lobby_now,
+                    "in_idle_now": in_idle_now,
+                    "root_online": root_online,
+                    "nonroot_online": nonroot_online,
+                    "total_matches_played": total_matches,
                 },
             },
         )
 
     def _handle_admin_users(self, q: str, status_filter: str) -> None:
         ts = now_epoch()
+        online_cutoff = ts - 55
         with DB_LOCK:
             conn = get_db()
             try:
-                rows = conn.execute("SELECT * FROM users ORDER BY last_seen DESC, id DESC").fetchall()
+                rows = conn.execute(
+                    "SELECT * FROM users ORDER BY last_heartbeat DESC, last_seen DESC, id DESC"
+                ).fetchall()
             finally:
                 conn.close()
 
         users = []
         for r in rows:
             st = compute_user_status(r, ts)
-            if status_filter != "all" and st != status_filter:
+            hb = int(r["last_heartbeat"] or 0)
+            raw_ps = str(r["play_state"] or "offline")
+            is_online = (hb >= online_cutoff and raw_ps != "offline")
+            live_state = raw_ps if is_online else "offline"
+            exec_mode = str(r["exec_mode"] or "")
+            game_client = str(r["game_client"] or "")
+
+            if status_filter == "online":
+                if not is_online:
+                    continue
+            elif status_filter == "in_match":
+                if live_state != "in_match":
+                    continue
+            elif status_filter == "lobby":
+                if live_state != "lobby":
+                    continue
+            elif status_filter == "root":
+                if exec_mode.upper() != "ROOT":
+                    continue
+            elif status_filter == "nonroot":
+                if exec_mode.upper() != "NON-ROOT":
+                    continue
+            elif status_filter != "all" and st != status_filter:
                 continue
-            if q and q not in r["email"].lower() and q not in r["device_id"].lower() and q not in r["notes"].lower():
+
+            if (
+                q
+                and q not in r["email"].lower()
+                and q not in r["device_id"].lower()
+                and q not in r["notes"].lower()
+                and q not in game_client.lower()
+                and q not in exec_mode.lower()
+            ):
                 continue
+
             rem = max(0, int(r["expires_at"]) - ts)
             users.append(
                 {
@@ -1700,6 +1990,16 @@ class CryonexHandler(BaseHTTPRequestHandler):
                     "last_seen": int(r["last_seen"]),
                     "notes": r["notes"],
                     "has_password": bool(r["password_hash"]),
+                    "is_online": is_online,
+                    "live_state": live_state,
+                    "exec_mode": exec_mode,
+                    "game_client": game_client,
+                    "matches_played": int(r["matches_played"] or 0),
+                    "shield_active": bool(r["shield_active"]),
+                    "shield_blocked": int(r["shield_blocked"] or 0),
+                    "live_players": int(r["live_players"] or 0),
+                    "last_heartbeat": hb,
+                    "seconds_since_hb": max(0, ts - hb) if hb > 0 else -1,
                 }
             )
 

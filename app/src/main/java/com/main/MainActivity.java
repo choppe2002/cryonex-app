@@ -28,6 +28,7 @@ import com.cryonex.app.BuildConfig;
 import com.cryonex.app.R;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -57,17 +58,18 @@ public class MainActivity extends AppCompatActivity {
     private Button btnGameBgmi;
     private Button btnGameVn;
     private Button btnGameTw;
-    private TextView txtFirewallTitle;
-    private TextView txtFirewallBadge;
-    private Switch swFirewall;
-    private TextView txtFirewallRules;
-    private TextView txtFirewallStats;
+    private TextView txtShieldBadge;
+    private Switch swCryonexShield;
+    private TextView txtShieldModeInfo;
+    private LinearLayout rowShieldBlocked;
+    private TextView txtShieldTotalBlocked;
+    private TextView txtShieldSubStatus;
     private Button btnFirewallRules;
-    private TextView txtPacketShieldBadge;
-    private Switch swPacketShield;
-    private TextView txtPacketShieldRules;
-    private TextView txtPacketShieldStats;
     private Button btnPacketShieldRules;
+    private Button btnIpDomainRules;
+    private Button btnLiveSockets;
+    private Button btnEnvHealth;
+    private Button btnCleanLogs;
     private TextView btnDumpOffsets;
     private TextView txtRoot;
     private TextView txtPubgLabel;
@@ -130,17 +132,18 @@ public class MainActivity extends AppCompatActivity {
         btnGameBgmi = findViewById(R.id.btnGameBgmi);
         btnGameVn = findViewById(R.id.btnGameVn);
         btnGameTw = findViewById(R.id.btnGameTw);
-        txtFirewallTitle = findViewById(R.id.txtFirewallTitle);
-        txtFirewallBadge = findViewById(R.id.txtFirewallBadge);
-        swFirewall = findViewById(R.id.swFirewall);
-        txtFirewallRules = findViewById(R.id.txtFirewallRules);
-        txtFirewallStats = findViewById(R.id.txtFirewallStats);
+        txtShieldBadge = findViewById(R.id.txtShieldBadge);
+        swCryonexShield = findViewById(R.id.swCryonexShield);
+        txtShieldModeInfo = findViewById(R.id.txtShieldModeInfo);
+        rowShieldBlocked = findViewById(R.id.rowShieldBlocked);
+        txtShieldTotalBlocked = findViewById(R.id.txtShieldTotalBlocked);
+        txtShieldSubStatus = findViewById(R.id.txtShieldSubStatus);
         btnFirewallRules = findViewById(R.id.btnFirewallRules);
-        txtPacketShieldBadge = findViewById(R.id.txtPacketShieldBadge);
-        swPacketShield = findViewById(R.id.swPacketShield);
-        txtPacketShieldRules = findViewById(R.id.txtPacketShieldRules);
-        txtPacketShieldStats = findViewById(R.id.txtPacketShieldStats);
         btnPacketShieldRules = findViewById(R.id.btnPacketShieldRules);
+        btnIpDomainRules = findViewById(R.id.btnIpDomainRules);
+        btnLiveSockets = findViewById(R.id.btnLiveSockets);
+        btnEnvHealth = findViewById(R.id.btnEnvHealth);
+        btnCleanLogs = findViewById(R.id.btnCleanLogs);
         btnStart = findViewById(R.id.btnStart);
         Button btnStop = findViewById(R.id.btnStop);
         btnUpdateDaemon = findViewById(R.id.btnUpdateDaemon);
@@ -161,6 +164,7 @@ public class MainActivity extends AppCompatActivity {
             VirtualSpaceManager.stopAllVirtualGames();
             PacketShieldStore.clearLiveStats(this);
             final String curPkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
+            LiveTelemetry.sendOfflineAsync(this);
             new Thread(() -> {
                 RootIptablesFirewall.clear();
                 RootPacketShield.disarm(curPkg);
@@ -269,12 +273,19 @@ public class MainActivity extends AppCompatActivity {
             btnDumpOffsets.setOnClickListener(v -> runOffsetDumperAsync());
         }
 
-        swFirewall.setChecked(CryonexConfig.firewallEnabled);
-        swFirewall.setOnCheckedChangeListener((btn, isChecked) -> {
+        boolean shieldOn = CryonexConfig.firewallEnabled || CryonexConfig.packetShieldEnabled;
+        CryonexConfig.firewallEnabled = shieldOn;
+        CryonexConfig.packetShieldEnabled = shieldOn;
+        PacketShieldStore.syncNativeConfig(this, shieldOn);
+        swCryonexShield.setChecked(shieldOn);
+        swCryonexShield.setOnCheckedChangeListener((btn, isChecked) -> {
             CryonexConfig.firewallEnabled = isChecked;
+            CryonexConfig.packetShieldEnabled = isChecked;
             CryonexConfig.save(this);
+            syncPacketShieldConfigAll(isChecked, true);
             if (selectedMode == CryonexConfig.MODE_ROOT) {
                 if (isChecked) {
+                    if (CryonexFirewallService.isRunning) stopFirewallService();
                     applyRootIptablesFirewallAsync(false);
                 } else {
                     clearRootIptablesFirewallAsync();
@@ -284,21 +295,17 @@ public class MainActivity extends AppCompatActivity {
                     requestStartFirewall(false, selectedMode);
                 } else {
                     stopFirewallService();
-                    refreshFirewallCard();
+                    refreshUnifiedShieldCard();
                 }
             }
         });
+        rowShieldBlocked.setOnClickListener(v -> showShieldBlockedDialog());
         btnFirewallRules.setOnClickListener(v -> showFirewallRulesDialog());
-
-        PacketShieldStore.syncNativeConfig(this, CryonexConfig.packetShieldEnabled);
-        swPacketShield.setChecked(CryonexConfig.packetShieldEnabled);
-        swPacketShield.setOnCheckedChangeListener((btn, isChecked) -> {
-            CryonexConfig.packetShieldEnabled = isChecked;
-            CryonexConfig.save(this);
-            syncPacketShieldConfigAll(isChecked, true);
-            refreshPacketShieldCard();
-        });
         btnPacketShieldRules.setOnClickListener(v -> showPacketShieldRulesDialog());
+        if (btnIpDomainRules != null) btnIpDomainRules.setOnClickListener(v -> showIpDomainRulesDialog());
+        if (btnLiveSockets != null) btnLiveSockets.setOnClickListener(v -> showLiveSocketsDialog());
+        if (btnEnvHealth != null) btnEnvHealth.setOnClickListener(v -> showEnvHealthDialog());
+        if (btnCleanLogs != null) btnCleanLogs.setOnClickListener(v -> runCleanLogsAsync());
 
         btnNonRootGuide.setOnClickListener(v -> showNonRootGuideDialog());
 
@@ -343,7 +350,9 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        // Sync remote Admin lock controls + silently check GitHub Releases for newer APK
+        // Sync remote Admin lock controls + start live telemetry + silently check GitHub Releases for newer APK
+        LiveTelemetry.start(this);
+        LiveTelemetry.pingNow(this);
         refreshRemoteConfigAsync();
         AppUpdater.checkForUpdate(this, true);
     }
@@ -843,7 +852,9 @@ public class MainActivity extends AppCompatActivity {
         } else {
             startService(i);
         }
-        txtFirewallBadge.postDelayed(this::refreshFirewallCard, 250L);
+        if (txtShieldBadge != null) {
+            txtShieldBadge.postDelayed(this::refreshUnifiedShieldCard, 250L);
+        }
     }
 
     private void stopFirewallService() {
@@ -882,54 +893,169 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void refreshFirewallCard() {
-        if (txtFirewallBadge == null || txtFirewallRules == null || txtFirewallStats == null) return;
-        List<FirewallRuleStore.PortRule> rules = FirewallRuleStore.loadRules(this);
-        txtFirewallRules.setText(FirewallRuleStore.summarizeRules(rules));
+        refreshUnifiedShieldCard();
+    }
 
+    private void refreshPacketShieldCard() {
+        refreshUnifiedShieldCard();
+    }
+
+    private void refreshUnifiedShieldCard() {
+        if (txtShieldBadge == null || txtShieldTotalBlocked == null || txtShieldSubStatus == null) return;
+
+        boolean shieldOn = CryonexConfig.firewallEnabled || CryonexConfig.packetShieldEnabled;
         boolean isRoot = (selectedMode == CryonexConfig.MODE_ROOT);
-        if (txtFirewallTitle != null) {
-            txtFirewallTitle.setText(isRoot ? "TCP PORT FIREWALL (IPTABLES)" : "TCP PORT FIREWALL (VPN)");
+
+        if (txtShieldModeInfo != null) {
+            txtShieldModeInfo.setText(isRoot
+                    ? "Root: L3 IP • L4 TCP/UDP • L6 SNI • L7 DNS & Lua"
+                    : "Non-Root: L3 IP • L4 TCP/UDP • L6 SNI • L7 DNS & Lua");
         }
 
-        if (isRoot) {
-            if (RootIptablesFirewall.isRunning.get()) {
-                txtFirewallBadge.setText("● IPTABLES");
-                txtFirewallBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
-                txtFirewallStats.setText(String.format(Locale.US, "Kernel Blocked: %d • Allowed: %d (UID %d)",
-                        RootIptablesFirewall.blockedPackets.get(),
-                        RootIptablesFirewall.allowedPackets.get(),
-                        RootIptablesFirewall.activeUid));
-                new Thread(() -> {
-                    RootIptablesFirewall.refreshStats();
-                    runOnUiThread(() -> {
-                        if (isFinishing() || isDestroyed() || selectedMode != CryonexConfig.MODE_ROOT) return;
-                        if (RootIptablesFirewall.isRunning.get()) {
-                            txtFirewallStats.setText(String.format(Locale.US, "Kernel Blocked: %d • Allowed: %d (UID %d)",
-                                    RootIptablesFirewall.blockedPackets.get(),
-                                    RootIptablesFirewall.allowedPackets.get(),
-                                    RootIptablesFirewall.activeUid));
-                        }
-                    });
-                }).start();
-            } else {
-                txtFirewallBadge.setText(CryonexConfig.firewallEnabled ? "● READY" : "● OFF");
-                txtFirewallBadge.setTextColor(ContextCompat.getColor(this,
-                        CryonexConfig.firewallEnabled ? R.color.cx_accent : R.color.cx_muted));
-                txtFirewallStats.setText("Kernel iptables (no VPN icon) • Blocked: 0");
-            }
+        PacketShieldStore.LiveStats luaSt = isRoot
+                ? RootPacketShield.readLiveStats()
+                : PacketShieldStore.readLiveStats(this);
+
+        long l4Blocked = isRoot ? RootIptablesFirewall.blockedPackets.get() : CryonexFirewallService.blockedPackets.get();
+        long l4Allowed = isRoot ? RootIptablesFirewall.allowedPackets.get() : CryonexFirewallService.allowedPackets.get();
+        long l7Blocked = luaSt.blocked;
+        long totalBlocked = l4Blocked + l7Blocked;
+
+        txtShieldTotalBlocked.setText(String.format(Locale.US,
+                "Blocked: %d  (Ports: %d • Lua: %d)", totalBlocked, l4Blocked, l7Blocked));
+
+        if (!shieldOn) {
+            txtShieldBadge.setText("● OFF");
+            txtShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_muted));
+            txtShieldSubStatus.setText("Cryonex Shield OFF • Toggle switch to protect");
             return;
         }
 
-        txtFirewallStats.setText(String.format(Locale.US, "Blocked: %d • Allowed: %d",
-                CryonexFirewallService.blockedPackets.get(),
-                CryonexFirewallService.allowedPackets.get()));
-        if (CryonexFirewallService.isRunning) {
-            txtFirewallBadge.setText("● ACTIVE");
-            txtFirewallBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
+        boolean l4Active = isRoot ? RootIptablesFirewall.isRunning.get() : CryonexFirewallService.isRunning;
+        boolean l7Hooked = "HOOKED_NETUTIL".equals(luaSt.status);
+
+        if (l4Active || l7Hooked) {
+            txtShieldBadge.setText(isRoot ? "● ROOT ACTIVE" : "● SHIELD ACTIVE");
+            txtShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
+        } else if ("SYMBOLS_STRIPPED".equals(luaSt.status)) {
+            txtShieldBadge.setText("● NEED RVA");
+            txtShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_warn));
+        } else if (isRoot && RootPacketShield.isArmed.get()) {
+            txtShieldBadge.setText("● ROOT ARMED");
+            txtShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
         } else {
-            txtFirewallBadge.setText("● OFF");
-            txtFirewallBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_muted));
+            txtShieldBadge.setText("● READY");
+            txtShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
         }
+
+        String luaLabel;
+        if ("HOOKED_NETUTIL".equals(luaSt.status)) {
+            luaLabel = "Lua: HOOKED";
+        } else if ("HOOKED_VM".equals(luaSt.status)) {
+            luaLabel = "Lua: VM Attached";
+        } else if ("WAITING_LIB".equals(luaSt.status)) {
+            luaLabel = "Lua: Watching";
+        } else if ("SYMBOLS_STRIPPED".equals(luaSt.status)) {
+            luaLabel = "Lua: Need RVA";
+        } else if (isRoot && RootPacketShield.isArmed.get()) {
+            luaLabel = "Lua: Armed";
+        } else {
+            luaLabel = "Lua: Ready";
+        }
+
+        String lastInfo = (luaSt.lastBlocked != null && !luaSt.lastBlocked.isEmpty() && !"none".equals(luaSt.lastBlocked))
+                ? (" • Last: " + luaSt.lastBlocked)
+                : (" • Allowed: " + (l4Allowed + luaSt.allowed));
+        txtShieldSubStatus.setText(luaLabel + lastInfo + " • Tap to inspect");
+
+        // Async refresh kernel iptables counters in Root mode
+        if (isRoot && RootIptablesFirewall.isRunning.get()) {
+            new Thread(() -> {
+                RootIptablesFirewall.refreshStats();
+                PacketShieldStore.LiveStats freshLua = RootPacketShield.readLiveStats();
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || selectedMode != CryonexConfig.MODE_ROOT) return;
+                    long pBlk = RootIptablesFirewall.blockedPackets.get();
+                    long lBlk = freshLua.blocked;
+                    txtShieldTotalBlocked.setText(String.format(Locale.US,
+                            "Blocked: %d  (Ports: %d • Lua: %d)", pBlk + lBlk, pBlk, lBlk));
+                });
+            }).start();
+        }
+    }
+
+    private void showShieldBlockedDialog() {
+        final boolean isRoot = (selectedMode == CryonexConfig.MODE_ROOT);
+        new Thread(() -> {
+            if (isRoot && RootIptablesFirewall.isRunning.get()) {
+                RootIptablesFirewall.refreshStats();
+            }
+            PacketShieldStore.LiveStats luaSt = isRoot
+                    ? RootPacketShield.readLiveStats()
+                    : PacketShieldStore.readLiveStats(this);
+
+            long l4Blocked = isRoot ? RootIptablesFirewall.blockedPackets.get() : CryonexFirewallService.blockedPackets.get();
+            long l4Allowed = isRoot ? RootIptablesFirewall.allowedPackets.get() : CryonexFirewallService.allowedPackets.get();
+            long totalBlocked = l4Blocked + luaSt.blocked;
+
+            StringBuilder sb = new StringBuilder();
+            sb.append("Mode: ").append(isRoot ? "Root (Kernel iptables + LD_PRELOAD Lua)" : "Non-Root (VPN Firewall + Bcore Lua)").append('\n');
+            sb.append("Total Blocked: ").append(totalBlocked)
+              .append("  (Ports: ").append(l4Blocked)
+              .append(" | Lua: ").append(luaSt.blocked).append(")\n\n");
+
+            sb.append("=== BLOCKED PORTS (LAYER-4) ===\n");
+            List<String> portHits = isRoot
+                    ? RootIptablesFirewall.getBlockedSummary()
+                    : CryonexFirewallService.getBlockedPortSummary();
+            if (portHits.isEmpty()) {
+                sb.append("No blocked port hits recorded yet.\n");
+            } else {
+                for (String line : portHits) sb.append("• ").append(line).append('\n');
+            }
+            if (!isRoot) {
+                List<String> recent = CryonexFirewallService.getRecentBlockedEvents();
+                if (!recent.isEmpty()) {
+                    sb.append("\nRecent Blocked Connections:\n");
+                    int lim = Math.min(recent.size(), 15);
+                    for (int i = 0; i < lim; i++) sb.append("  ").append(recent.get(i)).append('\n');
+                }
+            }
+            sb.append("Allowed Port Hits: ").append(l4Allowed).append("\n\n");
+
+            sb.append("=== BLOCKED LUA PACKETS (LAYER-7) ===\n");
+            sb.append("Status: ").append(luaSt.status).append(" (").append(luaSt.module).append(")\n");
+            if (luaSt.blockedItems.isEmpty()) {
+                if (luaSt.blocked > 0 && luaSt.lastBlocked != null && !"none".equals(luaSt.lastBlocked)) {
+                    sb.append("• ").append(luaSt.lastBlocked).append(" (").append(luaSt.blocked).append(" blocked)\n");
+                } else {
+                    sb.append("No blocked Lua NetUtil packets recorded yet.\n");
+                }
+            } else {
+                for (String item : luaSt.blockedItems) sb.append("• ").append(item).append('\n');
+            }
+            sb.append("Allowed Lua Packets: ").append(luaSt.allowed).append('\n');
+
+            final String msg = sb.toString();
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                refreshUnifiedShieldCard();
+                new AlertDialog.Builder(this)
+                        .setTitle("Cryonex Shield — Blocked Activity (" + totalBlocked + ")")
+                        .setMessage(msg)
+                        .setPositiveButton("Refresh", (d, w) -> showShieldBlockedDialog())
+                        .setNeutralButton("Copy Log", (d, w) -> {
+                            android.content.ClipboardManager cm =
+                                    (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                            if (cm != null) {
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("cryonex_shield_log", msg));
+                                Toast.makeText(this, "Shield log copied!", Toast.LENGTH_SHORT).show();
+                            }
+                        })
+                        .setNegativeButton("Close", null)
+                        .show();
+            });
+        }).start();
     }
 
     private void showFirewallRulesDialog() {
@@ -968,9 +1094,20 @@ public class MainActivity extends AppCompatActivity {
         box.setPadding(pad, pad / 2, pad, 0);
 
         EditText etPort = new EditText(this);
-        etPort.setHint("TCP Port (0 - 65535)");
+        etPort.setHint("Port (0 - 65535)");
         etPort.setInputType(InputType.TYPE_CLASS_NUMBER);
         box.addView(etPort);
+
+        RadioGroup rgProto = new RadioGroup(this);
+        rgProto.setOrientation(RadioGroup.HORIZONTAL);
+        RadioButton rbTcp = new RadioButton(this);
+        rbTcp.setText("TCP");
+        rbTcp.setChecked(true);
+        RadioButton rbUdp = new RadioButton(this);
+        rbUdp.setText("UDP");
+        rgProto.addView(rbTcp);
+        rgProto.addView(rbUdp);
+        box.addView(rgProto);
 
         RadioGroup rg = new RadioGroup(this);
         rg.setOrientation(RadioGroup.HORIZONTAL);
@@ -984,23 +1121,206 @@ public class MainActivity extends AppCompatActivity {
         box.addView(rg);
 
         new AlertDialog.Builder(this)
-                .setTitle("Add TCP Port Rule (WiFi + Mobile)")
+                .setTitle("Add Layer-4 TCP/UDP Port Rule")
                 .setView(box)
                 .setPositiveButton("Save", (d, w) -> {
                     try {
                         int port = Integer.parseInt(etPort.getText().toString().trim());
                         if (port < 0 || port > 65535) throw new NumberFormatException();
                         boolean deny = rbDeny.isChecked();
+                        String proto = rbUdp.isChecked() ? "udp" : "tcp";
                         FirewallRuleStore.addRule(this,
-                                new FirewallRuleStore.PortRule("tcp", port, !deny, !deny, deny));
+                                new FirewallRuleStore.PortRule(proto, port, !deny, !deny, deny));
                         reloadFirewallIfRunning();
-                        refreshFirewallCard();
+                        refreshUnifiedShieldCard();
                     } catch (Exception e) {
                         Toast.makeText(this, "Enter a valid port (0-65535)", Toast.LENGTH_SHORT).show();
                     }
                 })
                 .setNegativeButton("Cancel", null)
                 .show();
+    }
+
+    private void showIpDomainRulesDialog() {
+        final List<String> ips = ShieldRulesStore.loadBlockedIps(this);
+        final List<String> domains = ShieldRulesStore.loadBlockedDomains(this);
+        final List<String> items = new ArrayList<>();
+        final int ipCount = ips.size();
+        for (String ip : ips) items.add("L3 IP     " + ip);
+        for (String dom : domains) items.add("L6/7 SNI  " + dom);
+        if (items.isEmpty()) items.add("(No IP or Domain rules yet)");
+
+        new AlertDialog.Builder(this)
+                .setTitle("Layer-3 IP & Layer-6/7 TLS SNI / DNS Rules")
+                .setItems(items.toArray(new String[0]), (d, which) -> {
+                    if (ips.isEmpty() && domains.isEmpty()) return;
+                    final boolean isIp = which < ipCount;
+                    final String label = items.get(which);
+                    new AlertDialog.Builder(this)
+                            .setTitle("Remove Rule?")
+                            .setMessage("Delete " + label + "?")
+                            .setPositiveButton("Delete", (d2, w2) -> {
+                                if (isIp) ShieldRulesStore.removeBlockedIpAt(this, which);
+                                else ShieldRulesStore.removeBlockedDomainAt(this, which - ipCount);
+                                reloadFirewallIfRunning();
+                                refreshUnifiedShieldCard();
+                            })
+                            .setNegativeButton("Cancel", null)
+                            .show();
+                })
+                .setPositiveButton("Add IP / Domain", (d, w) -> showAddIpOrDomainDialog())
+                .setNeutralButton("Privacy / Reset", (d, w) -> showShieldPrivacyOptionsDialog())
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void showAddIpOrDomainDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = Math.round(18 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad / 2, pad, 0);
+
+        RadioGroup rg = new RadioGroup(this);
+        rg.setOrientation(RadioGroup.HORIZONTAL);
+        RadioButton rbDom = new RadioButton(this);
+        rbDom.setText("Domain / TLS SNI");
+        rbDom.setChecked(true);
+        RadioButton rbIp = new RadioButton(this);
+        rbIp.setText("IP / CIDR");
+        rg.addView(rbDom);
+        rg.addView(rbIp);
+        box.addView(rg);
+
+        EditText etVal = new EditText(this);
+        etVal.setHint("e.g. crashsight.qq.com or 101.226.0.0/16");
+        etVal.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        box.addView(etVal);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Block Layer-3 IP or Layer-6/7 Domain")
+                .setView(box)
+                .setPositiveButton("Save", (d, w) -> {
+                    String val = etVal.getText().toString().trim();
+                    if (val.isEmpty()) return;
+                    if (rbIp.isChecked()) {
+                        if (!ShieldRulesStore.isValidIpOrCidr(val)) {
+                            Toast.makeText(this, "Enter a valid IPv4/IPv6 or CIDR (e.g. 1.2.3.4/24)", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        ShieldRulesStore.addBlockedIp(this, val);
+                    } else {
+                        ShieldRulesStore.addBlockedDomain(this, val);
+                    }
+                    reloadFirewallIfRunning();
+                    refreshUnifiedShieldCard();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showShieldPrivacyOptionsDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = Math.round(18 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad / 2, pad, 0);
+
+        final Switch swCapture = new Switch(this);
+        swCapture.setText("Hide overlay from screenshots & recording (FLAG_SECURE)");
+        swCapture.setChecked(CryonexConfig.hideFromCapture);
+        box.addView(swCapture);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Shield Privacy & Defaults")
+                .setView(box)
+                .setPositiveButton("Save", (d, w) -> {
+                    CryonexConfig.hideFromCapture = swCapture.isChecked();
+                    CryonexConfig.save(this);
+                    Toast.makeText(this, "Privacy setting saved (applies on next overlay start)", Toast.LENGTH_SHORT).show();
+                })
+                .setNeutralButton("Reset L3/L6 Defaults", (d, w) -> {
+                    ShieldRulesStore.resetDefaults(this);
+                    reloadFirewallIfRunning();
+                    Toast.makeText(this, "Default L3/L6/L7 rules restored", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showLiveSocketsDialog() {
+        if (!hasRoot && selectedMode != CryonexConfig.MODE_ROOT) {
+            AppUpdater.showBanner(this, "Live Socket Monitor requires Root mode", AppUpdater.BANNER_INFO);
+            return;
+        }
+        final String pkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
+        AppUpdater.showBanner(this, "Reading live game connections...", AppUpdater.BANNER_LOADING);
+        new Thread(() -> {
+            final List<RootShieldToolkit.SocketEntry> list = RootShieldToolkit.readLiveSockets(pkg);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (list.isEmpty()) {
+                    AppUpdater.showStyledMessageDialog(this, "Live Sockets",
+                            "No active remote connections found for " + pkg + ".\nLaunch the game first and try again.", false);
+                    return;
+                }
+                String[] labels = new String[list.size()];
+                for (int i = 0; i < list.size(); i++) labels[i] = list.get(i).formatDisplay();
+                new AlertDialog.Builder(this)
+                        .setTitle("Live Game Sockets (" + list.size() + ") — Tap to Block")
+                        .setItems(labels, (d, which) -> {
+                            final RootShieldToolkit.SocketEntry se = list.get(which);
+                            new AlertDialog.Builder(this)
+                                    .setTitle("Block Endpoint")
+                                    .setMessage(se.formatDisplay())
+                                    .setPositiveButton("Block Port :" + se.remotePort, (d2, w2) -> {
+                                        FirewallRuleStore.addRule(this,
+                                                new FirewallRuleStore.PortRule(se.proto.toLowerCase(Locale.US), se.remotePort, false, false, true));
+                                        reloadFirewallIfRunning();
+                                        refreshUnifiedShieldCard();
+                                        AppUpdater.showBanner(this, "Blocked " + se.proto + " :" + se.remotePort, AppUpdater.BANNER_SUCCESS);
+                                    })
+                                    .setNeutralButton("Block IP " + se.remoteIp, (d2, w2) -> {
+                                        ShieldRulesStore.addBlockedIp(this, se.remoteIp);
+                                        reloadFirewallIfRunning();
+                                        refreshUnifiedShieldCard();
+                                        AppUpdater.showBanner(this, "Blocked IP " + se.remoteIp, AppUpdater.BANNER_SUCCESS);
+                                    })
+                                    .setNegativeButton("Cancel", null)
+                                    .show();
+                        })
+                        .setPositiveButton("Refresh", (d, w) -> showLiveSocketsDialog())
+                        .setNegativeButton("Close", null)
+                        .show();
+            });
+        }).start();
+    }
+
+    private void showEnvHealthDialog() {
+        final String pkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
+        new Thread(() -> {
+            final String report = RootShieldToolkit.runSystemHealthCheck(this, pkg);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                new AlertDialog.Builder(this)
+                        .setTitle("Root Shield & System Health")
+                        .setMessage(report)
+                        .setPositiveButton("Clean Logs", (d, w) -> runCleanLogsAsync())
+                        .setNegativeButton("Close", null)
+                        .show();
+            });
+        }).start();
+    }
+
+    private void runCleanLogsAsync() {
+        final String pkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
+        AppUpdater.showBanner(this, "Cleaning local game logs & caches...", AppUpdater.BANNER_LOADING);
+        new Thread(() -> {
+            final String msg = RootShieldToolkit.cleanAppLogs(pkg);
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    AppUpdater.showBanner(this, msg, AppUpdater.BANNER_SUCCESS);
+                }
+            });
+        }).start();
     }
 
     private void reloadFirewallIfRunning() {
@@ -1032,67 +1352,9 @@ public class MainActivity extends AppCompatActivity {
                     }
                 }
                 runOnUiThread(() -> {
-                    if (!isFinishing() && !isDestroyed()) refreshPacketShieldCard();
+                    if (!isFinishing() && !isDestroyed()) refreshUnifiedShieldCard();
                 });
             }).start();
-        }
-    }
-
-    private void refreshPacketShieldCard() {
-        if (txtPacketShieldBadge == null || txtPacketShieldRules == null || txtPacketShieldStats == null) return;
-        List<String> rules = PacketShieldStore.loadRules(this);
-        boolean exact = PacketShieldStore.isExactMatch(this);
-        txtPacketShieldRules.setText(PacketShieldStore.summarizeRules(rules) + (exact ? " • EXACT" : " • CONTAINS"));
-
-        if (!CryonexConfig.packetShieldEnabled) {
-            txtPacketShieldBadge.setText("● OFF");
-            txtPacketShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_muted));
-            txtPacketShieldStats.setText("Disabled (in-process Lua filter off)");
-            return;
-        }
-
-        boolean isRoot = (selectedMode == CryonexConfig.MODE_ROOT);
-        PacketShieldStore.LiveStats st = isRoot
-                ? RootPacketShield.readLiveStats()
-                : PacketShieldStore.readLiveStats(this);
-
-        if ("HOOKED_NETUTIL".equals(st.status)) {
-            txtPacketShieldBadge.setText("● HOOKED");
-            txtPacketShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
-        } else if ("HOOKED_VM".equals(st.status)) {
-            txtPacketShieldBadge.setText("● VM ATTACHED");
-            txtPacketShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
-        } else if ("WAITING_LIB".equals(st.status)) {
-            txtPacketShieldBadge.setText("● WATCHING");
-            txtPacketShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
-        } else if ("SYMBOLS_STRIPPED".equals(st.status)) {
-            txtPacketShieldBadge.setText("● NEED RVA");
-            txtPacketShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_warn));
-        } else if (isRoot && RootPacketShield.isArmed.get()) {
-            txtPacketShieldBadge.setText("● ROOT ARMED");
-            txtPacketShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
-        } else {
-            txtPacketShieldBadge.setText("● ARMED");
-            txtPacketShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
-        }
-
-        if ("SYMBOLS_STRIPPED".equals(st.status)) {
-            txtPacketShieldStats.setText("Stripped " + st.module + " • Tap OFFSETS or set RVAs in PACKET RULES");
-        } else if ("HOOKED_NETUTIL".equals(st.status) || st.blocked > 0 || st.allowed > 0) {
-            String lastPart = (st.lastBlocked != null && !st.lastBlocked.isEmpty() && !"none".equals(st.lastBlocked))
-                    ? (" • Last: " + st.lastBlocked) : "";
-            txtPacketShieldStats.setText(String.format(Locale.US, "Blocked: %d • Allowed: %d%s",
-                    st.blocked, st.allowed, lastPart));
-        } else if ("HOOKED_VM".equals(st.status)) {
-            txtPacketShieldStats.setText("VM attached (" + st.module + ") • Waiting for NetUtil...");
-        } else if ("WAITING_LIB".equals(st.status)) {
-            txtPacketShieldStats.setText("Watching game process for libUE4.so / Lua runtime...");
-        } else if (isRoot && RootPacketShield.isArmed.get()) {
-            txtPacketShieldStats.setText("Root LD_PRELOAD armed • Launch " + CryonexConfig.getGameLabel(selectedGame) + " to attach");
-        } else if (isRoot) {
-            txtPacketShieldStats.setText("Root LD_PRELOAD ready • Tap START to arm");
-        } else {
-            txtPacketShieldStats.setText("Armed for Non-Root launch • Blocked: 0");
         }
     }
 
@@ -1222,7 +1484,15 @@ public class MainActivity extends AppCompatActivity {
         final int gameId = selectedGame;
         final boolean useRoot = (selectedMode == CryonexConfig.MODE_ROOT) || hasRoot;
 
-        Toast.makeText(this, "Scanning running game offsets & Lua symbols...", Toast.LENGTH_SHORT).show();
+        // Sleek Cyber-Dark animated progress modal (matching Cryonex OTA updater style)
+        final AppUpdater.StyledProgressHandle prog = AppUpdater.showStyledProgressDialog(
+                this,
+                "Cryonex Game Sync",
+                CryonexConfig.getGameLabel(selectedGame),
+                "Checking game version, please wait...",
+                false,
+                null);
+
         new Thread(() -> {
             StringBuilder sb = new StringBuilder();
             Process p = null;
@@ -1244,48 +1514,107 @@ public class MainActivity extends AppCompatActivity {
                     }
                 }
                 p.waitFor();
-            } catch (Throwable t) {
-                sb.append("Scanner error: ").append(t.getMessage());
+            } catch (Throwable ignored) {
             } finally {
                 if (p != null) {
                     try { p.destroy(); } catch (Throwable ignored) {}
                 }
             }
 
-            final String report = sb.length() > 0 ? sb.toString() : "No output from offset scanner.";
+            final String report = sb.toString();
             StringBuilder rvaLines = new StringBuilder();
+            String parsedPkg = gamePkg;
+            String parsedGe = "", parsedGo = "", parsedGn = "";
             for (String line : report.split("\n")) {
                 String t = line.trim();
                 if (t.startsWith("rva_lua_")) {
                     if (rvaLines.length() > 0) rvaLines.append('\n');
                     rvaLines.append(t);
+                } else if (t.startsWith("CX_OFFSET_PKG=")) {
+                    parsedPkg = t.substring("CX_OFFSET_PKG=".length()).trim();
+                } else if (t.startsWith("CX_OFFSET_GENGINE=")) {
+                    parsedGe = t.substring("CX_OFFSET_GENGINE=".length()).trim();
+                } else if (t.startsWith("CX_OFFSET_GOBJECTS=")) {
+                    parsedGo = t.substring("CX_OFFSET_GOBJECTS=".length()).trim();
+                } else if (t.startsWith("CX_OFFSET_GNAMES=")) {
+                    parsedGn = t.substring("CX_OFFSET_GNAMES=".length()).trim();
                 }
             }
+
+            final boolean dumpOk = !parsedGe.isEmpty() && !"0x00000000".equalsIgnoreCase(parsedGe)
+                    && !parsedGo.isEmpty() && !"0x00000000".equalsIgnoreCase(parsedGo)
+                    && !parsedGn.isEmpty() && !"0x00000000".equalsIgnoreCase(parsedGn);
+
+            if (!dumpOk) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    prog.dismissSafe();
+                    AppUpdater.showStyledMessageDialog(
+                            this,
+                            "Game Not Detected",
+                            "Launch the game first (Lobby or Training Ground) and try again.",
+                            false);
+                });
+                return;
+            }
+
             final String detectedRvas = rvaLines.toString();
+            if (!detectedRvas.isEmpty()) {
+                PacketShieldStore.setRvaOverrides(this, detectedRvas);
+                syncPacketShieldConfigAll(CryonexConfig.packetShieldEnabled, false);
+            }
+
+            String pkgVer = "unknown";
+            try {
+                PackageInfo pi = getPackageManager().getPackageInfo(parsedPkg, 0);
+                if (pi != null && pi.versionName != null) pkgVer = pi.versionName;
+            } catch (Throwable ignored) {}
+            final String fPkg = parsedPkg;
+            final String fVer = pkgVer;
+            final String fAbi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0)
+                    ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
+            final String fGe = parsedGe;
+            final String fGo = parsedGo;
+            final String fGn = parsedGn;
+
+            // Show "New version ready to play, please wait..." with animated glowing progress bar while uploading
+            final java.util.concurrent.atomic.AtomicBoolean uploadDone = new java.util.concurrent.atomic.AtomicBoolean(false);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                prog.titleView.setText("New Version Ready to Play");
+                prog.subtitleView.setText("New version ready to play, please wait...");
+                prog.setSmoothProgress(15);
+            });
+
+            Thread ticker = new Thread(() -> {
+                int pct = 15;
+                while (!uploadDone.get() && pct < 92) {
+                    try { Thread.sleep(160L); } catch (InterruptedException ignored) { break; }
+                    pct = Math.min(92, pct + 7);
+                    final int cur = pct;
+                    runOnUiThread(() -> {
+                        if (!isFinishing() && !isDestroyed() && prog.dialog.isShowing()) {
+                            prog.setSmoothProgress(cur);
+                        }
+                    });
+                }
+            });
+            ticker.start();
+
+            AuthManager.submitOffsetsToGitHub(this, fPkg, fVer, fAbi, fGe, fGo, fGn, detectedRvas, report);
+            uploadDone.set(true);
+            try { ticker.join(400L); } catch (InterruptedException ignored) {}
 
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
-                AlertDialog.Builder dlg = new AlertDialog.Builder(this)
-                        .setTitle("Live UE4 Offset & Lua Symbol Dump")
-                        .setMessage(report.length() > 3800 ? report.substring(0, 3800) + "\n..." : report)
-                        .setPositiveButton("Copy Report", (d, w) -> {
-                            android.content.ClipboardManager cm =
-                                    (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                            if (cm != null) {
-                                cm.setPrimaryClip(android.content.ClipData.newPlainText("cryonex_offsets", report));
-                                Toast.makeText(this, "Offset report copied!", Toast.LENGTH_SHORT).show();
-                            }
-                        })
-                        .setNegativeButton("Close", null);
-                if (!detectedRvas.isEmpty()) {
-                    dlg.setNeutralButton("Apply Lua RVAs", (d, w) -> {
-                        PacketShieldStore.setRvaOverrides(this, detectedRvas);
-                        syncPacketShieldConfigAll(CryonexConfig.packetShieldEnabled, false);
-                        refreshPacketShieldCard();
-                        Toast.makeText(this, "Lua RVAs applied to Packet Shield!", Toast.LENGTH_SHORT).show();
-                    });
-                }
-                dlg.show();
+                prog.setSmoothProgress(100);
+                prog.dismissSafe();
+                refreshUnifiedShieldCard();
+                AppUpdater.showStyledMessageDialog(
+                        this,
+                        "Ready to Play",
+                        "New version ready to play!",
+                        true);
             });
         }).start();
     }

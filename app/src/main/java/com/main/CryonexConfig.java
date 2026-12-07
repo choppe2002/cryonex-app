@@ -115,6 +115,7 @@ public final class CryonexConfig {
     public static volatile int gameVersion = GAME_GLOBAL;
     public static volatile boolean firewallEnabled = true;
     public static volatile boolean packetShieldEnabled = true;
+    public static volatile boolean hideFromCapture = true;
     public static volatile boolean virtualSpaceAutoLaunch = true;
 
     // 7. UI Settings
@@ -263,6 +264,7 @@ public final class CryonexConfig {
         if (gameVersion < GAME_GLOBAL || gameVersion > GAME_TW) gameVersion = GAME_GLOBAL;
         firewallEnabled = p.getBoolean("firewallEnabled", true);
         packetShieldEnabled = p.getBoolean("packetShieldEnabled", true);
+        hideFromCapture = p.getBoolean("hideFromCapture", true);
         virtualSpaceAutoLaunch = p.getBoolean("virtualSpaceAutoLaunch", true);
 
         showHudTop = p.getBoolean("showHudTop", true);
@@ -363,6 +365,7 @@ public final class CryonexConfig {
                 .putInt("gameVersion", gameVersion)
                 .putBoolean("firewallEnabled", firewallEnabled)
                 .putBoolean("packetShieldEnabled", packetShieldEnabled)
+                .putBoolean("hideFromCapture", hideFromCapture)
                 .putBoolean("virtualSpaceAutoLaunch", virtualSpaceAutoLaunch)
                 .putBoolean("showHudTop", showHudTop)
                 .putBoolean("showFps", showFps)

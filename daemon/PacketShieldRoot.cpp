@@ -19,7 +19,9 @@
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #define PS_TAG "CryonexShieldRoot"
@@ -98,6 +100,7 @@ std::unordered_set<lua_State *> gWrappedStates;
 std::string gStatus = "OFF";
 std::string gModuleName = "none";
 std::string gLastBlocked = "none";
+std::unordered_map<std::string, uint64_t> gBlockedByName;
 
 LuaApi gLua;
 thread_local bool gInShieldProbe = false;
@@ -197,6 +200,7 @@ void writeStatsFile(bool force) {
     }
 
     std::string statsPath, status, mod, lastBlk;
+    std::vector<std::pair<std::string, uint64_t>> byNameCopy;
     {
         std::lock_guard<std::mutex> lk(gConfigMutex);
         statsPath = gStatsPath;
@@ -207,6 +211,7 @@ void writeStatsFile(bool force) {
         status = gStatus;
         mod = gModuleName;
         lastBlk = gLastBlocked;
+        byNameCopy.assign(gBlockedByName.begin(), gBlockedByName.end());
     }
 
     FILE *fp = std::fopen(statsPath.c_str(), "w");
@@ -222,6 +227,11 @@ void writeStatsFile(bool force) {
                  static_cast<unsigned long long>(gBlockedCount.load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(gAllowedCount.load(std::memory_order_relaxed)),
                  lastBlk.c_str());
+    for (const auto &kv : byNameCopy) {
+        std::fprintf(fp, "blocked_item=%s:%llu\n",
+                     kv.first.c_str(),
+                     static_cast<unsigned long long>(kv.second));
+    }
     std::fclose(fp);
     chmod(statsPath.c_str(), 0644);
 }
@@ -346,6 +356,9 @@ int cxLuaShouldBlockCallback(lua_State *L) {
         {
             std::lock_guard<std::mutex> lk(gStateMutex);
             gLastBlocked.assign(pkt, std::min<size_t>(len, 64));
+            if (gBlockedByName.size() < 64 || gBlockedByName.find(gLastBlocked) != gBlockedByName.end()) {
+                gBlockedByName[gLastBlocked]++;
+            }
         }
         writeStatsFile(count <= 5);
     } else {

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Cryonex V1.6.1 — Admin Panel</title>
+<title>Cryonex — Live Command Center &amp; Admin Panel</title>
 <style>
   :root {
     --bg: #070a12;
@@ -102,6 +102,33 @@
   .b-pending { background: rgba(250, 204, 21, 0.15); color: var(--warn); }
   .b-expired { background: rgba(148, 163, 184, 0.15); color: var(--muted); }
   .b-banned { background: rgba(248, 113, 113, 0.18); color: var(--err); }
+
+  /* Live Telemetry Badges */
+  @keyframes cxPulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.4; transform: scale(0.82); }
+  }
+  .live-dot {
+    display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px;
+    background: var(--ok); box-shadow: 0 0 8px var(--ok); animation: cxPulse 1.4s infinite;
+  }
+  .b-in_match { background: rgba(74, 222, 128, 0.18); color: #4ade80; border: 1px solid rgba(74, 222, 128, 0.45); }
+  .b-lobby { background: rgba(250, 204, 21, 0.16); color: #facc15; border: 1px solid rgba(250, 204, 21, 0.4); }
+  .b-idle { background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); }
+  .b-offline { background: rgba(148, 163, 184, 0.12); color: #64748b; }
+  .b-root { background: rgba(192, 132, 252, 0.18); color: #c084fc; border: 1px solid rgba(192, 132, 252, 0.4); }
+  .b-nonroot { background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); }
+  .b-game { background: rgba(148, 163, 184, 0.14); color: #e2e8f0; border: 1px solid rgba(148, 163, 184, 0.25); }
+  .kpi-live { border-color: rgba(74, 222, 128, 0.38); background: linear-gradient(135deg, #0f1b24 0%, #0e1424 100%); }
+  .kpi-sub { font-size: 11px; color: var(--muted); margin-top: 4px; font-weight: 600; }
+  .live-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+  .live-card {
+    background: #0a1020; border: 1px solid var(--border); border-radius: 14px; padding: 15px;
+    display: flex; flex-direction: column; gap: 9px;
+  }
+  .live-card.in-match { border-color: rgba(74, 222, 128, 0.5); box-shadow: 0 0 22px rgba(74, 222, 128, 0.08); }
+  .live-card.in-lobby { border-color: rgba(250, 204, 21, 0.4); }
+  .live-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
   .mono { font-family: Consolas, 'Courier New', monospace; font-size: 12px; color: var(--muted); }
   .actions { display: flex; flex-wrap: wrap; gap: 5px; }
 
@@ -132,8 +159,8 @@
 
 <div id="loginOverlay">
   <div class="login-box">
-    <div class="brand-title">CRYONEX V1.6.1</div>
-    <div class="brand-sub">SUBSCRIPTION ADMIN CONTROL</div>
+    <div class="brand-title">CRYONEX ADMIN</div>
+    <div class="brand-sub">LIVE TELEMETRY &amp; LICENSE CONTROL</div>
     <label for="adminPass">Admin Password</label>
     <input id="adminPass" type="password" placeholder="Enter admin password" autocomplete="current-password" />
     <div class="err-msg" id="loginErr"></div>
@@ -143,12 +170,13 @@
 
 <div class="topbar">
   <div class="topbar-left">
-    <div style="font-weight:800; letter-spacing:0.14em; font-size:16px;">CRYONEX V1.6.1 <span style="color:var(--accent)">ADMIN</span></div>
-    <span class="pill" id="lanPill">LAN: ...</span>
+    <div style="font-weight:800; letter-spacing:0.14em; font-size:16px;">CRYONEX <span style="color:var(--accent)">COMMAND CENTER</span></div>
+    <span class="pill" id="lanPill">API: Live</span>
   </div>
-  <div style="display:flex; gap:10px; align-items:center;">
+  <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
     <div class="tabs">
-      <button class="filter-chip active" id="tabUsersBtn" onclick="switchView('users')">Users</button>
+      <button class="filter-chip active" id="tabLiveBtn" onclick="switchView('live')">🟢 Live Players (<span id="tabLiveCnt">0</span>)</button>
+      <button class="filter-chip" id="tabUsersBtn" onclick="switchView('users')">Users</button>
       <button class="filter-chip" id="tabLogsBtn" onclick="switchView('logs')">Audit Logs</button>
     </div>
     <button class="btn btn-ghost btn-sm" onclick="refreshAll()">↻ Refresh</button>
@@ -157,13 +185,47 @@
 </div>
 
 <div class="container">
+  <!-- Live Real-Time Telemetry KPI Row -->
   <div class="kpi-grid">
-    <div class="kpi"><div class="kpi-label">Total Users</div><div class="kpi-val" id="kTotal">0</div></div>
-    <div class="kpi"><div class="kpi-label">Active Paid</div><div class="kpi-val" style="color:var(--ok)" id="kPaid">0</div></div>
-    <div class="kpi"><div class="kpi-label">Active 7D Trials</div><div class="kpi-val" style="color:var(--accent)" id="kTrial">0</div></div>
-    <div class="kpi"><div class="kpi-label">Expired</div><div class="kpi-val" style="color:var(--muted)" id="kExp">0</div></div>
-    <div class="kpi"><div class="kpi-label">Banned</div><div class="kpi-val" style="color:var(--err)" id="kBan">0</div></div>
-    <div class="kpi"><div class="kpi-label">Locked Trial Devices</div><div class="kpi-val" style="color:var(--warn)" id="kDev">0</div></div>
+    <div class="kpi kpi-live">
+      <div class="kpi-label"><span class="live-dot"></span>Online Now</div>
+      <div class="kpi-val" style="color:var(--ok)" id="kOnline">0</div>
+      <div class="kpi-sub" id="kOnlineSplit">Root: 0 • Non-Root: 0</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Playing In Match</div>
+      <div class="kpi-val" style="color:#4ade80" id="kInMatch">0</div>
+      <div class="kpi-sub">Active live matches</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">In Lobby / Menu</div>
+      <div class="kpi-val" style="color:var(--warn)" id="kInLobby">0</div>
+      <div class="kpi-sub" id="kInIdle">Dashboard: 0</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Total Matches Played</div>
+      <div class="kpi-val" style="color:#c084fc" id="kMatches">0</div>
+      <div class="kpi-sub">Across all Cryonex users</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Active Paid / Trials</div>
+      <div class="kpi-val" style="color:var(--accent)"><span id="kPaid">0</span> <span style="font-size:16px;color:var(--muted)">/ <span id="kTrial">0</span></span></div>
+      <div class="kpi-sub">Total Users: <span id="kTotal">0</span> • Exp: <span id="kExp">0</span></div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Banned / Trial Locks</div>
+      <div class="kpi-val" style="color:var(--err)"><span id="kBan">0</span> <span style="font-size:16px;color:var(--warn)">/ <span id="kDev">0</span></span></div>
+      <div class="kpi-sub">Banned accounts / Locked HWIDs</div>
+    </div>
+  </div>
+
+  <!-- Live Players Command View -->
+  <div class="panel" id="viewLive">
+    <div class="panel-head">
+      <div class="panel-title"><span class="live-dot"></span>Live Online Players (Auto-Refresh 10s)</div>
+      <span style="font-size:12px; color:var(--muted)" id="liveCountLbl">0 online right now</span>
+    </div>
+    <div class="live-grid" id="livePlayersGrid"></div>
   </div>
 
   <!-- Remote App Feature Lock / Unlock Controls -->
@@ -286,29 +348,33 @@
   </div>
 
   <!-- Users View -->
-  <div class="panel" id="viewUsers">
+  <div class="panel" id="viewUsers" style="display:none;">
     <div class="panel-head">
-      <div class="panel-title">Registered App Users</div>
+      <div class="panel-title">Registered App Users &amp; Live Activity</div>
       <span style="font-size:12px; color:var(--muted)" id="userCountLbl">0 shown</span>
     </div>
     <div class="toolbar">
-      <input id="searchBox" type="text" placeholder="Search email, device ID, or note..." oninput="loadUsers()" />
+      <input id="searchBox" type="text" placeholder="Search email, device ID, game, mode, or note..." oninput="loadUsers()" />
       <button class="filter-chip active" data-st="all" onclick="setFilter('all', this)">All</button>
-      <button class="filter-chip" data-st="active" onclick="setFilter('active', this)">Paid Active</button>
-      <button class="filter-chip" data-st="trial" onclick="setFilter('trial', this)">7D Trial</button>
+      <button class="filter-chip" data-st="online" onclick="setFilter('online', this)">🟢 Online</button>
+      <button class="filter-chip" data-st="in_match" onclick="setFilter('in_match', this)">🎮 In Match</button>
+      <button class="filter-chip" data-st="lobby" onclick="setFilter('lobby', this)">Lobby</button>
+      <button class="filter-chip" data-st="root" onclick="setFilter('root', this)">Root</button>
+      <button class="filter-chip" data-st="nonroot" onclick="setFilter('nonroot', this)">Non-Root</button>
+      <button class="filter-chip" data-st="active" onclick="setFilter('active', this)">Paid</button>
+      <button class="filter-chip" data-st="trial" onclick="setFilter('trial', this)">Trial</button>
       <button class="filter-chip" data-st="expired" onclick="setFilter('expired', this)">Expired</button>
       <button class="filter-chip" data-st="banned" onclick="setFilter('banned', this)">Banned</button>
-      <button class="filter-chip" data-st="pending" onclick="setFilter('pending', this)">Pre-Granted</button>
     </div>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
             <th>Email &amp; Notes</th>
-            <th>Status</th>
-            <th>Plan</th>
-            <th>Time Left</th>
-            <th>Device ID</th>
+            <th>Live Status</th>
+            <th>Mode &amp; Game</th>
+            <th>Matches</th>
+            <th>Plan / Time Left</th>
             <th>Last Seen</th>
             <th>Quick Actions</th>
           </tr>
@@ -339,7 +405,7 @@
 <script>
 let adminToken = sessionStorage.getItem('cx_admin_token') || '';
 let curFilter = 'all';
-let curView = 'users';
+let curView = 'live';
 let appConfigState = {
   mode_root: true,
   mode_nonroot: true,
@@ -408,11 +474,15 @@ function logoutAdmin() {
 
 function switchView(v) {
   curView = v;
+  document.getElementById('viewLive').style.display = v === 'live' ? 'block' : 'none';
   document.getElementById('viewUsers').style.display = v === 'users' ? 'block' : 'none';
   document.getElementById('viewLogs').style.display = v === 'logs' ? 'block' : 'none';
+  document.getElementById('tabLiveBtn').classList.toggle('active', v === 'live');
   document.getElementById('tabUsersBtn').classList.toggle('active', v === 'users');
   document.getElementById('tabLogsBtn').classList.toggle('active', v === 'logs');
-  if (v === 'logs') loadLogs(); else loadUsers();
+  if (v === 'live') loadLivePlayers();
+  else if (v === 'logs') loadLogs();
+  else loadUsers();
 }
 
 function setFilter(st, btn) {
@@ -441,6 +511,33 @@ function esc(s) {
   return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
+function fmtAgo(sec) {
+  if (sec < 0) return 'Never';
+  if (sec < 60) return `${sec}s ago`;
+  const m = Math.floor(sec / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  return `${h}h ago`;
+}
+
+function renderLiveBadge(u) {
+  if (!u.is_online) return '<span class="badge b-offline">● OFFLINE</span>';
+  if (u.live_state === 'in_match') {
+    const extra = u.live_players > 0 ? ` (${u.live_players} near)` : '';
+    return `<span class="badge b-in_match"><span class="live-dot"></span>IN MATCH${extra}</span>`;
+  }
+  if (u.live_state === 'lobby') {
+    return '<span class="badge b-lobby">● IN LOBBY</span>';
+  }
+  return '<span class="badge b-idle">● DASHBOARD</span>';
+}
+
+function renderModeBadge(mode) {
+  if (!mode) return '<span style="color:var(--muted);font-size:11px;">—</span>';
+  if (mode.toUpperCase() === 'ROOT') return '<span class="badge b-root">ROOT</span>';
+  return '<span class="badge b-nonroot">NON-ROOT</span>';
+}
+
 async function loadStats() {
   const { data } = await api('/admin/api/stats');
   if (!data.ok) return;
@@ -451,6 +548,13 @@ async function loadStats() {
   document.getElementById('kExp').textContent = s.expired;
   document.getElementById('kBan').textContent = s.banned;
   document.getElementById('kDev').textContent = s.trial_devices;
+  document.getElementById('kOnline').textContent = s.online_now || 0;
+  document.getElementById('tabLiveCnt').textContent = s.online_now || 0;
+  document.getElementById('kOnlineSplit').textContent = `Root: ${s.root_online || 0} • Non-Root: ${s.nonroot_online || 0}`;
+  document.getElementById('kInMatch').textContent = s.in_match_now || 0;
+  document.getElementById('kInLobby').textContent = s.in_lobby_now || 0;
+  document.getElementById('kInIdle').textContent = `Dashboard: ${s.in_idle_now || 0}`;
+  document.getElementById('kMatches').textContent = s.total_matches_played || 0;
   if (data.lan_url) document.getElementById('lanPill').textContent = 'API: ' + data.lan_url;
   const ghPill = document.getElementById('ghBackupPill');
   if (ghPill) {
@@ -466,6 +570,43 @@ async function loadStats() {
   }
 }
 
+async function loadLivePlayers() {
+  const { data } = await api('/admin/api/users?status=online');
+  if (!data.ok) return;
+  const grid = document.getElementById('livePlayersGrid');
+  document.getElementById('liveCountLbl').textContent = `${data.users.length} player(s) online right now`;
+  if (!data.users.length) {
+    grid.innerHTML = '<div style="grid-column:1/-1; text-align:center; color:var(--muted); padding:28px;">No players online right now. Live presence appears automatically when Cryonex v1.6.19+ is open.</div>';
+    return;
+  }
+  grid.innerHTML = data.users.map(u => {
+    const cls = u.live_state === 'in_match' ? 'in-match' : (u.live_state === 'lobby' ? 'in-lobby' : '');
+    const gamePill = u.game_client ? `<span class="badge b-game">${esc(u.game_client)}</span>` : '';
+    const shieldTxt = u.shield_active
+      ? `<span style="color:var(--ok);font-weight:700;">Shield ON (${u.shield_blocked} blocked)</span>`
+      : `<span style="color:var(--muted);">Shield OFF</span>`;
+    return `<div class="live-card ${cls}">
+      <div class="live-row">
+        <strong style="font-size:13.5px; word-break:break-all;">${esc(u.email)}</strong>
+        ${renderLiveBadge(u)}
+      </div>
+      <div class="live-row">
+        <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+          ${renderModeBadge(u.exec_mode)}
+          ${gamePill}
+          <span class="badge b-${esc(u.status)}">${esc(u.plan)}</span>
+        </div>
+        <span style="font-size:11px; color:var(--accent); font-weight:700;">${esc(u.app_version || '')}</span>
+      </div>
+      <div class="live-row" style="font-size:12px; color:var(--muted); border-top:1px solid #16223a; padding-top:8px;">
+        <span>🎮 <strong style="color:#e2e8f0">${u.matches_played}</strong> matches</span>
+        <span>${shieldTxt}</span>
+        <span>${fmtAgo(u.seconds_since_hb)}</span>
+      </div>
+    </div>`;
+  }).join('');
+}
+
 async function loadUsers() {
   const q = encodeURIComponent(document.getElementById('searchBox').value.trim());
   const { data } = await api(`/admin/api/users?q=${q}&status=${curFilter}`);
@@ -477,16 +618,21 @@ async function loadUsers() {
     return;
   }
   tb.innerHTML = data.users.map(u => {
-    const devShort = u.device_id ? u.device_id.slice(0, 12).toUpperCase() : 'Unbound';
+    const devShort = u.device_id ? u.device_id.slice(0, 10).toUpperCase() : 'Unbound';
     const noteHtml = u.notes ? `<div style="font-size:11px; color:var(--muted); margin-top:2px;">${esc(u.notes)}</div>` : '';
     const verHtml = u.app_version ? `<span style="font-size:10px; color:var(--accent); margin-left:6px;">${esc(u.app_version)}</span>` : '';
+    const gameHtml = u.game_client ? `<span class="badge b-game" style="margin-left:4px;">${esc(u.game_client)}</span>` : '';
+    const seenTxt = u.is_online ? `<span style="color:var(--ok);font-weight:700;">${fmtAgo(u.seconds_since_hb)}</span>` : fmtDate(u.last_seen);
     return `<tr>
-      <td><strong>${esc(u.email)}</strong>${verHtml}${noteHtml}</td>
-      <td><span class="badge b-${esc(u.status)}">${esc(u.status)}</span></td>
-      <td>${esc(u.plan)}</td>
-      <td style="font-weight:700; color:${u.remaining_sec > 0 ? 'var(--ok)' : 'var(--muted)'}">${fmtRem(u.remaining_sec)}</td>
-      <td class="mono" title="${esc(u.device_id)}">${esc(devShort)}</td>
-      <td style="font-size:12px; color:var(--muted)">${fmtDate(u.last_seen)}</td>
+      <td><strong>${esc(u.email)}</strong>${verHtml}<div class="mono" style="font-size:10.5px;">ID: ${esc(devShort)}</div>${noteHtml}</td>
+      <td>${renderLiveBadge(u)}</td>
+      <td>${renderModeBadge(u.exec_mode)}${gameHtml}</td>
+      <td style="font-weight:800; color:#c084fc;">🎮 ${u.matches_played || 0}</td>
+      <td>
+        <span class="badge b-${esc(u.status)}">${esc(u.plan || u.status)}</span>
+        <div style="font-size:11px; font-weight:700; margin-top:3px; color:${u.remaining_sec > 0 ? 'var(--ok)' : 'var(--muted)'}">${fmtRem(u.remaining_sec)}</div>
+      </td>
+      <td style="font-size:12px; color:var(--muted)">${seenTxt}</td>
       <td>
         <div class="actions">
           <button class="btn btn-ok btn-sm" onclick="quickGrant('${esc(u.email)}', 1)">+1D</button>
@@ -672,14 +818,16 @@ async function restoreFromGithubNow() {
 async function refreshAll() {
   if (!adminToken) return;
   await Promise.all([loadStats(), loadAppConfig()]);
-  if (curView === 'logs') await loadLogs(); else await loadUsers();
+  if (curView === 'live') await loadLivePlayers();
+  else if (curView === 'logs') await loadLogs();
+  else await loadUsers();
 }
 
 if (adminToken) {
   document.getElementById('loginOverlay').style.display = 'none';
   refreshAll();
 }
-setInterval(() => { if (adminToken) refreshAll(); }, 25000);
+setInterval(() => { if (adminToken) refreshAll(); }, 10000);
 </script>
 </body>
 </html>

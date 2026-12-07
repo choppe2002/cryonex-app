@@ -277,6 +277,163 @@ public final class AuthManager {
         return performAuthPost(ctx, "/api/device-status", "", null, null, null, false);
     }
 
+    public static AuthResult submitOffsetsToGitHub(Context ctx, String pkg, String gameVer, String abi,
+                                                   String gEngine, String gObjects, String gNames,
+                                                   String luaRvas, String rawReport) {
+        AuthResult res = new AuthResult();
+        SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String email = p.getString("email", currentEmail != null ? currentEmail : "");
+        String sessionKey = p.getString("sessionKey", "");
+        String deviceId = DeviceIdHelper.getDeviceId(ctx);
+        if (email.isEmpty() || sessionKey.isEmpty()) {
+            res.ok = false;
+            res.message = "Active login session required.";
+            return res;
+        }
+
+        List<String> ipv4List = Collections.emptyList();
+        URL origUrl;
+        try {
+            origUrl = new URL(getAuthBaseUrl() + "/api/submit-offsets");
+            if ("https".equalsIgnoreCase(origUrl.getProtocol())) {
+                ipv4List = resolveIpv4Addresses(origUrl.getHost());
+            }
+        } catch (Exception e) {
+            res.ok = false;
+            res.message = "Invalid auth URL";
+            return res;
+        }
+
+        Exception lastErr = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            HttpURLConnection conn = null;
+            try {
+                JSONObject body = new JSONObject();
+                body.put("email", email.trim().toLowerCase(Locale.US));
+                body.put("session_key", sessionKey);
+                body.put("device_id", deviceId);
+                body.put("package_name", pkg != null ? pkg : "");
+                body.put("game_version", gameVer != null ? gameVer : "");
+                body.put("abi", abi != null ? abi : "");
+                body.put("gengine", gEngine != null ? gEngine : "");
+                body.put("gobjects", gObjects != null ? gObjects : "");
+                body.put("gnames", gNames != null ? gNames : "");
+                body.put("lua_rvas", luaRvas != null ? luaRvas : "");
+                body.put("raw_report", rawReport != null ? rawReport : "");
+
+                conn = openAuthConnection(origUrl, ipv4List, attempt);
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(attempt == 1 ? 8000 : 12000);
+                conn.setReadTimeout(attempt == 1 ? 15000 : 20000);
+                conn.setUseCaches(false);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                conn.setRequestProperty("Connection", "close");
+                conn.setRequestProperty("User-Agent", "CryonexApp/" + BuildConfig.VERSION_NAME);
+
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                    os.flush();
+                }
+
+                int code = conn.getResponseCode();
+                InputStream is = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
+                StringBuilder raw = new StringBuilder();
+                if (is != null) {
+                    try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = br.readLine()) != null) raw.append(line);
+                    }
+                }
+                JSONObject json = raw.length() > 0 ? new JSONObject(raw.toString()) : new JSONObject();
+                res.ok = json.optBoolean("ok", false);
+                res.message = json.optString("message", res.ok ? "Uploaded to GitHub!" : ("HTTP " + code));
+                return res;
+            } catch (IOException ioe) {
+                lastErr = ioe;
+                if (attempt < 3) {
+                    try { Thread.sleep(600L * attempt); } catch (InterruptedException ignored) {}
+                }
+            } catch (Exception e) {
+                lastErr = e;
+                break;
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+        res.ok = false;
+        res.message = "Upload failed (" + (lastErr != null ? lastErr.getClass().getSimpleName() : "NetworkError") + ")";
+        return res;
+    }
+
+    public static boolean sendHeartbeat(Context ctx, String execMode, String gameClient, String playState,
+                                        int matchDelta, boolean shieldActive, long shieldBlocked, int livePlayers) {
+        if (ctx == null) return false;
+        SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String email = p.getString("email", currentEmail != null ? currentEmail : "");
+        String sessionKey = p.getString("sessionKey", "");
+        return sendHeartbeatWithCreds(email, sessionKey, execMode, gameClient, playState, matchDelta, shieldActive, shieldBlocked, livePlayers);
+    }
+
+    public static boolean sendHeartbeatWithCreds(String email, String sessionKey, String execMode, String gameClient,
+                                                 String playState, int matchDelta, boolean shieldActive,
+                                                 long shieldBlocked, int livePlayers) {
+        if (email == null || email.isEmpty() || sessionKey == null || sessionKey.isEmpty()) return false;
+
+        List<String> ipv4List = Collections.emptyList();
+        URL origUrl;
+        try {
+            origUrl = new URL(getAuthBaseUrl() + "/api/heartbeat");
+            if ("https".equalsIgnoreCase(origUrl.getProtocol())) {
+                ipv4List = resolveIpv4Addresses(origUrl.getHost());
+            }
+        } catch (Exception e) {
+            return false;
+        }
+
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            HttpURLConnection conn = null;
+            try {
+                JSONObject body = new JSONObject();
+                body.put("email", email.trim().toLowerCase(Locale.US));
+                body.put("session_key", sessionKey);
+                body.put("app_version", "v" + BuildConfig.VERSION_NAME);
+                body.put("exec_mode", execMode != null ? execMode : "");
+                body.put("game_client", gameClient != null ? gameClient : "");
+                body.put("play_state", playState != null ? playState : "idle");
+                body.put("match_delta", matchDelta);
+                body.put("shield_active", shieldActive);
+                body.put("shield_blocked", shieldBlocked);
+                body.put("live_players", livePlayers);
+
+                conn = openAuthConnection(origUrl, ipv4List, attempt);
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(6000);
+                conn.setReadTimeout(8000);
+                conn.setUseCaches(false);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                conn.setRequestProperty("Connection", "close");
+                conn.setRequestProperty("User-Agent", "CryonexApp/" + BuildConfig.VERSION_NAME);
+
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                    os.flush();
+                }
+
+                int code = conn.getResponseCode();
+                return code >= 200 && code < 300;
+            } catch (Exception ignored) {
+                if (attempt < 2) {
+                    try { Thread.sleep(350L); } catch (InterruptedException ignored2) {}
+                }
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+        return false;
+    }
+
     public static AuthResult verifySavedSession(Context ctx) {
         SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String email = p.getString("email", "");

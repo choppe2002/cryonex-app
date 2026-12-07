@@ -1,20 +1,44 @@
 package com.main;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.AnimatorSet;
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.app.Dialog;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.drawable.ClipDrawable;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.LinearInterpolator;
+import android.view.animation.OvershootInterpolator;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
-import android.widget.Toast;
 
-import androidx.appcompat.app.AlertDialog;
+import androidx.appcompat.widget.AppCompatButton;
 import androidx.core.content.FileProvider;
 
 import com.cryonex.app.BuildConfig;
+import com.cryonex.app.R;
 
 import org.json.JSONObject;
 
@@ -32,9 +56,9 @@ import java.util.Locale;
 
 /**
  * In-app OTA APK updater powered by GitHub Releases (latest/download/update.json).
- * - Checks remote versionCode against BuildConfig.VERSION_CODE (no GitHub API rate limits)
- * - Downloads signed Cryonex.apk with live progress dialog into private cache/updates/
- * - Launches Android Package Installer via FileProvider for seamless in-place update
+ * - Cyber-Dark / Cyan animated dialogs (Update Available, Live Download Progress, Floating Status Banner)
+ * - Clean player-friendly copy (no build numbers or raw developer commit jargon)
+ * - Launches Android Package Installer via FileProvider for seamless in-place updates
  */
 public final class AppUpdater {
     private static final String MANIFEST_URL =
@@ -42,8 +66,15 @@ public final class AppUpdater {
     private static final String FALLBACK_APK_URL =
             "https://github.com/choppe2002/cryonex-app/releases/latest/download/Cryonex.apk";
 
+    public static final int BANNER_INFO    = 0;
+    public static final int BANNER_SUCCESS = 1;
+    public static final int BANNER_ERROR   = 2;
+    public static final int BANNER_LOADING = 3;
+
     private static volatile boolean checkInFlight = false;
     private static volatile boolean alreadyPromptedThisSession = false;
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+    private static Runnable pendingBannerDismiss = null;
 
     private AppUpdater() {}
 
@@ -55,41 +86,452 @@ public final class AppUpdater {
         public String changelog = "";
     }
 
+    public static final class StyledProgressHandle {
+        public final Dialog dialog;
+        public final TextView titleView;
+        public final TextView subtitleView;
+        public final TextView percentView;
+        public final ProgressBar progressBar;
+        public final ObjectAnimator pulseAnim;
+
+        StyledProgressHandle(Dialog dialog, TextView titleView, TextView subtitleView,
+                             TextView percentView, ProgressBar progressBar, ObjectAnimator pulseAnim) {
+            this.dialog = dialog;
+            this.titleView = titleView;
+            this.subtitleView = subtitleView;
+            this.percentView = percentView;
+            this.progressBar = progressBar;
+            this.pulseAnim = pulseAnim;
+        }
+
+        public void setSmoothProgress(int targetPct) {
+            int clamped = Math.max(0, Math.min(100, targetPct));
+            progressBar.setIndeterminate(false);
+            int cur = progressBar.getProgress();
+            if (clamped > cur) {
+                ObjectAnimator anim = ObjectAnimator.ofInt(progressBar, "progress", cur, clamped);
+                anim.setDuration(140L);
+                anim.setInterpolator(new DecelerateInterpolator());
+                anim.start();
+            } else {
+                progressBar.setProgress(clamped);
+            }
+            if (percentView != null) {
+                percentView.setText(clamped + "%");
+            }
+        }
+
+        public void dismissSafe() {
+            if (pulseAnim != null) {
+                try { pulseAnim.cancel(); } catch (Throwable ignored) {}
+            }
+            try { dialog.dismiss(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static int dp(Activity act, float v) {
+        return Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, v, act.getResources().getDisplayMetrics()));
+    }
+
+    private static GradientDrawable makeRoundedRect(int fillColor, int strokeColor, int strokePx, float radiusPx) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setShape(GradientDrawable.RECTANGLE);
+        gd.setColor(fillColor);
+        gd.setCornerRadius(radiusPx);
+        if (strokePx > 0) {
+            gd.setStroke(strokePx, strokeColor);
+        }
+        return gd;
+    }
+
+    private static GradientDrawable makeGradientCard(Activity act) {
+        GradientDrawable gd = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{Color.parseColor("#FF131B2E"), Color.parseColor("#FF0B101C")});
+        gd.setCornerRadius(dp(act, 22));
+        gd.setStroke(dp(act, 1.3f), Color.parseColor("#6638BDF8"));
+        return gd;
+    }
+
+    private static Drawable buildGlowingProgressDrawable(Activity act) {
+        float r = dp(act, 8);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(r);
+        bg.setColor(Color.parseColor("#FF19243B"));
+
+        GradientDrawable fill = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{Color.parseColor("#FF0284C7"), Color.parseColor("#FF38BDF8"), Color.parseColor("#FF4ADE80")});
+        fill.setCornerRadius(r);
+        ClipDrawable clip = new ClipDrawable(fill, Gravity.START, ClipDrawable.HORIZONTAL);
+
+        LayerDrawable ld = new LayerDrawable(new Drawable[]{bg, clip});
+        ld.setId(0, android.R.id.background);
+        ld.setId(1, android.R.id.progress);
+        return ld;
+    }
+
+    private static ObjectAnimator startPulseAnimation(View target) {
+        ObjectAnimator pulseX = ObjectAnimator.ofFloat(target, "scaleX", 1.0f, 1.07f);
+        ObjectAnimator pulseY = ObjectAnimator.ofFloat(target, "scaleY", 1.0f, 1.07f);
+        pulseX.setDuration(1200L);
+        pulseY.setDuration(1200L);
+        pulseX.setRepeatCount(ValueAnimator.INFINITE);
+        pulseY.setRepeatCount(ValueAnimator.INFINITE);
+        pulseX.setRepeatMode(ValueAnimator.REVERSE);
+        pulseY.setRepeatMode(ValueAnimator.REVERSE);
+        pulseX.start();
+        pulseY.start();
+        return pulseX;
+    }
+
+    private static void animateDialogEntrance(View card) {
+        card.setAlpha(0f);
+        card.setScaleX(0.88f);
+        card.setScaleY(0.88f);
+        card.setTranslationY(24f);
+
+        AnimatorSet set = new AnimatorSet();
+        ObjectAnimator a = ObjectAnimator.ofFloat(card, "alpha", 0f, 1f);
+        ObjectAnimator sx = ObjectAnimator.ofFloat(card, "scaleX", 0.88f, 1f);
+        ObjectAnimator sy = ObjectAnimator.ofFloat(card, "scaleY", 0.88f, 1f);
+        ObjectAnimator ty = ObjectAnimator.ofFloat(card, "translationY", 24f, 0f);
+        set.playTogether(a, sx, sy, ty);
+        set.setDuration(280L);
+        set.setInterpolator(new OvershootInterpolator(1.1f));
+        set.start();
+    }
+
+    private static Dialog wrapInDarkDialog(Activity act, View rootCard, boolean cancelable) {
+        Dialog dlg = new Dialog(act);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dlg.setCancelable(cancelable);
+        dlg.setCanceledOnTouchOutside(cancelable);
+
+        FrameLayout outer = new FrameLayout(act);
+        int sidePad = dp(act, 22);
+        outer.setPadding(sidePad, sidePad, sidePad, sidePad);
+        outer.addView(rootCard, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        dlg.setContentView(outer);
+
+        Window win = dlg.getWindow();
+        if (win != null) {
+            win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            win.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT);
+            win.setDimAmount(0.68f);
+        }
+        animateDialogEntrance(rootCard);
+        return dlg;
+    }
+
+    /**
+     * Sleek Cyber-Dark animated floating pill banner (replaces stock grey Android Toast).
+     */
+    public static void showBanner(Activity activity, String message, int type) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        activity.runOnUiThread(() -> {
+            if (activity.isFinishing() || activity.isDestroyed()) return;
+            View root = activity.findViewById(android.R.id.content);
+            if (!(root instanceof ViewGroup)) return;
+            ViewGroup parent = (ViewGroup) root;
+
+            if (pendingBannerDismiss != null) {
+                MAIN_HANDLER.removeCallbacks(pendingBannerDismiss);
+                pendingBannerDismiss = null;
+            }
+            View old = parent.findViewWithTag("cx_floating_banner");
+            if (old != null) parent.removeView(old);
+
+            int accentColor;
+            if (type == BANNER_SUCCESS) accentColor = Color.parseColor("#FF4ADE80");
+            else if (type == BANNER_ERROR) accentColor = Color.parseColor("#FFF87171");
+            else accentColor = Color.parseColor("#FF38BDF8");
+
+            LinearLayout pill = new LinearLayout(activity);
+            pill.setTag("cx_floating_banner");
+            pill.setOrientation(LinearLayout.HORIZONTAL);
+            pill.setGravity(Gravity.CENTER_VERTICAL);
+            pill.setBackground(makeRoundedRect(
+                    Color.parseColor("#F50F172A"),
+                    (accentColor & 0x00FFFFFF) | 0x99000000,
+                    dp(activity, 1.2f),
+                    dp(activity, 24)));
+            pill.setPadding(dp(activity, 16), dp(activity, 11), dp(activity, 18), dp(activity, 11));
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                pill.setElevation(dp(activity, 10));
+            }
+
+            if (type == BANNER_LOADING) {
+                ProgressBar spin = new ProgressBar(activity, null, android.R.attr.progressBarStyleSmall);
+                spin.setIndeterminate(true);
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(dp(activity, 16), dp(activity, 16));
+                slp.rightMargin = dp(activity, 10);
+                pill.addView(spin, slp);
+            } else {
+                View dot = new View(activity);
+                dot.setBackground(makeRoundedRect(accentColor, 0, 0, dp(activity, 5)));
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(activity, 8), dp(activity, 8));
+                dlp.rightMargin = dp(activity, 10);
+                pill.addView(dot, dlp);
+
+                ObjectAnimator blink = ObjectAnimator.ofFloat(dot, "alpha", 1f, 0.35f);
+                blink.setDuration(700L);
+                blink.setRepeatCount(ValueAnimator.INFINITE);
+                blink.setRepeatMode(ValueAnimator.REVERSE);
+                blink.start();
+            }
+
+            TextView tv = new TextView(activity);
+            tv.setText(message);
+            tv.setTextColor(Color.parseColor("#FFF8FAFC"));
+            tv.setTextSize(13f);
+            tv.setTypeface(null, android.graphics.Typeface.BOLD);
+            pill.addView(tv);
+
+            FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            flp.bottomMargin = dp(activity, 34);
+            flp.leftMargin = dp(activity, 20);
+            flp.rightMargin = dp(activity, 20);
+            parent.addView(pill, flp);
+
+            pill.setAlpha(0f);
+            pill.setTranslationY(dp(activity, 28));
+            AnimatorSet inAnim = new AnimatorSet();
+            inAnim.playTogether(
+                    ObjectAnimator.ofFloat(pill, "alpha", 0f, 1f),
+                    ObjectAnimator.ofFloat(pill, "translationY", dp(activity, 28), 0f));
+            inAnim.setDuration(260L);
+            inAnim.setInterpolator(new OvershootInterpolator(1.1f));
+            inAnim.start();
+
+            long holdMs = (type == BANNER_ERROR) ? 3200L : 2400L;
+            pendingBannerDismiss = () -> {
+                if (pill.getParent() == null) return;
+                AnimatorSet outAnim = new AnimatorSet();
+                outAnim.playTogether(
+                        ObjectAnimator.ofFloat(pill, "alpha", 1f, 0f),
+                        ObjectAnimator.ofFloat(pill, "translationY", 0f, dp(activity, 20)));
+                outAnim.setDuration(220L);
+                outAnim.setInterpolator(new LinearInterpolator());
+                outAnim.addListener(new AnimatorListenerAdapter() {
+                    @Override
+                    public void onAnimationEnd(Animator animation) {
+                        if (pill.getParent() instanceof ViewGroup) {
+                            ((ViewGroup) pill.getParent()).removeView(pill);
+                        }
+                    }
+                });
+                outAnim.start();
+            };
+            MAIN_HANDLER.postDelayed(pendingBannerDismiss, holdMs);
+        });
+    }
+
+    /**
+     * Reusable sleek Cyber-Dark animated progress dialog (used by OTA download & Offset loader).
+     */
+    public static StyledProgressHandle showStyledProgressDialog(
+            Activity activity, String title, String badgeText, String subtitle,
+            boolean showCancel, Runnable onCancel) {
+        LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setBackground(makeGradientCard(activity));
+        int p = dp(activity, 22);
+        card.setPadding(p, p, p, p);
+
+        // Pulsing Cryonex Logo Badge
+        FrameLayout logoWrap = new FrameLayout(activity);
+        logoWrap.setBackground(makeRoundedRect(
+                Color.parseColor("#FF0C1526"), Color.parseColor("#7738BDF8"),
+                dp(activity, 1.3f), dp(activity, 18)));
+        int logoPad = dp(activity, 11);
+        logoWrap.setPadding(logoPad, logoPad, logoPad, logoPad);
+        ImageView iv = new ImageView(activity);
+        iv.setImageResource(R.drawable.cx_logo);
+        logoWrap.addView(iv, new FrameLayout.LayoutParams(dp(activity, 38), dp(activity, 38), Gravity.CENTER));
+        card.addView(logoWrap, new LinearLayout.LayoutParams(dp(activity, 60), dp(activity, 60)));
+        ObjectAnimator pulseAnim = startPulseAnimation(logoWrap);
+
+        TextView tvTitle = new TextView(activity);
+        tvTitle.setText(title);
+        tvTitle.setTextColor(Color.parseColor("#FFF8FAFC"));
+        tvTitle.setTextSize(17.5f);
+        tvTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+        tvTitle.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(activity, 14);
+        card.addView(tvTitle, tlp);
+
+        if (badgeText != null && !badgeText.isEmpty()) {
+            TextView badge = new TextView(activity);
+            badge.setText(badgeText);
+            badge.setTextColor(Color.parseColor("#FF38BDF8"));
+            badge.setTextSize(11f);
+            badge.setTypeface(null, android.graphics.Typeface.BOLD);
+            badge.setBackground(makeRoundedRect(
+                    Color.parseColor("#2438BDF8"), Color.parseColor("#5538BDF8"),
+                    dp(activity, 1), dp(activity, 12)));
+            badge.setPadding(dp(activity, 12), dp(activity, 4), dp(activity, 12), dp(activity, 4));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.topMargin = dp(activity, 7);
+            card.addView(badge, blp);
+        }
+
+        TextView tvPct = new TextView(activity);
+        tvPct.setText("");
+        tvPct.setTextColor(Color.parseColor("#FF38BDF8"));
+        tvPct.setTextSize(24f);
+        tvPct.setTypeface(null, android.graphics.Typeface.BOLD);
+        tvPct.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.topMargin = dp(activity, 12);
+        card.addView(tvPct, plp);
+
+        TextView tvSub = new TextView(activity);
+        tvSub.setText(subtitle);
+        tvSub.setTextColor(Color.parseColor("#FF94A3B8"));
+        tvSub.setTextSize(12.5f);
+        tvSub.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = dp(activity, 4);
+        card.addView(tvSub, slp);
+
+        ProgressBar pb = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+        pb.setMax(100);
+        pb.setIndeterminate(true);
+        pb.setProgressDrawable(buildGlowingProgressDrawable(activity));
+        LinearLayout.LayoutParams pblp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 10));
+        pblp.topMargin = dp(activity, 14);
+        card.addView(pb, pblp);
+
+        Dialog dlg = wrapInDarkDialog(activity, card, false);
+
+        if (showCancel) {
+            AppCompatButton btnCancel = new AppCompatButton(activity);
+            btnCancel.setText("CANCEL");
+            btnCancel.setTextColor(Color.parseColor("#FFF87171"));
+            btnCancel.setTextSize(12f);
+            btnCancel.setTypeface(null, android.graphics.Typeface.BOLD);
+            btnCancel.setAllCaps(true);
+            btnCancel.setBackgroundResource(R.drawable.btn_danger);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 42));
+            clp.topMargin = dp(activity, 18);
+            card.addView(btnCancel, clp);
+            btnCancel.setOnClickListener(v -> {
+                if (onCancel != null) onCancel.run();
+                try { pulseAnim.cancel(); } catch (Throwable ignored) {}
+                try { dlg.dismiss(); } catch (Throwable ignored) {}
+            });
+        }
+
+        dlg.show();
+        return new StyledProgressHandle(dlg, tvTitle, tvSub, tvPct, pb, pulseAnim);
+    }
+
+    /**
+     * Reusable sleek Cyber-Dark single-button status modal (e.g., "New version ready to play!").
+     */
+    public static void showStyledMessageDialog(Activity activity, String title, String message, boolean positive) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setBackground(makeGradientCard(activity));
+        int p = dp(activity, 22);
+        card.setPadding(p, p, p, p);
+
+        int ringColor = positive ? Color.parseColor("#884ADE80") : Color.parseColor("#88FACC15");
+        FrameLayout logoWrap = new FrameLayout(activity);
+        logoWrap.setBackground(makeRoundedRect(
+                Color.parseColor("#FF0C1526"), ringColor, dp(activity, 1.5f), dp(activity, 18)));
+        int logoPad = dp(activity, 11);
+        logoWrap.setPadding(logoPad, logoPad, logoPad, logoPad);
+        ImageView iv = new ImageView(activity);
+        iv.setImageResource(R.drawable.cx_logo);
+        logoWrap.addView(iv, new FrameLayout.LayoutParams(dp(activity, 36), dp(activity, 36), Gravity.CENTER));
+        card.addView(logoWrap, new LinearLayout.LayoutParams(dp(activity, 58), dp(activity, 58)));
+
+        TextView tvTitle = new TextView(activity);
+        tvTitle.setText(title);
+        tvTitle.setTextColor(positive ? Color.parseColor("#FF4ADE80") : Color.parseColor("#FFF8FAFC"));
+        tvTitle.setTextSize(18f);
+        tvTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+        tvTitle.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(activity, 14);
+        card.addView(tvTitle, tlp);
+
+        TextView tvMsg = new TextView(activity);
+        tvMsg.setText(message);
+        tvMsg.setTextColor(Color.parseColor("#FFCBD5E1"));
+        tvMsg.setTextSize(13.5f);
+        tvMsg.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.topMargin = dp(activity, 8);
+        card.addView(tvMsg, mlp);
+
+        AppCompatButton btnClose = new AppCompatButton(activity);
+        btnClose.setText("CLOSE");
+        btnClose.setTextColor(Color.parseColor("#FF070910"));
+        btnClose.setTextSize(13f);
+        btnClose.setTypeface(null, android.graphics.Typeface.BOLD);
+        btnClose.setAllCaps(true);
+        btnClose.setBackgroundResource(R.drawable.btn_primary);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 44));
+        blp.topMargin = dp(activity, 20);
+        card.addView(btnClose, blp);
+
+        Dialog dlg = wrapInDarkDialog(activity, card, false);
+        btnClose.setOnClickListener(v -> {
+            try { dlg.dismiss(); } catch (Throwable ignored) {}
+        });
+        dlg.show();
+    }
+
     public static void checkForUpdate(Activity activity, boolean silent) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         if (silent && alreadyPromptedThisSession) return;
         if (checkInFlight) {
             if (!silent) {
-                Toast.makeText(activity, "Already checking for updates...", Toast.LENGTH_SHORT).show();
+                showBanner(activity, "Already checking for updates...", BANNER_LOADING);
             }
             return;
         }
 
         checkInFlight = true;
         if (!silent) {
-            Toast.makeText(activity, "Checking for updates...", Toast.LENGTH_SHORT).show();
+            showBanner(activity, "Checking for latest update...", BANNER_LOADING);
         }
 
         new Thread(() -> {
             UpdateInfo info = null;
-            String errMsg = null;
             try {
                 info = fetchLatestManifest();
-            } catch (Exception e) {
-                errMsg = e.getClass().getSimpleName();
+            } catch (Exception ignored) {
             } finally {
                 checkInFlight = false;
             }
 
             final UpdateInfo finalInfo = info;
-            final String finalErr = errMsg;
             activity.runOnUiThread(() -> {
                 if (activity.isFinishing() || activity.isDestroyed()) return;
                 if (finalInfo == null) {
                     if (!silent) {
-                        Toast.makeText(activity,
-                                "Update check failed (" + (finalErr != null ? finalErr : "Network") + ")",
-                                Toast.LENGTH_LONG).show();
+                        showBanner(activity, "Could not reach update server", BANNER_ERROR);
                     }
                     return;
                 }
@@ -99,9 +541,7 @@ public final class AppUpdater {
                     alreadyPromptedThisSession = true;
                     showUpdateAvailableDialog(activity, finalInfo);
                 } else if (!silent) {
-                    Toast.makeText(activity,
-                            "Cryonex is up to date (v" + BuildConfig.VERSION_NAME + ")",
-                            Toast.LENGTH_SHORT).show();
+                    showBanner(activity, "You're on the latest version (v" + BuildConfig.VERSION_NAME + ")", BANNER_SUCCESS);
                 }
             });
         }).start();
@@ -156,7 +596,7 @@ public final class AppUpdater {
             info.versionCode = obj.optInt("versionCode", 0);
             info.versionName = obj.optString("versionName", info.tag);
             info.apkUrl = obj.optString("apkUrl", FALLBACK_APK_URL);
-            info.changelog = obj.optString("changelog", "New fixes and improvements.");
+            info.changelog = obj.optString("changelog", "");
             if (info.apkUrl.isEmpty()) info.apkUrl = FALLBACK_APK_URL;
             return info;
         } finally {
@@ -165,67 +605,206 @@ public final class AppUpdater {
     }
 
     private static void showUpdateAvailableDialog(Activity activity, UpdateInfo info) {
-        String msg = "A new version of Cryonex is ready to install.\n\n"
-                + "Installed: v" + BuildConfig.VERSION_NAME + " (build " + BuildConfig.VERSION_CODE + ")\n"
-                + "Available: v" + info.versionName + " (build " + info.versionCode + ")\n\n"
-                + "What's new:\n• " + info.changelog;
+        LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setBackground(makeGradientCard(activity));
+        int p = dp(activity, 22);
+        card.setPadding(p, p, p, p);
 
-        new AlertDialog.Builder(activity)
-                .setTitle("Update Available (v" + info.versionName + ")")
-                .setMessage(msg)
-                .setCancelable(true)
-                .setNegativeButton("LATER", null)
-                .setPositiveButton("UPDATE NOW", (d, w) -> startDownloadAndInstall(activity, info))
-                .show();
+        // Pulsing Logo Badge
+        FrameLayout logoWrap = new FrameLayout(activity);
+        logoWrap.setBackground(makeRoundedRect(
+                Color.parseColor("#FF0C1526"), Color.parseColor("#8838BDF8"),
+                dp(activity, 1.4f), dp(activity, 18)));
+        int logoPad = dp(activity, 11);
+        logoWrap.setPadding(logoPad, logoPad, logoPad, logoPad);
+        ImageView iv = new ImageView(activity);
+        iv.setImageResource(R.drawable.cx_logo);
+        logoWrap.addView(iv, new FrameLayout.LayoutParams(dp(activity, 38), dp(activity, 38), Gravity.CENTER));
+        card.addView(logoWrap, new LinearLayout.LayoutParams(dp(activity, 60), dp(activity, 60)));
+        final ObjectAnimator pulseAnim = startPulseAnimation(logoWrap);
+
+        TextView tvTitle = new TextView(activity);
+        tvTitle.setText("New Update Available");
+        tvTitle.setTextColor(Color.parseColor("#FFF8FAFC"));
+        tvTitle.setTextSize(19f);
+        tvTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+        tvTitle.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(activity, 14);
+        card.addView(tvTitle, tlp);
+
+        // Clean version pill (no build numbers)
+        TextView verPill = new TextView(activity);
+        verPill.setText("v" + BuildConfig.VERSION_NAME + "   →   v" + info.versionName);
+        verPill.setTextColor(Color.parseColor("#FF38BDF8"));
+        verPill.setTextSize(12f);
+        verPill.setTypeface(null, android.graphics.Typeface.BOLD);
+        verPill.setBackground(makeRoundedRect(
+                Color.parseColor("#1F38BDF8"), Color.parseColor("#5538BDF8"),
+                dp(activity, 1), dp(activity, 14)));
+        verPill.setPadding(dp(activity, 14), dp(activity, 5), dp(activity, 14), dp(activity, 5));
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vlp.topMargin = dp(activity, 9);
+        card.addView(verPill, vlp);
+
+        // Simple player-friendly highlights box (no raw technical commit strings)
+        LinearLayout notesBox = new LinearLayout(activity);
+        notesBox.setOrientation(LinearLayout.VERTICAL);
+        notesBox.setBackground(makeRoundedRect(
+                Color.parseColor("#FF0A101D"), Color.parseColor("#FF1D2B44"),
+                dp(activity, 1), dp(activity, 14)));
+        notesBox.setPadding(dp(activity, 14), dp(activity, 12), dp(activity, 14), dp(activity, 12));
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nlp.topMargin = dp(activity, 16);
+
+        TextView tvNotesHead = new TextView(activity);
+        tvNotesHead.setText("WHAT'S NEW");
+        tvNotesHead.setTextColor(Color.parseColor("#FF38BDF8"));
+        tvNotesHead.setTextSize(10f);
+        tvNotesHead.setLetterSpacing(0.14f);
+        tvNotesHead.setTypeface(null, android.graphics.Typeface.BOLD);
+        notesBox.addView(tvNotesHead);
+
+        TextView tvNotesBody = new TextView(activity);
+        tvNotesBody.setText("✦  Faster & smoother performance\n✦  Improved Cryonex Shield protection\n✦  Latest game support & bug fixes");
+        tvNotesBody.setTextColor(Color.parseColor("#FFCBD5E1"));
+        tvNotesBody.setTextSize(12.5f);
+        tvNotesBody.setLineSpacing(dp(activity, 4), 1.0f);
+        LinearLayout.LayoutParams nblp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nblp.topMargin = dp(activity, 7);
+        notesBox.addView(tvNotesBody, nblp);
+        card.addView(notesBox, nlp);
+
+        // Action row: LATER + UPDATE NOW
+        LinearLayout btnRow = new LinearLayout(activity);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = dp(activity, 18);
+
+        AppCompatButton btnLater = new AppCompatButton(activity);
+        btnLater.setText("LATER");
+        btnLater.setTextColor(Color.parseColor("#FF94A3B8"));
+        btnLater.setTextSize(12f);
+        btnLater.setTypeface(null, android.graphics.Typeface.BOLD);
+        btnLater.setAllCaps(true);
+        btnLater.setBackgroundResource(R.drawable.btn_outline_cyan);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(0, dp(activity, 44), 1f);
+        llp.rightMargin = dp(activity, 6);
+        btnRow.addView(btnLater, llp);
+
+        AppCompatButton btnUpdate = new AppCompatButton(activity);
+        btnUpdate.setText("UPDATE NOW");
+        btnUpdate.setTextColor(Color.parseColor("#FF070910"));
+        btnUpdate.setTextSize(12.5f);
+        btnUpdate.setTypeface(null, android.graphics.Typeface.BOLD);
+        btnUpdate.setAllCaps(true);
+        btnUpdate.setBackgroundResource(R.drawable.btn_primary);
+        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(0, dp(activity, 44), 1.35f);
+        ulp.leftMargin = dp(activity, 6);
+        btnRow.addView(btnUpdate, ulp);
+
+        card.addView(btnRow, rlp);
+
+        Dialog dlg = wrapInDarkDialog(activity, card, true);
+        dlg.setOnDismissListener(d -> {
+            try { pulseAnim.cancel(); } catch (Throwable ignored) {}
+        });
+        btnLater.setOnClickListener(v -> {
+            try { dlg.dismiss(); } catch (Throwable ignored) {}
+        });
+        btnUpdate.setOnClickListener(v -> {
+            try { dlg.dismiss(); } catch (Throwable ignored) {}
+            startDownloadAndInstall(activity, info);
+        });
+        dlg.show();
     }
 
     private static void startDownloadAndInstall(Activity activity, UpdateInfo info) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 && !activity.getPackageManager().canRequestPackageInstalls()) {
-            new AlertDialog.Builder(activity)
-                    .setTitle("Allow App Updates")
-                    .setMessage("Enable 'Allow from this source' for Cryonex so updates can install directly inside the app, then tap Update again.")
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Open Settings", (d, w) -> {
-                        try {
-                            Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                    Uri.parse("package:" + activity.getPackageName()));
-                            activity.startActivity(i);
-                        } catch (Exception e) {
-                            Toast.makeText(activity, "Open Settings -> Install unknown apps -> Cryonex", Toast.LENGTH_LONG).show();
-                        }
-                    })
-                    .show();
+            LinearLayout card = new LinearLayout(activity);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setGravity(Gravity.CENTER_HORIZONTAL);
+            card.setBackground(makeGradientCard(activity));
+            int p = dp(activity, 22);
+            card.setPadding(p, p, p, p);
+
+            TextView tvTitle = new TextView(activity);
+            tvTitle.setText("Allow App Updates");
+            tvTitle.setTextColor(Color.parseColor("#FFF8FAFC"));
+            tvTitle.setTextSize(17.5f);
+            tvTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+            card.addView(tvTitle);
+
+            TextView tvMsg = new TextView(activity);
+            tvMsg.setText("Enable 'Allow from this source' for Cryonex so updates can install directly inside the app.");
+            tvMsg.setTextColor(Color.parseColor("#FFCBD5E1"));
+            tvMsg.setTextSize(13f);
+            tvMsg.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            mlp.topMargin = dp(activity, 10);
+            card.addView(tvMsg, mlp);
+
+            LinearLayout row = new LinearLayout(activity);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.topMargin = dp(activity, 18);
+
+            AppCompatButton btnCancel = new AppCompatButton(activity);
+            btnCancel.setText("CANCEL");
+            btnCancel.setTextColor(Color.parseColor("#FF94A3B8"));
+            btnCancel.setTextSize(12f);
+            btnCancel.setTypeface(null, android.graphics.Typeface.BOLD);
+            btnCancel.setBackgroundResource(R.drawable.btn_outline_cyan);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(activity, 42), 1f);
+            clp.rightMargin = dp(activity, 6);
+            row.addView(btnCancel, clp);
+
+            AppCompatButton btnSettings = new AppCompatButton(activity);
+            btnSettings.setText("OPEN SETTINGS");
+            btnSettings.setTextColor(Color.parseColor("#FF070910"));
+            btnSettings.setTextSize(12f);
+            btnSettings.setTypeface(null, android.graphics.Typeface.BOLD);
+            btnSettings.setBackgroundResource(R.drawable.btn_primary);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, dp(activity, 42), 1.3f);
+            slp.leftMargin = dp(activity, 6);
+            row.addView(btnSettings, slp);
+            card.addView(row, rlp);
+
+            Dialog permDlg = wrapInDarkDialog(activity, card, true);
+            btnCancel.setOnClickListener(v -> permDlg.dismiss());
+            btnSettings.setOnClickListener(v -> {
+                permDlg.dismiss();
+                try {
+                    Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + activity.getPackageName()));
+                    activity.startActivity(i);
+                } catch (Exception e) {
+                    showBanner(activity, "Open Settings -> Install unknown apps -> Cryonex", BANNER_INFO);
+                }
+            });
+            permDlg.show();
             return;
         }
 
-        int pad = Math.round(20 * activity.getResources().getDisplayMetrics().density);
-        LinearLayout box = new LinearLayout(activity);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(pad, pad, pad, pad);
-
-        TextView txtStatus = new TextView(activity);
-        txtStatus.setText("Connecting to GitHub Releases...");
-        txtStatus.setTextColor(Color.parseColor("#FFE2E8F0"));
-        txtStatus.setTextSize(13f);
-        box.addView(txtStatus);
-
-        ProgressBar pb = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
-        pb.setIndeterminate(true);
-        pb.setMax(100);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = Math.round(12 * activity.getResources().getDisplayMetrics().density);
-        box.addView(pb, lp);
-
         final boolean[] cancelled = {false};
-        AlertDialog progressDialog = new AlertDialog.Builder(activity)
-                .setTitle("Downloading Cryonex v" + info.versionName)
-                .setView(box)
-                .setCancelable(false)
-                .setNegativeButton("Cancel", (d, w) -> cancelled[0] = true)
-                .create();
-        progressDialog.show();
+        final StyledProgressHandle prog = showStyledProgressDialog(
+                activity,
+                "Downloading Update",
+                "Cryonex v" + info.versionName,
+                "Connecting to server...",
+                true,
+                () -> cancelled[0] = true);
+        prog.percentView.setText("0%");
 
         new Thread(() -> {
             File outDir = new File(activity.getCacheDir(), "updates");
@@ -255,7 +834,7 @@ public final class AppUpdater {
                         fos.write(buf, 0, n);
                         downloaded += n;
                         long now = System.currentTimeMillis();
-                        if (now - lastUi >= 120L) {
+                        if (now - lastUi >= 100L) {
                             lastUi = now;
                             final long dBytes = downloaded;
                             final long tBytes = total;
@@ -263,14 +842,14 @@ public final class AppUpdater {
                                 if (activity.isFinishing() || activity.isDestroyed()) return;
                                 if (tBytes > 0) {
                                     int pct = (int) Math.min(100L, (dBytes * 100L) / tBytes);
-                                    pb.setIndeterminate(false);
-                                    pb.setProgress(pct);
-                                    txtStatus.setText(String.format(Locale.US,
-                                            "Downloading... %d%% (%.2f / %.2f MB)",
-                                            pct, dBytes / 1048576.0, tBytes / 1048576.0));
+                                    prog.setSmoothProgress(pct);
+                                    prog.subtitleView.setText(String.format(Locale.US,
+                                            "%.2f MB  /  %.2f MB",
+                                            dBytes / 1048576.0, tBytes / 1048576.0));
                                 } else {
-                                    txtStatus.setText(String.format(Locale.US,
-                                            "Downloading... %.2f MB", dBytes / 1048576.0));
+                                    prog.percentView.setText("...");
+                                    prog.subtitleView.setText(String.format(Locale.US,
+                                            "Downloaded %.2f MB", dBytes / 1048576.0));
                                 }
                             });
                         }
@@ -278,7 +857,6 @@ public final class AppUpdater {
                     fos.flush();
                 }
 
-                // Sanity check ZIP/APK header ("PK\x03\x04")
                 if (tmpFile.length() < 100_000L) {
                     throw new IOException("Downloaded file too small");
                 }
@@ -288,18 +866,22 @@ public final class AppUpdater {
                 }
 
                 activity.runOnUiThread(() -> {
-                    try { progressDialog.dismiss(); } catch (Throwable ignored) {}
-                    if (!activity.isFinishing() && !activity.isDestroyed()) {
-                        launchApkInstaller(activity, apkFile);
-                    }
+                    prog.setSmoothProgress(100);
+                    prog.subtitleView.setText("Launching installer...");
+                    MAIN_HANDLER.postDelayed(() -> {
+                        prog.dismissSafe();
+                        if (!activity.isFinishing() && !activity.isDestroyed()) {
+                            launchApkInstaller(activity, apkFile);
+                        }
+                    }, 220L);
                 });
             } catch (Exception e) {
                 tmpFile.delete();
                 final String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
                 activity.runOnUiThread(() -> {
-                    try { progressDialog.dismiss(); } catch (Throwable ignored) {}
+                    prog.dismissSafe();
                     if (!activity.isFinishing() && !activity.isDestroyed()) {
-                        Toast.makeText(activity, "Download failed: " + msg, Toast.LENGTH_LONG).show();
+                        showBanner(activity, "Download failed: " + msg, BANNER_ERROR);
                     }
                 });
             } finally {
@@ -319,7 +901,7 @@ public final class AppUpdater {
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
             activity.startActivity(intent);
         } catch (Exception e) {
-            Toast.makeText(activity, "Installer launch failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            showBanner(activity, "Installer launch failed", BANNER_ERROR);
         }
     }
 }

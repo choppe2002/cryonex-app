@@ -144,7 +144,16 @@ public final class RootPacketShield {
                     try { st.blocked = Long.parseLong(v); } catch (NumberFormatException ignored) {}
                 } else if ("allowed".equals(k)) {
                     try { st.allowed = Long.parseLong(v); } catch (NumberFormatException ignored) {}
-                } else if ("last_blocked".equals(k)) st.lastBlocked = v;
+                } else if ("last_blocked".equals(k)) {
+                    st.lastBlocked = v;
+                } else if ("blocked_item".equals(k) && !v.isEmpty()) {
+                    int colon = v.lastIndexOf(':');
+                    if (colon > 0) {
+                        st.blockedItems.add(v.substring(0, colon) + "  (" + v.substring(colon + 1) + " blocked)");
+                    } else {
+                        st.blockedItems.add(v);
+                    }
+                }
             }
         } catch (Throwable ignored) {}
         return st;

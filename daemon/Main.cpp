@@ -37,10 +37,41 @@ static std::atomic<bool> gRunning{true};
 static int gRequestedGameId = -1; // -1 = auto-detect supported game, 0=Global, 1=FLASH, 2=KR, 3=BGMI
 static std::atomic<int> gActiveGameId{Offsets::GAME_GLOBAL};
 
+static Offsets::GameProfile gRuntimeProfiles[Offsets::GAME_COUNT] = {
+    Offsets::PROFILES[0], Offsets::PROFILES[1], Offsets::PROFILES[2],
+    Offsets::PROFILES[3], Offsets::PROFILES[4], Offsets::PROFILES[5],
+};
+
+static void LoadDynamicOffsetsFromFile(const char* path) {
+    if (!path || path[0] == '\0') return;
+    FILE* f = fopen(path, "r");
+    if (!f) return;
+    char line[512];
+    while (fgets(line, sizeof(line), f)) {
+        // Format: pkg=<pkg>|gengine=0x...|gobjects=0x...|gnames=0x...
+        char pkg[128]{};
+        unsigned long long ge = 0, go = 0, gn = 0;
+        if (sscanf(line, "pkg=%127[^|]|gengine=%llx|gobjects=%llx|gnames=%llx", pkg, &ge, &go, &gn) == 4) {
+            if (ge == 0 || go == 0 || gn == 0) continue;
+            for (int i = 0; i < Offsets::GAME_COUNT; ++i) {
+                if (strcmp(gRuntimeProfiles[i].packageName, pkg) == 0 ||
+                    (i == Offsets::GAME_TW && strcmp(pkg, "com.rekoo.pubg") == 0)) {
+                    gRuntimeProfiles[i].gEngine = static_cast<uintptr_t>(ge);
+                    gRuntimeProfiles[i].gObjects = static_cast<uintptr_t>(go);
+                    gRuntimeProfiles[i].gNames = static_cast<uintptr_t>(gn);
+                    gRuntimeProfiles[i].supported = true;
+                    break;
+                }
+            }
+        }
+    }
+    fclose(f);
+}
+
 static const Offsets::GameProfile& GetActiveProfile() {
     int id = gActiveGameId.load();
     if (id < 0 || id >= Offsets::GAME_COUNT) id = Offsets::GAME_GLOBAL;
-    return Offsets::PROFILES[id];
+    return gRuntimeProfiles[id];
 }
 
 static void HandleSignal(int) {
@@ -926,7 +957,7 @@ static void ScannerThread() {
         int matchedGameId = gActiveGameId.load();
         if (gRequestedGameId >= 0 && gRequestedGameId < Offsets::GAME_COUNT) {
             matchedGameId = gRequestedGameId;
-            const auto& reqProf = Offsets::PROFILES[matchedGameId];
+            const auto& reqProf = gRuntimeProfiles[matchedGameId];
             if (!reqProf.supported || reqProf.gEngine == 0 || reqProf.gObjects == 0 || reqProf.gNames == 0) {
                 {
                     std::lock_guard<std::mutex> lk(gState.mtx);
@@ -947,7 +978,7 @@ static void ScannerThread() {
                 newPid = pid;
             } else {
                 for (int gi = 0; gi < Offsets::GAME_COUNT; ++gi) {
-                    const auto& p = Offsets::PROFILES[gi];
+                    const auto& p = gRuntimeProfiles[gi];
                     if (!p.supported || p.gEngine == 0) continue;
                     pid_t found = Memory::FindPidByPackage(p.packageName);
                     if (found > 0) {
@@ -965,7 +996,7 @@ static void ScannerThread() {
             }
         }
         gActiveGameId.store(matchedGameId);
-        const auto& activeProf = Offsets::PROFILES[matchedGameId];
+        const auto& activeProf = gRuntimeProfiles[matchedGameId];
         if (newPid != pid) {
             pid = newPid;
             bool permDenied = false;
@@ -1475,9 +1506,12 @@ int main(int argc, char** argv) {
             screenH = ah;
         }
     }
+    LoadDynamicOffsetsFromFile("/data/local/tmp/cryonex_offsets.cfg");
     for (int i = 3; i < argc; ++i) {
         if (strcmp(argv[i], "--debug-log") == 0) {
             gEnableDebugLog = true;
+        } else if (strcmp(argv[i], "--offsets") == 0 && i + 1 < argc) {
+            LoadDynamicOffsetsFromFile(argv[++i]);
         } else if (strcmp(argv[i], "--game") == 0 && i + 1 < argc) {
             int gid = atoi(argv[++i]);
             if (gid >= 0 && gid < Offsets::GAME_COUNT) {

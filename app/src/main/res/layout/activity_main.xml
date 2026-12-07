@@ -33,7 +33,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:letterSpacing="0.18"
-                android:text="CRYONEX V1.6.18"
+                android:text="CRYONEX V1.6.19"
                 android:textColor="@color/cx_white"
                 android:textSize="23sp"
                 android:textStyle="bold" />
@@ -267,7 +267,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="Engine Binary (v1.6.18)"
+                    android:text="Engine Binary (v1.6.19)"
                     android:textColor="@color/cx_silver"
                     android:textSize="13sp" />
 
@@ -452,98 +452,9 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- TCP Port Firewall Card (Local No-Root VpnService) -->
+        <!-- Unified Cryonex Shield Card (Auto Root: iptables + LD_PRELOAD | Non-Root: VPN + Bcore Lua) -->
         <LinearLayout
-            android:id="@+id/cardFirewall"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:background="@drawable/card_dark"
-            android:orientation="vertical"
-            android:padding="16dp">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/txtFirewallTitle"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:letterSpacing="0.14"
-                    android:text="TCP PORT FIREWALL (IPTABLES)"
-                    android:textColor="@color/cx_accent"
-                    android:textSize="10.5sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/txtFirewallBadge"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginEnd="8dp"
-                    android:background="@drawable/badge_pill"
-                    android:paddingStart="9dp"
-                    android:paddingTop="3dp"
-                    android:paddingEnd="9dp"
-                    android:paddingBottom="3dp"
-                    android:text="● OFF"
-                    android:textColor="@color/cx_muted"
-                    android:textSize="9.5sp"
-                    android:textStyle="bold" />
-
-                <Switch
-                    android:id="@+id/swFirewall"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:checked="true" />
-            </LinearLayout>
-
-            <TextView
-                android:id="@+id/txtFirewallRules"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="ALLOW TCP [17500,430,1999,0] • DENY TCP [600,8085,8086,9999,0]"
-                android:textColor="@color/cx_silver"
-                android:textSize="11sp" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/txtFirewallStats"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="Blocked: 0 • Allowed: 0"
-                    android:textColor="@color/cx_muted"
-                    android:textSize="11sp" />
-
-                <androidx.appcompat.widget.AppCompatButton
-                    android:id="@+id/btnFirewallRules"
-                    android:layout_width="wrap_content"
-                    android:layout_height="34dp"
-                    android:background="@drawable/btn_outline_cyan"
-                    android:paddingStart="12dp"
-                    android:paddingEnd="12dp"
-                    android:text="PORT RULES"
-                    android:textAllCaps="true"
-                    android:textColor="@color/cx_accent"
-                    android:textSize="10.5sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-        </LinearLayout>
-
-        <!-- Layer-7 Lua Packet Shield Card (In-Process NetUtil Filter) -->
-        <LinearLayout
-            android:id="@+id/cardPacketShield"
+            android:id="@+id/cardCryonexShield"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
@@ -562,13 +473,13 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:letterSpacing="0.14"
-                    android:text="LUA PACKET SHIELD (NETUTIL)"
+                    android:text="CRYONEX SHIELD"
                     android:textColor="@color/cx_accent"
-                    android:textSize="10.5sp"
+                    android:textSize="11sp"
                     android:textStyle="bold" />
 
                 <TextView
-                    android:id="@+id/txtPacketShieldBadge"
+                    android:id="@+id/txtShieldBadge"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginEnd="8dp"
@@ -583,48 +494,162 @@
                     android:textStyle="bold" />
 
                 <Switch
-                    android:id="@+id/swPacketShield"
+                    android:id="@+id/swCryonexShield"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:checked="true" />
             </LinearLayout>
 
             <TextView
-                android:id="@+id/txtPacketShieldRules"
+                android:id="@+id/txtShieldModeInfo"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="BLOCK [TssSdkReport, AntiCheatReport, OperationalStats, TssDataReport +4 more]"
+                android:layout_marginTop="6dp"
+                android:text="Root Mode: Kernel iptables Firewall + Layer-7 Lua Packet Shield"
                 android:textColor="@color/cx_silver"
-                android:textSize="11sp" />
+                android:textSize="11.5sp" />
+
+            <!-- Clickable Live Blocked Summary Row -->
+            <LinearLayout
+                android:id="@+id/rowShieldBlocked"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/badge_pill"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="12dp"
+                android:paddingTop="9dp"
+                android:paddingEnd="12dp"
+                android:paddingBottom="9dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/txtShieldTotalBlocked"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Blocked: 0  (Ports: 0 • Lua: 0)"
+                        android:textColor="@color/cx_white"
+                        android:textSize="12.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/txtShieldSubStatus"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="Tap to view blocked ports &amp; Lua packets"
+                        android:textColor="@color/cx_muted"
+                        android:textSize="10.5sp" />
+                </LinearLayout>
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="VIEW ▸"
+                    android:textColor="@color/cx_accent"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:gravity="center_vertical"
+                android:layout_marginTop="10dp"
                 android:orientation="horizontal">
 
-                <TextView
-                    android:id="@+id/txtPacketShieldStats"
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btnFirewallRules"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="35dp"
+                    android:layout_marginEnd="4dp"
                     android:layout_weight="1"
-                    android:text="Blocked: 0 • Allowed: 0"
-                    android:textColor="@color/cx_muted"
-                    android:textSize="11sp" />
+                    android:background="@drawable/btn_outline_cyan"
+                    android:text="PORTS"
+                    android:textAllCaps="true"
+                    android:textColor="@color/cx_accent"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
 
                 <androidx.appcompat.widget.AppCompatButton
                     android:id="@+id/btnPacketShieldRules"
-                    android:layout_width="wrap_content"
-                    android:layout_height="34dp"
+                    android:layout_width="0dp"
+                    android:layout_height="35dp"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginEnd="4dp"
+                    android:layout_weight="1"
                     android:background="@drawable/btn_outline_cyan"
-                    android:paddingStart="12dp"
-                    android:paddingEnd="12dp"
-                    android:text="PACKET RULES"
+                    android:text="LUA RULES"
                     android:textAllCaps="true"
                     android:textColor="@color/cx_accent"
-                    android:textSize="10.5sp"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btnIpDomainRules"
+                    android:layout_width="0dp"
+                    android:layout_height="35dp"
+                    android:layout_marginStart="4dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/btn_outline_cyan"
+                    android:text="IP / SNI"
+                    android:textAllCaps="true"
+                    android:textColor="@color/cx_accent"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="7dp"
+                android:orientation="horizontal">
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btnLiveSockets"
+                    android:layout_width="0dp"
+                    android:layout_height="33dp"
+                    android:layout_marginEnd="4dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/badge_pill"
+                    android:text="SOCKETS"
+                    android:textAllCaps="true"
+                    android:textColor="@color/cx_silver"
+                    android:textSize="9.5sp"
+                    android:textStyle="bold" />
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btnEnvHealth"
+                    android:layout_width="0dp"
+                    android:layout_height="33dp"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginEnd="4dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/badge_pill"
+                    android:text="HEALTH"
+                    android:textAllCaps="true"
+                    android:textColor="@color/cx_silver"
+                    android:textSize="9.5sp"
+                    android:textStyle="bold" />
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btnCleanLogs"
+                    android:layout_width="0dp"
+                    android:layout_height="33dp"
+                    android:layout_marginStart="4dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/badge_pill"
+                    android:text="CLEAN LOGS"
+                    android:textAllCaps="true"
+                    android:textColor="@color/cx_silver"
+                    android:textSize="9.5sp"
                     android:textStyle="bold" />
             </LinearLayout>
         </LinearLayout>
@@ -781,7 +806,7 @@
             android:layout_marginTop="16dp"
             android:background="@drawable/btn_primary"
             android:letterSpacing="0.10"
-            android:text="START CRYONEX V1.6.18"
+            android:text="START CRYONEX V1.6.19"
             android:textAllCaps="true"
             android:textColor="@color/cx_bg"
             android:textSize="14.5sp"

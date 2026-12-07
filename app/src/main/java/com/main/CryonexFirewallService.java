@@ -62,9 +62,52 @@ public class CryonexFirewallService extends VpnService {
     public static volatile boolean isRunning = false;
     public static final AtomicLong blockedPackets = new AtomicLong(0);
     public static final AtomicLong allowedPackets = new AtomicLong(0);
+    public static final ConcurrentHashMap<String, AtomicLong> blockedRuleCounts = new ConcurrentHashMap<>();
+    private static final java.util.ArrayDeque<String> recentBlockedLog = new java.util.ArrayDeque<>(64);
+
+    public static List<String> getBlockedPortSummary() {
+        List<String> out = new ArrayList<>();
+        for (Map.Entry<String, AtomicLong> e : blockedRuleCounts.entrySet()) {
+            long c = e.getValue().get();
+            if (c > 0) {
+                out.add(e.getKey() + "  (" + c + " blocked)");
+            }
+        }
+        return out;
+    }
+
+    public static List<String> getRecentBlockedEvents() {
+        synchronized (recentBlockedLog) {
+            return new ArrayList<>(recentBlockedLog);
+        }
+    }
+
+    private static String formatIpv4(int ip) {
+        return ((ip >>> 24) & 0xFF) + "." + ((ip >>> 16) & 0xFF) + "."
+                + ((ip >>> 8) & 0xFF) + "." + (ip & 0xFF);
+    }
+
+    private static void recordBlockedEvent(String categoryKey, String detail) {
+        blockedPackets.incrementAndGet();
+        AtomicLong counter = blockedRuleCounts.get(categoryKey);
+        if (counter == null) {
+            counter = new AtomicLong(0);
+            AtomicLong prev = blockedRuleCounts.putIfAbsent(categoryKey, counter);
+            if (prev != null) counter = prev;
+        }
+        counter.incrementAndGet();
+        String ts = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+                .format(new java.util.Date());
+        synchronized (recentBlockedLog) {
+            if (recentBlockedLog.size() >= 45) recentBlockedLog.removeLast();
+            recentBlockedLog.addFirst("[" + ts + "] " + detail);
+        }
+    }
 
     private volatile boolean stopping = false;
     private volatile List<FirewallRuleStore.PortRule> activeRules = new ArrayList<>();
+    private volatile List<ShieldRulesStore.CidrRule> activeBlockedIps = new ArrayList<>();
+    private volatile List<String> activeBlockedDomains = new ArrayList<>();
     private ParcelFileDescriptor vpnInterface;
     private FileOutputStream tunOut;
     private final Object tunWriteLock = new Object();
@@ -129,6 +172,8 @@ public class CryonexFirewallService extends VpnService {
             return START_NOT_STICKY;
         }
         activeRules = FirewallRuleStore.loadRules(this);
+        activeBlockedIps = ShieldRulesStore.compileIpv4Cidrs(ShieldRulesStore.loadBlockedIps(this));
+        activeBlockedDomains = ShieldRulesStore.loadBlockedDomains(this);
         if (ACTION_RELOAD_RULES.equals(action) && isRunning) {
             updateNotification();
             return START_STICKY;
@@ -185,6 +230,10 @@ public class CryonexFirewallService extends VpnService {
         stopping = false;
         blockedPackets.set(0);
         allowedPackets.set(0);
+        blockedRuleCounts.clear();
+        synchronized (recentBlockedLog) {
+            recentBlockedLog.clear();
+        }
 
         try {
             Builder builder = new Builder();
@@ -343,9 +392,18 @@ public class CryonexFirewallService extends VpnService {
         }
 
         if ((flags & FLAG_SYN) != 0 && (flags & FLAG_ACK) == 0) {
-            boolean allowed = FirewallRuleStore.isTcpAllowed(activeRules, dstPort, isWifiActive());
+            // Layer 3: IP / CIDR block check
+            if (ShieldRulesStore.isIpv4Blocked(activeBlockedIps, dstIp)) {
+                String ipStr = formatIpv4(dstIp);
+                recordBlockedEvent("L3 IP " + ipStr, "L3 IP " + ipStr + ":" + dstPort);
+                sendTcpPacket(dstIp, dstPort, srcIp, srcPort, 0L, (seq + 1L) & 0xFFFFFFFFL,
+                        FLAG_RST | FLAG_ACK, null, 0, 0);
+                return;
+            }
+            // Layer 4: TCP port check
+            boolean allowed = FirewallRuleStore.isPortAllowed(activeRules, "tcp", dstPort, isWifiActive());
             if (!allowed) {
-                blockedPackets.incrementAndGet();
+                recordBlockedEvent("L4 TCP :" + dstPort, "L4 TCP :" + dstPort + " -> " + formatIpv4(dstIp));
                 sendTcpPacket(dstIp, dstPort, srcIp, srcPort, 0L, (seq + 1L) & 0xFFFFFFFFL,
                         FLAG_RST | FLAG_ACK, null, 0, 0);
                 return;
@@ -406,6 +464,19 @@ public class CryonexFirewallService extends VpnService {
         session.lastActiveMs = System.currentTimeMillis();
 
         if (payloadLen > 0) {
+            // Layer 6: TLS ClientHello SNI inspection (blocks telemetry HTTPS domains without decrypting)
+            if (dstPort == 443 || dstPort == 8443) {
+                String sni = ShieldRulesStore.extractTlsSni(buf, payloadOffset, payloadLen);
+                if (sni != null && ShieldRulesStore.isDomainBlocked(activeBlockedDomains, sni)) {
+                    recordBlockedEvent("L6 SNI " + sni, "L6 TLS SNI: " + sni + " (" + formatIpv4(dstIp) + ")");
+                    sendTcpPacket(dstIp, dstPort, srcIp, srcPort, session.mySeq, (seq + payloadLen) & 0xFFFFFFFFL,
+                            FLAG_RST | FLAG_ACK, null, 0, 0);
+                    tcpSessions.remove(key);
+                    closeTcpSession(session);
+                    return;
+                }
+            }
+
             byte[] payload = new byte[payloadLen];
             System.arraycopy(buf, payloadOffset, payload, 0, payloadLen);
             session.clientNextSeq = (seq + payloadLen) & 0xFFFFFFFFL;
@@ -449,6 +520,26 @@ public class CryonexFirewallService extends VpnService {
         int payloadOffset = ihl + 8;
         int payloadLen = totalLen - payloadOffset;
         if (payloadLen < 0) return;
+
+        // Layer 3: IP / CIDR block check
+        if (ShieldRulesStore.isIpv4Blocked(activeBlockedIps, dstIp)) {
+            String ipStr = formatIpv4(dstIp);
+            recordBlockedEvent("L3 IP " + ipStr, "L3 UDP IP " + ipStr + ":" + dstPort);
+            return;
+        }
+        // Layer 4: UDP port rule check
+        if (!FirewallRuleStore.isPortAllowed(activeRules, "udp", dstPort, isWifiActive())) {
+            recordBlockedEvent("L4 UDP :" + dstPort, "L4 UDP :" + dstPort + " -> " + formatIpv4(dstIp));
+            return;
+        }
+        // Layer 7: DNS query domain check (UDP/53)
+        if (dstPort == 53 && payloadLen >= 17) {
+            String qname = ShieldRulesStore.extractDnsQueryName(buf, payloadOffset, payloadLen);
+            if (qname != null && ShieldRulesStore.isDomainBlocked(activeBlockedDomains, qname)) {
+                recordBlockedEvent("L7 DNS " + qname, "L7 DNS: " + qname);
+                return;
+            }
+        }
 
         allowedPackets.incrementAndGet();
         String key = sessionKey(srcIp, srcPort, dstIp, dstPort);

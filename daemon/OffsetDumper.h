@@ -224,11 +224,12 @@ inline bool VerifyGObjectsAtAddr(pid_t pid, uintptr_t candidateAddr, int32_t& ou
     if (!Memory::Read(pid, candidateAddr + 0x1C, numElems)) return false;
     if (numElems < 25000 || numElems > 700000 || maxElems < numElems || maxElems > 1200000) return false;
 
-    // Validate first 3 non-null FUObjectItem entries (stride 0x18 on 64-bit)
+    // Validate first 3 non-null FUObjectItem entries (stride 0x18 on 64-bit, 0x10 on 32-bit)
+    constexpr uintptr_t kItemStride = (sizeof(uintptr_t) == 8) ? 0x18 : 0x10;
     int validObjects = 0;
     for (int i = 0; i < 16 && validObjects < 3; ++i) {
         uintptr_t uobj = 0;
-        if (!Memory::Read(pid, objs + static_cast<uintptr_t>(i) * 0x18, uobj)) return false;
+        if (!Memory::Read(pid, objs + static_cast<uintptr_t>(i) * kItemStride, uobj)) return false;
         if (uobj == 0) continue;
         if (!Memory::IsValidPtr(uobj)) return false;
         uintptr_t ucls = 0;
@@ -405,6 +406,41 @@ inline int RunDumpOffsets(int requestedGameId, const std::string& requestedPkg) 
                static_cast<unsigned long long>(foundGEngine),
                static_cast<unsigned long long>(foundGObjects),
                static_cast<unsigned long long>(foundGNames));
+        printf("CX_OFFSET_PKG=%s\n", detectedPkg.c_str());
+        printf("CX_OFFSET_GENGINE=0x%08llX\n", static_cast<unsigned long long>(foundGEngine));
+        printf("CX_OFFSET_GOBJECTS=0x%08llX\n", static_cast<unsigned long long>(foundGObjects));
+        printf("CX_OFFSET_GNAMES=0x%08llX\n", static_cast<unsigned long long>(foundGNames));
+    }
+
+    // Persist verified triple to /data/local/tmp/cryonex_offsets.cfg so daemon uses it immediately without rebuild
+    if (foundGEngine && foundGObjects && foundGNames && !detectedPkg.empty() && detectedPkg[0] != '(') {
+        const char* cfgPath = "/data/local/tmp/cryonex_offsets.cfg";
+        std::vector<std::string> keepLines;
+        if (FILE* rf = fopen(cfgPath, "r")) {
+            char lb[512];
+            std::string prefix = "pkg=" + detectedPkg + "|";
+            while (fgets(lb, sizeof(lb), rf)) {
+                std::string s(lb);
+                while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+                if (!s.empty() && s.compare(0, prefix.size(), prefix) != 0) {
+                    keepLines.push_back(s);
+                }
+            }
+            fclose(rf);
+        }
+        char entry[256];
+        snprintf(entry, sizeof(entry), "pkg=%s|gengine=0x%08llX|gobjects=0x%08llX|gnames=0x%08llX",
+                 detectedPkg.c_str(),
+                 static_cast<unsigned long long>(foundGEngine),
+                 static_cast<unsigned long long>(foundGObjects),
+                 static_cast<unsigned long long>(foundGNames));
+        keepLines.push_back(entry);
+        if (FILE* wf = fopen(cfgPath, "w")) {
+            for (const auto& l : keepLines) fprintf(wf, "%s\n", l.c_str());
+            fclose(wf);
+            chmod(cfgPath, 0644);
+            printf("LOCAL_OVERRIDE_SAVED=%s\n", cfgPath);
+        }
     }
 
     // 3. Scan ELF dynamic/debug symbol tables for Lua C API symbols (for Packet Shield RVA overrides)
