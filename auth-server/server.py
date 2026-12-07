@@ -305,14 +305,14 @@ def build_otp_email_bodies(code: str) -> tuple:
     html_body = (
         "<div style='font-family:Segoe UI,Arial,sans-serif;background:#070a12;color:#f1f5f9;"
         "padding:28px;border-radius:12px;max-width:460px;margin:auto;border:1px solid #1e2c49;'>"
-        "<h2 style='margin:0 0 8px;color:#38bdf8;letter-spacing:2px;'>CRYONEX V1.6</h2>"
+        "<h2 style='margin:0 0 8px;color:#38bdf8;letter-spacing:2px;'>CRYONEX</h2>"
         "<p style='color:#94a3b8;font-size:14px;margin:0 0 20px;'>Use the 6-digit verification code below to complete your account registration:</p>"
         f"<div style='background:#0e1424;border:1px solid #38bdf8;border-radius:10px;padding:16px;text-align:center;"
         f"font-size:32px;font-weight:800;letter-spacing:10px;color:#ffffff;'>{code}</div>"
         "<p style='color:#94a3b8;font-size:12px;margin:18px 0 0;'>This code expires in 10 minutes. If you did not request this, ignore this email.</p>"
         "</div>"
     )
-    text_body = f"Cryonex V1.6 Verification Code: {code}\n\nThis code expires in 10 minutes."
+    text_body = f"CRYONEX Verification Code: {code}\n\nThis code expires in 10 minutes."
     return html_body, text_body
 
 
