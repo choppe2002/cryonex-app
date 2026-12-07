@@ -1,20 +1,21 @@
 package top.niunaijun.blackbox.fake.delegate;
 
+import android.app.IBinderSession;
 import android.app.IServiceConnection;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.os.IBinder;
 import android.os.RemoteException;
 
-import java.util.HashMap;
+import java.lang.reflect.Method;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import black.android.app.BRIServiceConnectionO;
 import top.niunaijun.blackbox.utils.compat.BuildCompat;
 
-
 public class ServiceConnectionDelegate extends IServiceConnection.Stub {
-    private static final Map<IBinder, ServiceConnectionDelegate> sServiceConnectDelegate = new HashMap<>();
+    private static final Map<IBinder, ServiceConnectionDelegate> sServiceConnectDelegate = new ConcurrentHashMap<>();
     private final IServiceConnection mConn;
     private final ComponentName mComponentName;
 
@@ -24,7 +25,7 @@ public class ServiceConnectionDelegate extends IServiceConnection.Stub {
     }
 
     public static ServiceConnectionDelegate getDelegate(IBinder iBinder) {
-        return sServiceConnectDelegate.get(iBinder);
+        return iBinder == null ? null : sServiceConnectDelegate.get(iBinder);
     }
 
     public static IServiceConnection createProxy(IServiceConnection base, Intent intent) {
@@ -42,10 +43,50 @@ public class ServiceConnectionDelegate extends IServiceConnection.Stub {
             } catch (RemoteException e) {
                 e.printStackTrace();
             }
-            delegate = new ServiceConnectionDelegate(base, intent.getComponent());
+            delegate = new ServiceConnectionDelegate(base, intent != null ? intent.getComponent() : null);
             sServiceConnectDelegate.put(iBinder, delegate);
         }
         return delegate;
+    }
+
+    private ComponentName resolveComponent(ComponentName name) {
+        return mComponentName != null ? mComponentName : name;
+    }
+
+    private boolean invokeConnected4(ComponentName target, IBinder service, IBinderSession session, boolean dead) {
+        if (mConn == null) return true;
+        try {
+            Method m = mConn.getClass().getMethod(
+                    "connected", ComponentName.class, IBinder.class, IBinderSession.class, boolean.class);
+            m.invoke(mConn, target, service, session, dead);
+            return true;
+        } catch (NoSuchMethodException ignored) {
+            return false;
+        } catch (Throwable t) {
+            t.printStackTrace();
+            return true;
+        }
+    }
+
+    private boolean invokeConnected3(ComponentName target, IBinder service, boolean dead) {
+        if (mConn == null) return true;
+        try {
+            if (BRIServiceConnectionO.get(mConn)._check_connected() != null) {
+                BRIServiceConnectionO.get(mConn).connected(target, service, dead);
+                return true;
+            }
+        } catch (Throwable ignored) {}
+        try {
+            Method m = mConn.getClass().getMethod(
+                    "connected", ComponentName.class, IBinder.class, boolean.class);
+            m.invoke(mConn, target, service, dead);
+            return true;
+        } catch (NoSuchMethodException ignored) {
+            return false;
+        } catch (Throwable t) {
+            t.printStackTrace();
+            return true;
+        }
     }
 
     @Override
@@ -54,10 +95,23 @@ public class ServiceConnectionDelegate extends IServiceConnection.Stub {
     }
 
     public void connected(ComponentName name, IBinder service, boolean dead) throws RemoteException {
+        ComponentName target = resolveComponent(name);
         if (BuildCompat.isOreo()) {
-            BRIServiceConnectionO.get(mConn).connected(mComponentName, service, dead);
-        } else {
-            mConn.connected(name, service);
+            if (invokeConnected3(target, service, dead)) return;
+            if (invokeConnected4(target, service, null, dead)) return;
+        }
+        if (mConn != null) {
+            mConn.connected(target, service);
+        }
+    }
+
+    // Android 15/16+ / OEM framework IServiceConnection overload with IBinderSession
+    public void connected(ComponentName name, IBinder service, IBinderSession session, boolean dead) throws RemoteException {
+        ComponentName target = resolveComponent(name);
+        if (invokeConnected4(target, service, session, dead)) return;
+        if (invokeConnected3(target, service, dead)) return;
+        if (mConn != null) {
+            mConn.connected(target, service);
         }
     }
 }
