@@ -354,9 +354,9 @@ public class FloatLogo extends Service {
             if (sbTouchDeadzone != null) sbTouchDeadzone.setProgress(dz);
             if (tvTouchDeadzoneVal != null) tvTouchDeadzoneVal.setText(String.format(Locale.US, "%.1fpx", dz * 0.5f));
 
-            int rc = Math.max(0, Math.min(20, Math.round(CryonexConfig.touchRecoilComp)));
+            int rc = Math.max(0, Math.min(30, Math.round(CryonexConfig.touchRecoilComp)));
             if (sbTouchRecoil != null) sbTouchRecoil.setProgress(rc);
-            if (tvTouchRecoilVal != null) tvTouchRecoilVal.setText(String.valueOf(rc));
+            if (tvTouchRecoilVal != null) tvTouchRecoilVal.setText(rc == 0 ? "Auto" : ("+" + rc));
 
             refreshTouchStatusCard(null);
         } finally {
@@ -698,7 +698,7 @@ public class FloatLogo extends Service {
         topBar.setOnTouchListener(makeDragListener(false));
 
         TextView title = new TextView(this);
-        title.setText("CRYONEX V1.6.1");
+        title.setText("CRYONEX V" + com.cryonex.app.BuildConfig.VERSION_NAME);
         title.setTextColor(Color.parseColor("#FF38BDF8"));
         title.setTextSize(12.5f);
         title.setLetterSpacing(0.08f);
@@ -979,13 +979,16 @@ public class FloatLogo extends Service {
         tvTouchDeadzoneVal = dzSlider.valView;
         tvTouchDeadzoneVal.setText(String.format(Locale.US, "%.1fpx", initDz * 0.5f));
 
-        SliderViews recSlider = addSlider(tabs[1], "Recoil Comp (Y-Pull)", 0, 20, Math.round(CryonexConfig.touchRecoilComp), "", v -> {
+        int initRc = Math.max(0, Math.min(30, Math.round(CryonexConfig.touchRecoilComp)));
+        SliderViews recSlider = addSlider(tabs[1], "Spray Recoil Control (Auto+Y)", 0, 30, initRc, "", v -> {
             if (syncingAimUi) return;
             CryonexConfig.touchRecoilComp = v;
+            if (tvTouchRecoilVal != null) tvTouchRecoilVal.setText(v == 0 ? "Auto" : ("+" + v));
             syncTouchAimToNative();
         });
         sbTouchRecoil = recSlider.seekBar;
         tvTouchRecoilVal = recSlider.valView;
+        tvTouchRecoilVal.setText(initRc == 0 ? "Auto" : ("+" + initRc));
 
         swTouchSwapXY = addToggle(tabs[1], "Swap Touch X / Y Axes", CryonexConfig.touchSwapXY, c -> {
             if (syncingAimUi) return;
@@ -1016,7 +1019,7 @@ public class FloatLogo extends Service {
         });
         addToggle(tabs[1], "Show Dynamic FOV Ring", CryonexConfig.aimShowFov, c -> { CryonexConfig.aimShowFov = c; save(); });
         addToggle(tabs[1], "Target Lock Line & Anchor", CryonexConfig.aimShowLine, c -> { CryonexConfig.aimShowLine = c; save(); });
-        swAimLead = addToggle(tabs[1], "Ballistic Velocity Lead", CryonexConfig.aimShowLead, c -> {
+        swAimLead = addToggle(tabs[1], "Moving & Vehicle Prediction", CryonexConfig.aimShowLead, c -> {
             if (syncingAimUi) return;
             CryonexConfig.aimShowLead = c;
             save();

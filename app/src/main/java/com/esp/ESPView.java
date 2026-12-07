@@ -280,7 +280,7 @@ public class ESPView extends View {
     private void drawFooterAndCrosshair(Canvas canvas, float w, float h, float cx, float cy) {
         if (CryonexConfig.showFps) {
             sb.setLength(0);
-            sb.append("CX V1.6.1  •  ").append(mFps).append(" FPS");
+            sb.append("CX V").append(com.cryonex.app.BuildConfig.VERSION_NAME).append("  •  ").append(mFps).append(" FPS");
             String footer = sb.toString();
             hudTextPaint.setTextSize(19f);
             hudTextPaint.setColor(COL_FOOTER_TEXT);

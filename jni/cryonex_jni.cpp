@@ -178,7 +178,7 @@ void SendClientRequest(int fd, int screenW, int screenH) {
     req.touch.anchorXNorm   = std::clamp(gSettings.touchAnchorX.load(), 0.12f, 0.92f);
     req.touch.anchorYNorm   = std::clamp(gSettings.touchAnchorY.load(), 0.15f, 0.88f);
     req.touch.dragRadiusPx  = std::clamp(gSettings.touchDragRadius.load(), 50.0f, 280.0f);
-    req.touch.recoilComp    = std::clamp(gSettings.touchRecoilComp.load(), 0.0f, 20.0f);
+    req.touch.recoilComp    = std::clamp(gSettings.touchRecoilComp.load(), 0.0f, 30.0f);
     req.touch.deadzonePx    = std::clamp(gSettings.touchDeadzone.load(), 0.0f, 15.0f);
 
     (void)send(fd, &req, sizeof(req), MSG_NOSIGNAL | MSG_DONTWAIT);
@@ -770,7 +770,7 @@ Java_com_main_FloatLogo_SetTouchCalibration(JNIEnv*, jclass,
     if (std::isfinite(anchorX)) gSettings.touchAnchorX.store(std::clamp(anchorX, 0.12f, 0.92f));
     if (std::isfinite(anchorY)) gSettings.touchAnchorY.store(std::clamp(anchorY, 0.15f, 0.88f));
     if (std::isfinite(dragRadius)) gSettings.touchDragRadius.store(std::clamp(dragRadius, 50.0f, 280.0f));
-    if (std::isfinite(recoilComp)) gSettings.touchRecoilComp.store(std::clamp(recoilComp, 0.0f, 20.0f));
+    if (std::isfinite(recoilComp)) gSettings.touchRecoilComp.store(std::clamp(recoilComp, 0.0f, 30.0f));
     if (std::isfinite(deadzone)) gSettings.touchDeadzone.store(std::clamp(deadzone, 0.0f, 15.0f));
     gSettings.touchRotMode.store(std::clamp(static_cast<int>(rotMode), 0, 4));
     gSettings.touchAxisFlags.store(static_cast<int>(axisFlags) & 0x0F);

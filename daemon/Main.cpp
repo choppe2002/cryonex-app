@@ -373,6 +373,28 @@ static bool ReadPlayerWorldPosEx(pid_t pid, uintptr_t actor, float halfH, Player
             Vec3 vv{};
             if (Memory::Read(pid, vRoot + Offsets::ComponentVelocity, vv) && IsFiniteVec3(vv)) out.vel = vv;
         }
+        float vSq = out.vel.x * out.vel.x + out.vel.y * out.vel.y + out.vel.z * out.vel.z;
+        if (vSq < 100.0f && Offsets::ReplicatedMovement != 0) {
+            Vec3 repVel{};
+            if (Memory::Read(pid, curVeh + Offsets::ReplicatedMovement, repVel) && IsFiniteVec3(repVel)) {
+                float rSq = repVel.x * repVel.x + repVel.y * repVel.y + repVel.z * repVel.z;
+                if (rSq > 100.0f && rSq < 36000000.0f) {
+                    out.vel = repVel;
+                }
+            }
+        }
+        vSq = out.vel.x * out.vel.x + out.vel.y * out.vel.y + out.vel.z * out.vel.z;
+        if (vSq < 100.0f && Offsets::VehicleMesh != 0) {
+            uintptr_t vMesh = 0;
+            Vec3 mv{};
+            if (Memory::Read(pid, curVeh + Offsets::VehicleMesh, vMesh) && Memory::IsValidPtr(vMesh) &&
+                Memory::Read(pid, vMesh + Offsets::ComponentVelocity, mv) && IsFiniteVec3(mv)) {
+                float mSq = mv.x * mv.x + mv.y * mv.y + mv.z * mv.z;
+                if (mSq > 100.0f && mSq < 36000000.0f) {
+                    out.vel = mv;
+                }
+            }
+        }
         if (out.hasMeshPos && (!hasVehPos || DistMeters(out.meshPos, vehPos) < 12.0f)) {
             out.pos = out.meshPos;
             out.rootPos = out.meshPos;
@@ -2000,10 +2022,10 @@ int main(int argc, char** argv) {
                             (tr.pos.z - tr.prevWorldPos.z) / dtSec
                         };
                         float instSq = instVel.x * instVel.x + instVel.y * instVel.y + instVel.z * instVel.z;
-                        if (instSq < 20250000.0f) { // < 4500 cm/s (~162 km/h)
-                            tr.estVel.x = tr.estVel.x * 0.55f + instVel.x * 0.45f;
-                            tr.estVel.y = tr.estVel.y * 0.55f + instVel.y * 0.45f;
-                            tr.estVel.z = tr.estVel.z * 0.55f + instVel.z * 0.45f;
+                        if (instSq < 36000000.0f) { // < 6000 cm/s (~216 km/h — supports motorcycles & Coupe RB)
+                            tr.estVel.x = tr.estVel.x * 0.45f + instVel.x * 0.55f;
+                            tr.estVel.y = tr.estVel.y * 0.45f + instVel.y * 0.55f;
+                            tr.estVel.z = tr.estVel.z * 0.45f + instVel.z * 0.55f;
                         }
                     } else if (dtUs > 400000LL) {
                         tr.estVel = {0.0f, 0.0f, 0.0f};
@@ -2138,6 +2160,7 @@ int main(int argc, char** argv) {
 
             pkt.fov = pov.fov;
             uintptr_t pktActorAddrs[Proto::MAX_PLAYERS]{};
+            Vec3 pktTargetVel[Proto::MAX_PLAYERS]{};
             uint32_t outIdx = 0;
             for (uintptr_t actor : emitActors) {
                 if (outIdx >= Proto::MAX_PLAYERS) break;
@@ -2328,18 +2351,34 @@ int main(int argc, char** argv) {
                 p.y = boxY;
                 p.h = boxH;
 
-                // Ballistic velocity lead using live ComponentVelocity / ReplicatedMovement OR smoothed world-pos velocity
+                // Ballistic velocity lead for running targets & vehicles (drag-adjusted TOF + pipeline latency)
                 p.leadX = 0.0f;
                 p.leadY = 0.0f;
-                if (!isBehind && dist >= 3.0f && dist <= 400.0f) {
+                Vec3 resolvedVel{};
+                if (!isBehind && dist >= 2.5f && dist <= 400.0f) {
                     Vec3 useVel = tr.vel;
                     float speedSq = useVel.x * useVel.x + useVel.y * useVel.y + useVel.z * useVel.z;
-                    if (speedSq < 1225.0f || speedSq > 25000000.0f) {
+                    if (speedSq < 900.0f || speedSq > 36000000.0f) {
                         useVel = tr.estVel;
                         speedSq = useVel.x * useVel.x + useVel.y * useVel.y + useVel.z * useVel.z;
+                    } else if (tr.pose == 3) {
+                        // In vehicles, blend ReplicatedMovement/ComponentVelocity with live world-pos velocity for smooth turns
+                        float estSq = tr.estVel.x * tr.estVel.x + tr.estVel.y * tr.estVel.y + tr.estVel.z * tr.estVel.z;
+                        if (estSq >= 900.0f && estSq < 36000000.0f) {
+                            useVel.x = useVel.x * 0.65f + tr.estVel.x * 0.35f;
+                            useVel.y = useVel.y * 0.65f + tr.estVel.y * 0.35f;
+                            useVel.z = useVel.z * 0.65f + tr.estVel.z * 0.35f;
+                            speedSq = useVel.x * useVel.x + useVel.y * useVel.y + useVel.z * useVel.z;
+                        }
                     }
-                    if (speedSq >= 1225.0f && speedSq < 25000000.0f) {
-                        float travelT = std::clamp(dist / std::max(localBulletSpeedMps, 250.0f), 0.03f, 0.75f);
+                    bool isMoving = (speedSq >= 900.0f && speedSq < 36000000.0f);
+                    if (isMoving) {
+                        resolvedVel = useVel;
+                    }
+                    if (isMoving || dist >= 65.0f) {
+                        float rawT = dist / std::max(localBulletSpeedMps, 250.0f);
+                        float dragMult = 1.0f + std::clamp(dist * 0.00075f, 0.0f, 0.30f);
+                        float travelT = std::clamp(rawT * dragMult + 0.035f, 0.035f, 0.95f);
                         float dropCm = 0.5f * 980.0f * travelT * travelT * 0.45f;
                         int leadBoneIdx = (aimBoneMode == 0) ? 0 : (aimBoneMode == 1 ? 2 : (aimBoneMode == 2 ? 3 : 11));
                         Vec3 baseAimWorld = {
@@ -2351,20 +2390,21 @@ int main(int argc, char** argv) {
                             baseAimWorld = tr.boneWorld[leadBoneIdx];
                         }
                         Vec3 aimWorld = {
-                            baseAimWorld.x + useVel.x * travelT,
-                            baseAimWorld.y + useVel.y * travelT,
-                            baseAimWorld.z + useVel.z * travelT + dropCm
+                            baseAimWorld.x + resolvedVel.x * travelT,
+                            baseAimWorld.y + resolvedVel.y * travelT,
+                            baseAimWorld.z + resolvedVel.z * travelT + dropCm
                         };
                         Vec2 leadScr{};
                         float lDepth = 0.0f;
                         if (ProjectWithBasis(aimWorld, pov, basis, leadScr, lDepth) &&
-                            leadScr.x >= -40.0f && leadScr.x <= screenW + 40.0f &&
-                            leadScr.y >= -40.0f && leadScr.y <= screenH + 40.0f) {
+                            leadScr.x >= -60.0f && leadScr.x <= screenW + 60.0f &&
+                            leadScr.y >= -60.0f && leadScr.y <= screenH + 60.0f) {
                             p.leadX = leadScr.x;
                             p.leadY = leadScr.y;
                         }
                     }
                 }
+                pktTargetVel[outIdx - 1] = resolvedVel;
             }
             pkt.playerCount = outIdx;
 
@@ -2632,8 +2672,20 @@ int main(int argc, char** argv) {
                     touchAim.EnsureInit(screenW, screenH);
                 }
                 if (trigOk && lockedIdx >= 0) {
+                    float feedYawDeg = 0.0f;
+                    float feedPitchDeg = 0.0f;
+                    if (touchCfg.useLead != 0) {
+                        const Vec3& tv = pktTargetVel[lockedIdx];
+                        float distCm = std::max(pkt.players[lockedIdx].dist * 100.0f, 200.0f);
+                        float vRight = tv.x * basis.axisY.x + tv.y * basis.axisY.y + tv.z * basis.axisY.z;
+                        float vUp    = tv.x * basis.axisZ.x + tv.y * basis.axisZ.y + tv.z * basis.axisZ.z;
+                        static constexpr float kRad2DegTick = (180.0f / 3.14159265358979323846f) * 0.02f;
+                        feedYawDeg   = (vRight / distCm) * kRad2DegTick;
+                        feedPitchDeg = (vUp / distCm) * kRad2DegTick;
+                    }
                     touchAim.AimStep(lockedAimX, lockedAimY, screenW * 0.5f, screenH * 0.5f,
-                                     screenW, screenH, pov.fov, basis.projScale, touchCfg, firingNow);
+                                     screenW, screenH, pov.fov, basis.projScale, touchCfg, firingNow,
+                                     feedYawDeg, feedPitchDeg);
                 } else {
                     touchAim.Release();
                 }

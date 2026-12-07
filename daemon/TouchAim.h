@@ -124,10 +124,12 @@ public:
         mBackend = BACKEND_NONE;
         mWarmupTicks = 0;
         mReanchorPauseTicks = 0;
+        mSprayIntDegY = 0.0f;
     }
 
     void Release() {
         mHasPrevErr = false;
+        mSprayIntDegY = 0.0f;
         std::lock_guard<std::mutex> lk(mEmitMtx);
         if (!mVirtDown) return;
 
@@ -382,10 +384,12 @@ public:
         }
     }
 
-    // Angle-based closed-loop tracking step with FOV scope compensation, anti-overshoot & humanized micro-variance
+    // Angle-based closed-loop tracking step with FOV-invariant spray recoil control,
+    // adaptive spray-hold integral, target angular velocity feedforward & smart zero-pause re-anchor
     void AimStep(float targetX, float targetY, float cx, float cy,
                  float screenW, float screenH, float povFov, float projScale,
-                 const Proto::TouchAimConfig& cfg, bool isFiring) {
+                 const Proto::TouchAimConfig& cfg, bool isFiring,
+                 float feedYawDegPerTick = 0.0f, float feedPitchDegPerTick = 0.0f) {
         if (IsCalibrating()) return;
         if (!EnsureInit(screenW, screenH)) return;
         if (mWarmupTicks > 0) {
@@ -405,54 +409,88 @@ public:
         float deadzone = std::clamp(cfg.deadzonePx, 0.0f, 15.0f);
         float scaleX = std::clamp(cfg.sensScaleX, 0.10f, 5.0f);
         float scaleY = std::clamp(cfg.sensScaleY, 0.10f, 5.0f);
-        float recoilY = (isFiring && cfg.recoilComp > 0.05f) ? (cfg.recoilComp * 0.35f * scaleY) : 0.0f;
 
-        if (errDist <= deadzone && recoilY <= 0.01f) {
+        static constexpr float kRad2Deg = 180.0f / 3.14159265358979323846f;
+        float errYawDeg   = std::atan2(errX, projScale) * kRad2Deg;
+        float errPitchDeg = std::atan2(-errY, projScale) * kRad2Deg;
+        float errDownDeg  = -errPitchDeg; // > 0 when target is below crosshair (recoil kicked aim UP)
+
+        float fovFactor = ComputeFovGainFactor(povFov);
+        float pxPerDegX = scaleX * kBasePxPerDeg * fovFactor;
+        float pxPerDegY = scaleY * kBasePxPerDeg * fovFactor;
+
+        // Scope/FOV-invariant manual recoil pull + firing-only adaptive spray-hold integral
+        float manualRecoilDeg = 0.0f;
+        if (isFiring) {
+            if (cfg.recoilComp > 0.05f) {
+                manualRecoilDeg = std::clamp(cfg.recoilComp, 0.0f, 30.0f) * 0.045f;
+            }
+            if (errDownDeg > 0.04f) {
+                mSprayIntDegY = std::clamp(mSprayIntDegY + errDownDeg * 0.18f, 0.0f, 1.45f);
+            } else if (errDownDeg < -0.06f) {
+                mSprayIntDegY = std::max(0.0f, mSprayIntDegY + errDownDeg * 0.40f);
+            }
+        } else {
+            mSprayIntDegY *= 0.40f;
+            if (mSprayIntDegY < 0.01f) mSprayIntDegY = 0.0f;
+        }
+
+        float totalRecoilDeg = isFiring ? (manualRecoilDeg + mSprayIntDegY) : 0.0f;
+        float recoilPxY = totalRecoilDeg * pxPerDegY;
+
+        float ffYawDeg   = std::clamp(feedYawDegPerTick, -2.0f, 2.0f);
+        float ffPitchDeg = std::clamp(feedPitchDegPerTick, -1.2f, 1.2f);
+        bool hasFeed = (std::fabs(ffYawDeg) > 0.015f || std::fabs(ffPitchDeg) > 0.015f);
+
+        if (errDist <= deadzone && recoilPxY <= 0.05f && !hasFeed) {
             mPrevErrX = errX;
             mPrevErrY = errY;
             mHasPrevErr = true;
             return;
         }
 
-        static constexpr float kRad2Deg = 180.0f / 3.14159265358979323846f;
-        float errYawDeg   = std::atan2(errX, projScale) * kRad2Deg;
-        float errPitchDeg = std::atan2(-errY, projScale) * kRad2Deg;
-
-        float fovFactor = ComputeFovGainFactor(povFov);
-        float pxPerDegX = scaleX * kBasePxPerDeg * fovFactor;
-        float pxPerDegY = scaleY * kBasePxPerDeg * fovFactor;
-
         float smooth = static_cast<float>(std::clamp<int>(cfg.smoothness, 1, 20));
-        float stepFactor = std::min(0.78f, 1.0f / (1.0f + (smooth - 1.0f) * 0.55f));
+        float stepFactor = std::min(0.80f, 1.0f / (1.0f + (smooth - 1.0f) * 0.50f));
+        // Keep vertical recoil recovery snappy while spraying even at higher smoothness settings
+        float stepFactorY = (isFiring && errDownDeg > 0.04f)
+                ? std::max(stepFactor, 0.46f)
+                : stepFactor;
 
-        // Organic human-like speed modulation (0.92..1.08) + sub-pixel micro-variance
-        float modX = 0.92f + RandUnit() * 0.16f;
-        float modY = 0.92f + RandUnit() * 0.16f;
+        // Organic human-like speed modulation (0.93..1.07) + sub-pixel micro-variance
+        float modX = 0.93f + RandUnit() * 0.14f;
+        float modY = 0.93f + RandUnit() * 0.14f;
 
         float desiredDx = (errDist > deadzone) ? (errYawDeg * pxPerDegX * stepFactor * modX) : 0.0f;
-        float desiredDy = (errDist > deadzone) ? (-errPitchDeg * pxPerDegY * stepFactor * modY) : 0.0f;
+        float desiredDy = (errDist > deadzone) ? (errDownDeg * pxPerDegY * stepFactorY * modY) : 0.0f;
 
         if (mHasPrevErr) {
-            if (errX * mPrevErrX < 0.0f) desiredDx *= 0.45f;
-            if (errY * mPrevErrY < 0.0f) desiredDy *= 0.45f;
+            if (errX * mPrevErrX < 0.0f) desiredDx *= 0.48f;
+            if (!isFiring && errY * mPrevErrY < 0.0f) desiredDy *= 0.48f;
+            else if (isFiring && errY < 0.0f && mPrevErrY > 0.0f) desiredDy *= 0.55f;
         }
         mPrevErrX = errX;
         mPrevErrY = errY;
         mHasPrevErr = true;
 
-        desiredDy += recoilY;
+        // Add target angular-velocity feedforward (eliminates lag behind sprinting targets & moving vehicles)
+        if (hasFeed) {
+            desiredDx += ffYawDeg * pxPerDegX * 0.85f;
+            desiredDy += (-ffPitchDeg) * pxPerDegY * 0.65f;
+        }
+
+        // Add scope-scaled vertical spray recoil hold
+        desiredDy += recoilPxY;
 
         float stepMag = std::hypot(desiredDx, desiredDy);
         if (stepMag > 1.2f) {
-            // Subtle organic micro-tremor so drag path never forms a perfectly straight synthetic vector
-            desiredDx += (RandUnit() - 0.5f) * 0.65f;
-            desiredDy += (RandUnit() - 0.5f) * 0.65f;
+            desiredDx += (RandUnit() - 0.5f) * 0.55f;
+            desiredDy += (RandUnit() - 0.5f) * 0.55f;
         }
 
-        constexpr float kMaxStepPx = 28.0f;
+        float maxStepPx = isFiring ? 44.0f : 30.0f;
         stepMag = std::hypot(desiredDx, desiredDy);
-        if (stepMag > kMaxStepPx) {
-            float s = kMaxStepPx / stepMag;
+        if (stepMag > maxStepPx) {
+            float s = maxStepPx / stepMag;
             desiredDx *= s;
             desiredDy *= s;
         }
@@ -468,10 +506,25 @@ public:
         float ay = std::clamp(cfg.anchorYNorm, 0.15f, 0.88f) * screenH;
         float maxRad = std::clamp(cfg.dragRadiusPx, 50.0f, 280.0f);
 
+        auto pickSmartTouchdown = [&](float& outStartX, float& outStartY) {
+            float biasX = 0.0f;
+            float biasY = 0.0f;
+            if (std::fabs(scrDx) > 0.5f) {
+                biasX = (scrDx > 0.0f ? -0.35f : 0.35f) * maxRad;
+            }
+            if (isFiring || scrDy > 0.5f) {
+                // Start in upper portion of drag circle so long downward spray drags get ~1.5x travel
+                biasY = -0.48f * maxRad;
+            } else if (scrDy < -0.5f) {
+                biasY = 0.35f * maxRad;
+            }
+            outStartX = std::clamp(ax + biasX + (RandUnit() - 0.5f) * 14.0f, 36.0f, std::max(37.0f, screenW - 36.0f));
+            outStartY = std::clamp(ay + biasY + (RandUnit() - 0.5f) * 14.0f, 36.0f, std::max(37.0f, screenH - 36.0f));
+        };
+
         if (!mVirtDown) {
-            // Slight natural touchdown offset around anchor center (±8px) so touchdown point isn't identical every time
-            float startX = ax + (RandUnit() - 0.5f) * 16.0f;
-            float startY = ay + (RandUnit() - 0.5f) * 16.0f;
+            float startX = ax, startY = ay;
+            pickSmartTouchdown(startX, startY);
             TouchDownScreen(startX, startY, screenW, screenH, cfg.displayRot);
         }
 
@@ -483,9 +536,16 @@ public:
                             nextY < 28.0f || nextY > screenH - 28.0f);
 
         if (outOfBounds) {
+            // Preserve adaptive spray integral across seamless zero-pause re-anchor
+            float savedIntY = mSprayIntDegY;
             Release();
-            mReanchorPauseTicks = 1;
-            return;
+            mSprayIntDegY = savedIntY;
+            usleep(800);
+            float startX = ax, startY = ay;
+            pickSmartTouchdown(startX, startY);
+            TouchDownScreen(startX, startY, screenW, screenH, cfg.displayRot);
+            nextX = std::clamp(mCurScrX + scrDx, 28.0f, std::max(29.0f, screenW - 28.0f));
+            nextY = std::clamp(mCurScrY + scrDy, 28.0f, std::max(29.0f, screenH - 28.0f));
         }
 
         MoveToScreen(nextX, nextY, screenW, screenH, cfg.displayRot);
@@ -1242,6 +1302,7 @@ private:
     bool  mHasPrevErr = false;
     float mPrevErrX = 0.0f;
     float mPrevErrY = 0.0f;
+    float mSprayIntDegY = 0.0f;
     uint32_t mRngState = 0x13579BDFu;
 
     uint8_t  mCalibState = Proto::CALIB_IDLE;
