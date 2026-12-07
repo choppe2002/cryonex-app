@@ -33,7 +33,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:letterSpacing="0.18"
-                android:text="CRYONEX V1.6.10"
+                android:text="CRYONEX V1.6.11"
                 android:textColor="@color/cx_white"
                 android:textSize="23sp"
                 android:textStyle="bold" />
@@ -267,7 +267,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="Engine Binary (v1.6.10)"
+                    android:text="Engine Binary (v1.6.11)"
                     android:textColor="@color/cx_silver"
                     android:textSize="13sp" />
 
@@ -677,7 +677,7 @@
             android:layout_marginTop="16dp"
             android:background="@drawable/btn_primary"
             android:letterSpacing="0.10"
-            android:text="START CRYONEX V1.6.10"
+            android:text="START CRYONEX V1.6.11"
             android:textAllCaps="true"
             android:textColor="@color/cx_bg"
             android:textSize="14.5sp"
