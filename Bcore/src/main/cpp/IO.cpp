@@ -71,6 +71,10 @@ const char *IO::redirectPath(const char *__path) {
         return "/dev/null";
     }
 
+    if (strstr(__path, "/Android/obb/")) {
+        return __path;
+    }
+
     list<IO::RelocateInfo>::iterator iterator;
     for (iterator = relocate_rule.begin(); iterator != relocate_rule.end(); ++iterator) {
         IO::RelocateInfo info = *iterator;

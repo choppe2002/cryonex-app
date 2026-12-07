@@ -389,7 +389,15 @@ public class PackageManagerCompat {
         BPackageSettings ps = BPackageManagerService.get().getBPackageSetting(appInfo.packageName);
         if (ps != null) {
             AssetManager assets = BRAssetManager.get()._new();
-            BRAssetManager.get(assets).addAssetPath(ps.pkg.baseCodePath);
+            String basePath = (appInfo != null && appInfo.sourceDir != null) ? appInfo.sourceDir : ps.pkg.baseCodePath;
+            BRAssetManager.get(assets).addAssetPath(basePath);
+            if (appInfo != null && appInfo.splitSourceDirs != null) {
+                for (String split : appInfo.splitSourceDirs) {
+                    if (split != null && !split.isEmpty()) {
+                        BRAssetManager.get(assets).addAssetPath(split);
+                    }
+                }
+            }
             Resources hostRes = context.getResources();
             return new Resources(assets, hostRes.getDisplayMetrics(), hostRes.getConfiguration());
         }

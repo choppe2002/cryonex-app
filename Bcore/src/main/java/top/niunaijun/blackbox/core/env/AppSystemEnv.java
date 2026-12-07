@@ -18,6 +18,8 @@ public class AppSystemEnv {
 
     static {
         sSystemPackages.add("android");
+        sSystemPackages.add("com.google.android.gms");
+        sSystemPackages.add("com.google.android.gsf");
         sSystemPackages.add("com.google.android.webview");
         sSystemPackages.add("com.google.android.webview.dev");
         sSystemPackages.add("com.google.android.webview.beta");
