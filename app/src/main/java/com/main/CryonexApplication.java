@@ -61,6 +61,11 @@ public class CryonexApplication extends Application {
                 public boolean isEnableDaemonService() {
                     return false;
                 }
+
+                @Override
+                public boolean isHideRoot() {
+                    return true;
+                }
             });
         } catch (Throwable t) {
             virtualEngineError = "attach: " + t.getClass().getSimpleName() + ": " + t.getMessage();

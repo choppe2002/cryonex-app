@@ -636,29 +636,23 @@ public class MainActivity extends AppCompatActivity {
             if (!savedCrash.isEmpty()) {
                 sb.append("=== SAVED CRASH ===\n").append(savedCrash).append("\n\n");
             }
-            sb.append("=== LIVE LOGCAT (THIS UID) ===\n");
+            sb.append("=== LIVE LOGCAT TAIL (W/E/F) ===\n");
             try {
-                Process p = Runtime.getRuntime().exec(new String[]{"logcat", "-d", "-t", "200"});
+                Process p = Runtime.getRuntime().exec(new String[]{"logcat", "-d", "-t", "800", "*:W"});
+                java.util.ArrayDeque<String> tail = new java.util.ArrayDeque<>(128);
                 try (java.io.BufferedReader br = new java.io.BufferedReader(
                         new java.io.InputStreamReader(p.getInputStream()))) {
                     String line;
-                    int kept = 0;
                     while ((line = br.readLine()) != null) {
-                        if (line.contains("AndroidRuntime") || line.contains("FATAL")
-                                || line.contains("SIGSEGV") || line.contains("SIGABRT")
-                                || line.contains("BlackBox") || line.contains("BActivityThread")
-                                || line.contains("HCallback") || line.contains("SplashScreen")
-                                || line.contains("ProxyActivity") || line.contains("ActivityStack")
-                                || line.contains("NativeCore") || line.contains("BPackage")
-                                || line.contains("BAL") || line.contains("igfit")
-                                || line.contains("tencent") || line.contains(" E ")) {
-                            sb.append(line).append('\n');
-                            kept++;
-                            if (kept >= 90) break;
-                        }
+                        if (line.contains("avc:  denied") && line.contains("ioctl")) continue;
+                        if (tail.size() >= 110) tail.removeFirst();
+                        tail.addLast(line);
                     }
                 }
                 p.destroy();
+                for (String l : tail) {
+                    sb.append(l).append('\n');
+                }
             } catch (Throwable t) {
                 sb.append("logcat error: ").append(t.getMessage());
             }
