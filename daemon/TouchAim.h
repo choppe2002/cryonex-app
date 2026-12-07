@@ -125,11 +125,15 @@ public:
         mWarmupTicks = 0;
         mReanchorPauseTicks = 0;
         mSprayIntDegY = 0.0f;
+        mInFlightYawDeg = 0.0f;
+        mInFlightPitchDeg = 0.0f;
     }
 
     void Release() {
         mHasPrevErr = false;
         mSprayIntDegY = 0.0f;
+        mInFlightYawDeg = 0.0f;
+        mInFlightPitchDeg = 0.0f;
         std::lock_guard<std::mutex> lk(mEmitMtx);
         if (!mVirtDown) return;
 
@@ -384,8 +388,8 @@ public:
         }
     }
 
-    // Angle-based closed-loop tracking step with FOV-invariant spray recoil control,
-    // adaptive spray-hold integral, target angular velocity feedforward & smart zero-pause re-anchor
+    // Critically-damped closed-loop tracking with Smith-predictor latency compensation,
+    // FOV-invariant spray recoil control, safe drag-zone re-anchoring & zero spinout at Smoothness=1
     void AimStep(float targetX, float targetY, float cx, float cy,
                  float screenW, float screenH, float povFov, float projScale,
                  const Proto::TouchAimConfig& cfg, bool isFiring,
@@ -397,6 +401,10 @@ public:
             return;
         }
         if (screenW < 64.0f || screenH < 64.0f || projScale < 50.0f) return;
+
+        // Decay previous in-flight virtual rotation (~40ms uinput -> UE4 camera pipeline lag)
+        mInFlightYawDeg   *= 0.50f;
+        mInFlightPitchDeg *= 0.50f;
 
         if (mReanchorPauseTicks > 0) {
             mReanchorPauseTicks--;
@@ -411,91 +419,96 @@ public:
         float scaleY = std::clamp(cfg.sensScaleY, 0.10f, 5.0f);
 
         static constexpr float kRad2Deg = 180.0f / 3.14159265358979323846f;
-        float errYawDeg   = std::atan2(errX, projScale) * kRad2Deg;
-        float errPitchDeg = std::atan2(-errY, projScale) * kRad2Deg;
-        float errDownDeg  = -errPitchDeg; // > 0 when target is below crosshair (recoil kicked aim UP)
+        float rawYawDeg   = std::atan2(errX, projScale) * kRad2Deg;
+        float rawDownDeg  = std::atan2(errY, projScale) * kRad2Deg; // > 0 when target is below crosshair (recoil kicked UP)
+
+        // Subtract in-flight rotation already commanded in prior 1-2 ticks (eliminates overshoot & 360° spinout!)
+        float errYawDeg  = rawYawDeg  - mInFlightYawDeg   * 0.62f;
+        float errDownDeg = rawDownDeg - mInFlightPitchDeg * 0.62f;
 
         float fovFactor = ComputeFovGainFactor(povFov);
         float pxPerDegX = scaleX * kBasePxPerDeg * fovFactor;
         float pxPerDegY = scaleY * kBasePxPerDeg * fovFactor;
 
-        // Scope/FOV-invariant manual recoil pull + firing-only adaptive spray-hold integral
+        // Scope/FOV-invariant manual recoil pull + gentle firing-only adaptive spray-hold integral
+        // Only accumulates integral when horizontally aligned (< 3.5 deg) so snapping never dives downward
         float manualRecoilDeg = 0.0f;
         if (isFiring) {
             if (cfg.recoilComp > 0.05f) {
-                manualRecoilDeg = std::clamp(cfg.recoilComp, 0.0f, 30.0f) * 0.045f;
+                manualRecoilDeg = std::clamp(cfg.recoilComp, 0.0f, 30.0f) * 0.032f;
             }
-            if (errDownDeg > 0.04f) {
-                mSprayIntDegY = std::clamp(mSprayIntDegY + errDownDeg * 0.18f, 0.0f, 1.45f);
-            } else if (errDownDeg < -0.06f) {
-                mSprayIntDegY = std::max(0.0f, mSprayIntDegY + errDownDeg * 0.40f);
+            if (std::fabs(rawYawDeg) < 3.5f) {
+                if (rawDownDeg > 0.08f) {
+                    mSprayIntDegY = std::clamp(mSprayIntDegY + rawDownDeg * 0.06f, 0.0f, 0.45f);
+                } else if (rawDownDeg < -0.08f) {
+                    mSprayIntDegY = std::max(0.0f, mSprayIntDegY + rawDownDeg * 0.25f);
+                }
+            } else {
+                mSprayIntDegY *= 0.85f;
             }
         } else {
-            mSprayIntDegY *= 0.40f;
-            if (mSprayIntDegY < 0.01f) mSprayIntDegY = 0.0f;
+            mSprayIntDegY *= 0.35f;
+            if (mSprayIntDegY < 0.005f) mSprayIntDegY = 0.0f;
         }
 
         float totalRecoilDeg = isFiring ? (manualRecoilDeg + mSprayIntDegY) : 0.0f;
-        float recoilPxY = totalRecoilDeg * pxPerDegY;
 
-        float ffYawDeg   = std::clamp(feedYawDegPerTick, -2.0f, 2.0f);
-        float ffPitchDeg = std::clamp(feedPitchDegPerTick, -1.2f, 1.2f);
-        bool hasFeed = (std::fabs(ffYawDeg) > 0.015f || std::fabs(ffPitchDeg) > 0.015f);
+        float ffYawDeg   = std::clamp(feedYawDegPerTick, -1.5f, 1.5f);
+        float ffPitchDeg = std::clamp(feedPitchDegPerTick, -0.9f, 0.9f);
+        bool hasFeed = (std::fabs(ffYawDeg) > 0.02f || std::fabs(ffPitchDeg) > 0.02f);
 
-        if (errDist <= deadzone && recoilPxY <= 0.05f && !hasFeed) {
+        if (errDist <= deadzone && totalRecoilDeg <= 0.005f && !hasFeed) {
             mPrevErrX = errX;
             mPrevErrY = errY;
             mHasPrevErr = true;
             return;
         }
 
+        // Critically-damped proportional gain for 50Hz loop with 40-60ms touch pipeline lag:
+        // Smoothness=1 -> 0.38 (fast, crisp lock with zero ringing) .. Smoothness=20 -> 0.06 (ultra smooth)
         float smooth = static_cast<float>(std::clamp<int>(cfg.smoothness, 1, 20));
-        float stepFactor = std::min(0.80f, 1.0f / (1.0f + (smooth - 1.0f) * 0.50f));
-        // Keep vertical recoil recovery snappy while spraying even at higher smoothness settings
-        float stepFactorY = (isFiring && errDownDeg > 0.04f)
-                ? std::max(stepFactor, 0.46f)
+        float stepFactor = 0.38f / (1.0f + (smooth - 1.0f) * 0.28f);
+        float stepFactorY = (isFiring && rawDownDeg > 0.08f && std::fabs(rawYawDeg) < 4.0f)
+                ? std::clamp(std::max(stepFactor, 0.26f), 0.06f, 0.40f)
                 : stepFactor;
 
-        // Organic human-like speed modulation (0.93..1.07) + sub-pixel micro-variance
-        float modX = 0.93f + RandUnit() * 0.14f;
-        float modY = 0.93f + RandUnit() * 0.14f;
+        float modX = 0.95f + RandUnit() * 0.10f;
+        float modY = 0.95f + RandUnit() * 0.10f;
 
-        float desiredDx = (errDist > deadzone) ? (errYawDeg * pxPerDegX * stepFactor * modX) : 0.0f;
-        float desiredDy = (errDist > deadzone) ? (errDownDeg * pxPerDegY * stepFactorY * modY) : 0.0f;
+        float cmdYawDeg  = (errDist > deadzone) ? (errYawDeg  * stepFactor  * modX) : 0.0f;
+        float cmdDownDeg = (errDist > deadzone) ? (errDownDeg * stepFactorY * modY) : 0.0f;
 
+        // Zero-crossing anti-overshoot damper
         if (mHasPrevErr) {
-            if (errX * mPrevErrX < 0.0f) desiredDx *= 0.48f;
-            if (!isFiring && errY * mPrevErrY < 0.0f) desiredDy *= 0.48f;
-            else if (isFiring && errY < 0.0f && mPrevErrY > 0.0f) desiredDy *= 0.55f;
+            if (errX * mPrevErrX < 0.0f) cmdYawDeg *= 0.40f;
+            if (!isFiring && errY * mPrevErrY < 0.0f) cmdDownDeg *= 0.40f;
+            else if (isFiring && errY < 0.0f && mPrevErrY > 0.0f) cmdDownDeg *= 0.45f;
         }
         mPrevErrX = errX;
         mPrevErrY = errY;
         mHasPrevErr = true;
 
-        // Add target angular-velocity feedforward (eliminates lag behind sprinting targets & moving vehicles)
+        // Target angular-velocity feedforward for sprinting targets & fast vehicles
         if (hasFeed) {
-            desiredDx += ffYawDeg * pxPerDegX * 0.85f;
-            desiredDy += (-ffPitchDeg) * pxPerDegY * 0.65f;
+            cmdYawDeg  += ffYawDeg * 0.75f;
+            cmdDownDeg += (-ffPitchDeg) * 0.55f;
         }
 
-        // Add scope-scaled vertical spray recoil hold
-        desiredDy += recoilPxY;
+        // Add scope-scaled vertical spray recoil hold (not added to in-flight camera prediction since recoil opposes it)
+        float desiredDx = cmdYawDeg * pxPerDegX;
+        float desiredDy = (cmdDownDeg + totalRecoilDeg) * pxPerDegY;
 
+        float maxStepPx = isFiring ? 32.0f : 26.0f;
         float stepMag = std::hypot(desiredDx, desiredDy);
-        if (stepMag > 1.2f) {
-            desiredDx += (RandUnit() - 0.5f) * 0.55f;
-            desiredDy += (RandUnit() - 0.5f) * 0.55f;
-        }
-
-        float maxStepPx = isFiring ? 44.0f : 30.0f;
-        stepMag = std::hypot(desiredDx, desiredDy);
         if (stepMag > maxStepPx) {
             float s = maxStepPx / stepMag;
             desiredDx *= s;
             desiredDy *= s;
+            cmdYawDeg  *= s;
+            cmdDownDeg *= s;
         }
 
-        if (std::fabs(desiredDx) < 0.12f && std::fabs(desiredDy) < 0.12f) {
+        if (std::fabs(desiredDx) < 0.15f && std::fabs(desiredDy) < 0.15f) {
             return;
         }
 
@@ -506,26 +519,14 @@ public:
         float ay = std::clamp(cfg.anchorYNorm, 0.15f, 0.88f) * screenH;
         float maxRad = std::clamp(cfg.dragRadiusPx, 50.0f, 280.0f);
 
-        auto pickSmartTouchdown = [&](float& outStartX, float& outStartY) {
-            float biasX = 0.0f;
-            float biasY = 0.0f;
-            if (std::fabs(scrDx) > 0.5f) {
-                biasX = (scrDx > 0.0f ? -0.35f : 0.35f) * maxRad;
-            }
-            if (isFiring || scrDy > 0.5f) {
-                // Start in upper portion of drag circle so long downward spray drags get ~1.5x travel
-                biasY = -0.48f * maxRad;
-            } else if (scrDy < -0.5f) {
-                biasY = 0.35f * maxRad;
-            }
-            outStartX = std::clamp(ax + biasX + (RandUnit() - 0.5f) * 14.0f, 36.0f, std::max(37.0f, screenW - 36.0f));
-            outStartY = std::clamp(ay + biasY + (RandUnit() - 0.5f) * 14.0f, 36.0f, std::max(37.0f, screenH - 36.0f));
-        };
-
         if (!mVirtDown) {
-            float startX = ax, startY = ay;
-            pickSmartTouchdown(startX, startY);
+            // Stay safely centered inside the user's Drag Zone (mild vertical top bias only while firing)
+            float startX = ax + (RandUnit() - 0.5f) * 12.0f;
+            float startY = ay + (isFiring ? (-0.22f * maxRad) : 0.0f) + (RandUnit() - 0.5f) * 10.0f;
+            startX = std::clamp(startX, 36.0f, std::max(37.0f, screenW - 36.0f));
+            startY = std::clamp(startY, 36.0f, std::max(37.0f, screenH - 36.0f));
             TouchDownScreen(startX, startY, screenW, screenH, cfg.displayRot);
+            return; // Emit clean touchdown frame first so game never merges DOWN+MOVE into a warp jump
         }
 
         float nextX = mCurScrX + scrDx;
@@ -536,19 +537,17 @@ public:
                             nextY < 28.0f || nextY > screenH - 28.0f);
 
         if (outOfBounds) {
-            // Preserve adaptive spray integral across seamless zero-pause re-anchor
+            // Clean 1-tick finger lift so Android InputReader / UE4 never treats re-anchor as a giant swipe!
             float savedIntY = mSprayIntDegY;
             Release();
             mSprayIntDegY = savedIntY;
-            usleep(800);
-            float startX = ax, startY = ay;
-            pickSmartTouchdown(startX, startY);
-            TouchDownScreen(startX, startY, screenW, screenH, cfg.displayRot);
-            nextX = std::clamp(mCurScrX + scrDx, 28.0f, std::max(29.0f, screenW - 28.0f));
-            nextY = std::clamp(mCurScrY + scrDy, 28.0f, std::max(29.0f, screenH - 28.0f));
+            mReanchorPauseTicks = 1;
+            return;
         }
 
         MoveToScreen(nextX, nextY, screenW, screenH, cfg.displayRot);
+        mInFlightYawDeg   = std::clamp(mInFlightYawDeg   + cmdYawDeg,  -12.0f, 12.0f);
+        mInFlightPitchDeg = std::clamp(mInFlightPitchDeg + cmdDownDeg, -12.0f, 12.0f);
     }
 
     void FillTelemetry(Proto::TouchTelemetry& out) {
@@ -1303,6 +1302,8 @@ private:
     float mPrevErrX = 0.0f;
     float mPrevErrY = 0.0f;
     float mSprayIntDegY = 0.0f;
+    float mInFlightYawDeg = 0.0f;
+    float mInFlightPitchDeg = 0.0f;
     uint32_t mRngState = 0x13579BDFu;
 
     uint8_t  mCalibState = Proto::CALIB_IDLE;

@@ -1613,6 +1613,7 @@ int main(int argc, char** argv) {
         int aimPriorityMode = 0;
         bool visualAimEnabled = false;
         uintptr_t stickyActor = 0;
+        int stickyMissTicks = 0;
         int fireGraceTicks = 0;
         uint32_t lastAppliedCalibAck = 0;
 
@@ -1745,6 +1746,7 @@ int main(int argc, char** argv) {
                 povFailStreak = 99;
                 gHasCamPos.store(false);
                 stickyActor = 0;
+                stickyMissTicks = 0;
                 if (!touchAim.IsCalibrating()) touchAim.Release();
             }
 
@@ -2576,23 +2578,29 @@ int main(int argc, char** argv) {
                 float cy = screenH * 0.5f;
                 float maxFov = std::clamp(touchCfg.fovRadius, 40.0f, 400.0f);
                 float maxFovSq = maxFov * maxFov;
-                float stickyFov = trigOk ? (maxFov * 1.35f) : maxFov;
+                float stickyFov = trigOk ? std::max(maxFov * 2.4f, 380.0f) : maxFov;
                 float stickyFovSq = stickyFov * stickyFov;
                 float maxDistM = static_cast<float>(std::clamp<int32_t>(touchCfg.maxDist, 50, 400));
 
-                // 1. Hold onto existing sticky target while valid (prevents mid-spray jumping!)
+                // 1. Strictly hold onto existing sticky target while trigger is active (zero mid-spray jumping!)
+                bool holdExistingLock = false;
                 if (stickyActor != 0 && trigOk) {
+                    bool targetTerminated = false;
                     for (uint32_t i = 0; i < pkt.playerCount; ++i) {
                         if (pktActorAddrs[i] != stickyActor) continue;
                         const auto& pl = pkt.players[i];
-                        if (pl.isBehind != 0 || pl.dist > maxDistM) break;
-                        if (touchCfg.ignoreKnocked != 0 && pl.isKnocked != 0) break;
-                        if (touchCfg.ignoreBots != 0 && pl.isBot != 0) break;
+                        if (pl.isBehind != 0 || pl.dist > maxDistM ||
+                            (touchCfg.ignoreKnocked != 0 && pl.isKnocked != 0) ||
+                            (touchCfg.ignoreBots != 0 && pl.isBot != 0)) {
+                            targetTerminated = true;
+                            break;
+                        }
                         float tx = 0.0f, ty = 0.0f;
                         if (!resolveAimPoint(pl, tx, ty)) break;
                         float dx = tx - cx, dy = ty - cy;
                         if (dx * dx + dy * dy <= stickyFovSq) {
                             lockedIdx = static_cast<int>(i);
+                            stickyMissTicks = 0;
                             if (touchCfg.useLead != 0 && (pl.leadX > 1.0f || pl.leadY > 1.0f) &&
                                 std::isfinite(pl.leadX) && std::isfinite(pl.leadY)) {
                                 lockedAimX = pl.leadX;
@@ -2604,10 +2612,21 @@ int main(int argc, char** argv) {
                         }
                         break;
                     }
+                    // If target briefly glitched or stepped past radius while firing, hold lock for 160ms instead of snapping to another enemy!
+                    if (lockedIdx < 0 && !targetTerminated && firingNow && stickyMissTicks < 8) {
+                        stickyMissTicks++;
+                        holdExistingLock = true;
+                    } else if (lockedIdx < 0) {
+                        stickyActor = 0;
+                        stickyMissTicks = 0;
+                    }
+                } else if (!trigOk) {
+                    stickyActor = 0;
+                    stickyMissTicks = 0;
                 }
 
-                // 2. Otherwise acquire best target inside FOV
-                if (lockedIdx < 0) {
+                // 2. Otherwise acquire best target inside FOV (only when not holding a brief mid-spray grace)
+                if (lockedIdx < 0 && !holdExistingLock) {
                     float bestScore = 1e30f;
                     for (uint32_t i = 0; i < pkt.playerCount; ++i) {
                         const auto& pl = pkt.players[i];
@@ -2645,13 +2664,18 @@ int main(int argc, char** argv) {
                 }
 
                 if (lockedIdx >= 0) {
-                    stickyActor = pktActorAddrs[lockedIdx];
+                    if (trigOk) {
+                        stickyActor = pktActorAddrs[lockedIdx];
+                        stickyMissTicks = 0;
+                    }
                     pkt.players[lockedIdx].boneMask |= Proto::BONE_MASK_LOCKED;
-                } else {
+                } else if (!holdExistingLock) {
                     stickyActor = 0;
+                    stickyMissTicks = 0;
                 }
             } else {
                 stickyActor = 0;
+                stickyMissTicks = 0;
             }
 
             // --- Calibrated Touch Proxy Execution & Closed-Loop Auto-Calibration ---
