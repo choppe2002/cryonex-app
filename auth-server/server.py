@@ -3,6 +3,7 @@
 Cryonex V1.6 Auth & Subscription Server + PC Admin Panel
 Zero external dependencies (Python 3 stdlib only: http.server, sqlite3, hmac, hashlib, secrets).
 """
+import base64
 import hashlib
 import hmac
 import json
@@ -38,20 +39,23 @@ OTP_TTL_SECONDS = int(os.environ.get("CRYONEX_OTP_TTL", "600"))
 OTP_COOLDOWN_SECONDS = int(os.environ.get("CRYONEX_OTP_COOLDOWN", "60"))
 OTP_MAX_ATTEMPTS = 5
 
-# Automatic Telegram DB Backup (optional — set both env vars on Altare)
-TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-TELEGRAM_BACKUP_CHAT_ID = os.environ.get("TELEGRAM_BACKUP_CHAT_ID", "").strip()
-TELEGRAM_BACKUP_COOLDOWN = int(os.environ.get("CRYONEX_BACKUP_COOLDOWN", "30"))
-_TG_BACKUP_LOCK = threading.Lock()
-_LAST_TG_BACKUP_TS = 0
+# Automatic Private GitHub Repo DB Backup + Auto-Restore on Empty DB Boot
+GITHUB_BACKUP_TOKEN = os.environ.get("GITHUB_BACKUP_TOKEN", "").strip()
+GITHUB_BACKUP_REPO = os.environ.get("GITHUB_BACKUP_REPO", "").strip()  # e.g. "choppe2002/cryonex-backups"
+GITHUB_BACKUP_PATH = os.environ.get("GITHUB_BACKUP_PATH", "cryonex_backup.json").strip().lstrip("/") or "cryonex_backup.json"
+GITHUB_BACKUP_BRANCH = os.environ.get("GITHUB_BACKUP_BRANCH", "main").strip() or "main"
+GITHUB_BACKUP_COOLDOWN = int(os.environ.get("CRYONEX_BACKUP_COOLDOWN", "20"))
+_GH_BACKUP_LOCK = threading.Lock()
+_LAST_GH_BACKUP_TS = 0
+_GH_BACKUP_DEFERRED = False
 
 
 def otp_enabled() -> bool:
     return bool(RESEND_API_KEY or BREVO_API_KEY)
 
 
-def telegram_backup_enabled() -> bool:
-    return bool(TELEGRAM_BOT_TOKEN and TELEGRAM_BACKUP_CHAT_ID)
+def github_backup_enabled() -> bool:
+    return bool(GITHUB_BACKUP_TOKEN and GITHUB_BACKUP_REPO and "/" in GITHUB_BACKUP_REPO)
 
 
 def parse_sender_name_email(raw: str) -> tuple:
@@ -630,84 +634,189 @@ def restore_backup_snapshot(payload: dict, mode: str = "merge") -> tuple:
     return True, f"Restored {restored_users} user(s), {restored_trials} device lock(s), {restored_settings} setting(s)!", stats
 
 
-def send_telegram_backup(reason: str = "manual", force: bool = False) -> tuple:
-    global _LAST_TG_BACKUP_TS
-    if not telegram_backup_enabled():
-        return False, "Telegram backup not configured (set TELEGRAM_BOT_TOKEN & TELEGRAM_BACKUP_CHAT_ID)."
+def _github_api_headers() -> dict:
+    return {
+        "Authorization": f"Bearer {GITHUB_BACKUP_TOKEN}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "CryonexAuth/1.6.1",
+        "Content-Type": "application/json",
+    }
 
-    now = now_epoch()
-    with _TG_BACKUP_LOCK:
-        if not force and (now - _LAST_TG_BACKUP_TS) < TELEGRAM_BACKUP_COOLDOWN:
-            return True, "Skipped (recent backup already sent)."
-        _LAST_TG_BACKUP_TS = now
 
-    snap = build_backup_snapshot()
-    raw_bytes = json.dumps(snap, separators=(",", ":")).encode("utf-8")
-    stamp = time.strftime("%Y%m%d_%H%M%S", time.gmtime(snap["exported_at"]))
-    filename = f"cryonex_backup_{stamp}.json"
-    s = snap["summary"]
-    caption = (
-        f"Cryonex Backup ({reason})\n"
-        f"Users: {s['total_users']} | Paid: {s['active_paid']} | Trials: {s['active_trial']} | Devices: {s['trial_devices']}"
-    )
+def _github_contents_url() -> str:
+    return f"https://api.github.com/repos/{GITHUB_BACKUP_REPO}/contents/{GITHUB_BACKUP_PATH}"
 
-    boundary = "----CryonexBackup" + secrets.token_hex(8)
-    parts = []
-    for field_name, field_val in (("chat_id", TELEGRAM_BACKUP_CHAT_ID), ("caption", caption)):
-        parts.append(f"--{boundary}\r\n".encode("utf-8"))
-        parts.append(f'Content-Disposition: form-data; name="{field_name}"\r\n\r\n'.encode("utf-8"))
-        parts.append(str(field_val).encode("utf-8"))
-        parts.append(b"\r\n")
-    parts.append(f"--{boundary}\r\n".encode("utf-8"))
-    parts.append(f'Content-Disposition: form-data; name="document"; filename="{filename}"\r\n'.encode("utf-8"))
-    parts.append(b"Content-Type: application/json\r\n\r\n")
-    parts.append(raw_bytes)
-    parts.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
-    body = b"".join(parts)
 
-    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendDocument"
-    req = urllib.request.Request(
-        url,
-        data=body,
-        method="POST",
-        headers={
-            "Content-Type": f"multipart/form-data; boundary={boundary}",
-            "Content-Length": str(len(body)),
-            "User-Agent": "CryonexAuth/1.6.1",
-        },
-    )
+def fetch_github_backup() -> tuple:
+    if not github_backup_enabled():
+        return False, "GitHub backup not configured (set GITHUB_BACKUP_TOKEN & GITHUB_BACKUP_REPO).", {}
+
+    url = f"{_github_contents_url()}?ref={GITHUB_BACKUP_BRANCH}"
+    req = urllib.request.Request(url, method="GET", headers=_github_api_headers())
     try:
         ctx = ssl.create_default_context()
         with urllib.request.urlopen(req, timeout=15, context=ctx) as resp:
-            if 200 <= getattr(resp, "status", 200) < 300:
-                return True, f"Backup sent to Telegram ({filename}, {s['total_users']} users)!"
-            return False, f"Telegram returned HTTP {getattr(resp, 'status', 500)}."
+            meta = json.loads(resp.read().decode("utf-8"))
+        content_b64 = meta.get("content", "")
+        if content_b64:
+            raw_txt = base64.b64decode(content_b64).decode("utf-8")
+        elif meta.get("download_url"):
+            dl_req = urllib.request.Request(meta["download_url"], method="GET", headers=_github_api_headers())
+            with urllib.request.urlopen(dl_req, timeout=20, context=ctx) as r2:
+                raw_txt = r2.read().decode("utf-8")
+        else:
+            return False, "GitHub backup file is empty.", {}
+        snap = json.loads(raw_txt)
+        return True, "OK", snap
     except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return False, f"No backup file found yet at {GITHUB_BACKUP_REPO}/{GITHUB_BACKUP_PATH}.", {}
         err_txt = ""
         try:
             err_txt = e.read().decode("utf-8", errors="replace")[:200]
         except Exception:
             pass
-        sys.stderr.write(f"[TG BACKUP ERROR] HTTP {e.code}: {err_txt}\n")
+        sys.stderr.write(f"[GH RESTORE ERROR] HTTP {e.code}: {err_txt}\n")
         sys.stderr.flush()
-        return False, f"Telegram API error (HTTP {e.code}). Check bot token & chat ID."
+        return False, f"GitHub API error (HTTP {e.code}). Check token permissions & repo name.", {}
     except Exception as e:
-        sys.stderr.write(f"[TG BACKUP EXCEPTION] {e}\n")
+        sys.stderr.write(f"[GH RESTORE EXCEPTION] {e}\n")
         sys.stderr.flush()
-        return False, f"Telegram backup failed: {e}"
+        return False, f"GitHub restore failed: {e}", {}
+
+
+def push_github_backup(reason: str = "manual", force: bool = False) -> tuple:
+    global _LAST_GH_BACKUP_TS
+    if not github_backup_enabled():
+        return False, "GitHub backup not configured (set GITHUB_BACKUP_TOKEN & GITHUB_BACKUP_REPO)."
+
+    with _GH_BACKUP_LOCK:
+        now = now_epoch()
+        if not force and (now - _LAST_GH_BACKUP_TS) < GITHUB_BACKUP_COOLDOWN:
+            return True, "Deferred (recent backup already pushed)."
+
+        snap = build_backup_snapshot()
+        raw_bytes = json.dumps(snap, indent=2).encode("utf-8")
+        s = snap["summary"]
+        commit_msg = (
+            f"Cryonex backup ({reason}): {s['total_users']} users, "
+            f"{s['active_paid']} paid, {s['active_trial']} trials"
+        )
+
+        ctx = ssl.create_default_context()
+        existing_sha = ""
+        get_req = urllib.request.Request(
+            f"{_github_contents_url()}?ref={GITHUB_BACKUP_BRANCH}",
+            method="GET",
+            headers=_github_api_headers(),
+        )
+        try:
+            with urllib.request.urlopen(get_req, timeout=12, context=ctx) as resp:
+                meta = json.loads(resp.read().decode("utf-8"))
+                existing_sha = str(meta.get("sha", ""))
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                err_txt = ""
+                try:
+                    err_txt = e.read().decode("utf-8", errors="replace")[:200]
+                except Exception:
+                    pass
+                sys.stderr.write(f"[GH BACKUP GET ERROR] HTTP {e.code}: {err_txt}\n")
+                sys.stderr.flush()
+                return False, f"GitHub API error (HTTP {e.code}). Check token & repo."
+        except Exception as e:
+            sys.stderr.write(f"[GH BACKUP GET EXCEPTION] {e}\n")
+            sys.stderr.flush()
+            return False, f"GitHub unreachable: {e}"
+
+        put_body = {
+            "message": commit_msg,
+            "content": base64.b64encode(raw_bytes).decode("ascii"),
+            "branch": GITHUB_BACKUP_BRANCH,
+        }
+        if existing_sha:
+            put_body["sha"] = existing_sha
+
+        put_req = urllib.request.Request(
+            _github_contents_url(),
+            data=json.dumps(put_body).encode("utf-8"),
+            method="PUT",
+            headers=_github_api_headers(),
+        )
+        try:
+            with urllib.request.urlopen(put_req, timeout=15, context=ctx) as resp:
+                if 200 <= getattr(resp, "status", 200) < 300:
+                    _LAST_GH_BACKUP_TS = now_epoch()
+                    return True, f"Backed up to GitHub {GITHUB_BACKUP_REPO}/{GITHUB_BACKUP_PATH} ({s['total_users']} users)!"
+                return False, f"GitHub returned HTTP {getattr(resp, 'status', 500)}."
+        except urllib.error.HTTPError as e:
+            err_txt = ""
+            try:
+                err_txt = e.read().decode("utf-8", errors="replace")[:200]
+            except Exception:
+                pass
+            sys.stderr.write(f"[GH BACKUP PUT ERROR] HTTP {e.code}: {err_txt}\n")
+            sys.stderr.flush()
+            return False, f"GitHub push failed (HTTP {e.code}). Ensure token has Contents: Read & Write."
+        except Exception as e:
+            sys.stderr.write(f"[GH BACKUP PUT EXCEPTION] {e}\n")
+            sys.stderr.flush()
+            return False, f"GitHub backup failed: {e}"
 
 
 def trigger_auto_backup(reason: str) -> None:
-    if not telegram_backup_enabled():
+    global _GH_BACKUP_DEFERRED
+    if not github_backup_enabled():
+        return
+
+    now = now_epoch()
+    wait_sec = GITHUB_BACKUP_COOLDOWN - (now - _LAST_GH_BACKUP_TS)
+    if wait_sec > 0:
+        if _GH_BACKUP_DEFERRED:
+            return
+        _GH_BACKUP_DEFERRED = True
+
+        def _delayed():
+            global _GH_BACKUP_DEFERRED
+            time.sleep(wait_sec + 1)
+            _GH_BACKUP_DEFERRED = False
+            ok, msg = push_github_backup(reason=f"batch:{reason}", force=True)
+            if not ok:
+                sys.stderr.write(f"[AUTO BACKUP] {reason}: {msg}\n")
+                sys.stderr.flush()
+
+        threading.Thread(target=_delayed, daemon=True).start()
         return
 
     def _run():
-        ok, msg = send_telegram_backup(reason=reason, force=False)
+        ok, msg = push_github_backup(reason=reason, force=False)
         if not ok:
             sys.stderr.write(f"[AUTO BACKUP] {reason}: {msg}\n")
             sys.stderr.flush()
 
     threading.Thread(target=_run, daemon=True).start()
+
+
+def auto_restore_from_github_if_empty() -> None:
+    if not github_backup_enabled():
+        return
+    with DB_LOCK:
+        conn = get_db()
+        try:
+            user_cnt = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        finally:
+            conn.close()
+    if user_cnt > 0:
+        return
+
+    print(f"  [AUTO-RESTORE] Local DB is empty — checking GitHub {GITHUB_BACKUP_REPO}/{GITHUB_BACKUP_PATH}...")
+    ok, msg, snap = fetch_github_backup()
+    if not ok:
+        print(f"  [AUTO-RESTORE] {msg}")
+        return
+    r_ok, r_msg, _ = restore_backup_snapshot(snap, mode="merge")
+    print(f"  [AUTO-RESTORE] {'SUCCESS: ' if r_ok else 'FAILED: '}{r_msg}")
 
 
 def compute_user_status(row: sqlite3.Row, ts: int) -> str:
@@ -910,9 +1019,12 @@ class CryonexHandler(BaseHTTPRequestHandler):
         elif path == "/admin/api/restore":
             if self._require_admin():
                 self._handle_admin_restore(body)
-        elif path == "/admin/api/backup-telegram":
+        elif path == "/admin/api/backup-github":
             if self._require_admin():
-                self._handle_admin_backup_telegram()
+                self._handle_admin_backup_github()
+        elif path == "/admin/api/restore-github":
+            if self._require_admin():
+                self._handle_admin_restore_github()
         else:
             self._send_json(404, {"ok": False, "message": "Endpoint not found"})
 
@@ -1539,7 +1651,8 @@ class CryonexHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "server_now": ts,
                 "lan_url": f"http://{get_lan_ip()}:{PORT}",
-                "telegram_backup_enabled": telegram_backup_enabled(),
+                "github_backup_enabled": github_backup_enabled(),
+                "github_backup_repo": GITHUB_BACKUP_REPO if github_backup_enabled() else "",
                 "stats": {
                     "total_users": total,
                     "active_total": active_paid + active_trial + pending,
@@ -1772,9 +1885,17 @@ class CryonexHandler(BaseHTTPRequestHandler):
             return
         self._send_json(200, {"ok": True, "message": msg, "restored": stats})
 
-    def _handle_admin_backup_telegram(self) -> None:
-        ok, msg = send_telegram_backup(reason="manual", force=True)
+    def _handle_admin_backup_github(self) -> None:
+        ok, msg = push_github_backup(reason="manual", force=True)
         self._send_json(200 if ok else 400, {"ok": ok, "message": msg})
+
+    def _handle_admin_restore_github(self) -> None:
+        ok, msg, snap = fetch_github_backup()
+        if not ok:
+            self._send_json(400, {"ok": False, "message": msg})
+            return
+        r_ok, r_msg, stats = restore_backup_snapshot(snap, mode="merge")
+        self._send_json(200 if r_ok else 400, {"ok": r_ok, "message": r_msg, "restored": stats})
 
     def _handle_admin_logs(self) -> None:
         with DB_LOCK:
@@ -1795,16 +1916,17 @@ def main() -> None:
         print("ERROR: Set CRYONEX_HMAC_SECRET (64 hex chars) environment variable before starting.", file=sys.stderr)
         sys.exit(1)
     init_db()
+    auto_restore_from_github_if_empty()
     srv = CryonexHTTPServer((HOST, PORT), CryonexHandler)
     print("=" * 62)
-    print("  CRYONEX V1.6 AUTH SERVER & ADMIN PANEL (DOCKER)")
+    print("  CRYONEX V1.6.1 AUTH SERVER & ADMIN PANEL (DOCKER)")
     print("=" * 62)
     print(f"  Listening : {HOST}:{PORT}")
     print(f"  Database  : {DB_PATH}")
     print(f"  Resend OTP: {'ENABLED (' + RESEND_FROM_EMAIL + ')' if RESEND_API_KEY else 'DISABLED'}")
     print(f"  Brevo  OTP: {'ENABLED (' + (BREVO_FROM_EMAIL or RESEND_FROM_EMAIL) + ')' if BREVO_API_KEY else 'DISABLED'}")
     print(f"  Primary   : {OTP_PROVIDER.upper()} (auto-failover enabled)")
-    print(f"  TG Backup : {'ENABLED (chat ' + TELEGRAM_BACKUP_CHAT_ID + ')' if telegram_backup_enabled() else 'DISABLED'}")
+    print(f"  GH Backup : {'ENABLED (' + GITHUB_BACKUP_REPO + '/' + GITHUB_BACKUP_PATH + ')' if github_backup_enabled() else 'DISABLED'}")
     print("=" * 62)
     try:
         srv.serve_forever()

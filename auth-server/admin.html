@@ -222,15 +222,16 @@
   <!-- Database Backup & Restore Panel -->
   <div class="panel">
     <div class="panel-head">
-      <div class="panel-title">Database Backup &amp; Restore (Anti-Wipe Protection)</div>
-      <span class="pill" id="tgBackupPill">Telegram Auto-Backup: Checking...</span>
+      <div class="panel-title">Database Backup &amp; Auto-Restore (GitHub Private Repo)</div>
+      <span class="pill" id="ghBackupPill">GitHub Auto-Backup: Checking...</span>
     </div>
     <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
-      <button class="btn btn-ok" onclick="downloadBackup()">⬇ Download Backup (.json)</button>
-      <button class="btn btn-warn" onclick="document.getElementById('restoreFileInput').click()">⬆ Restore Backup (.json)</button>
+      <button class="btn btn-primary" onclick="backupToGithubNow()">☁ Backup to GitHub Now</button>
+      <button class="btn btn-ghost" onclick="restoreFromGithubNow()">↻ Restore from GitHub</button>
+      <button class="btn btn-ok" onclick="downloadBackup()">⬇ Download JSON</button>
+      <button class="btn btn-warn" onclick="document.getElementById('restoreFileInput').click()">⬆ Upload JSON</button>
       <input id="restoreFileInput" type="file" accept=".json,application/json" style="display:none;" onchange="handleRestoreFile(event)" />
-      <button class="btn btn-primary" onclick="sendTelegramBackupNow()">✈ Send Backup to Telegram Now</button>
-      <span style="font-size:12px; color:var(--muted);">Saves all users, passwords, subscriptions, device locks &amp; app lock settings.</span>
+      <span style="font-size:12px; color:var(--muted);">Auto-pushes on changes &amp; auto-restores automatically if container DB is wiped.</span>
     </div>
   </div>
 
@@ -441,16 +442,16 @@ async function loadStats() {
   document.getElementById('kBan').textContent = s.banned;
   document.getElementById('kDev').textContent = s.trial_devices;
   if (data.lan_url) document.getElementById('lanPill').textContent = 'API: ' + data.lan_url;
-  const tgPill = document.getElementById('tgBackupPill');
-  if (tgPill) {
-    if (data.telegram_backup_enabled) {
-      tgPill.textContent = 'Telegram Auto-Backup: ON';
-      tgPill.style.color = 'var(--ok)';
-      tgPill.style.borderColor = 'rgba(74, 222, 128, 0.45)';
+  const ghPill = document.getElementById('ghBackupPill');
+  if (ghPill) {
+    if (data.github_backup_enabled) {
+      ghPill.textContent = 'GitHub Auto-Backup: ON (' + (data.github_backup_repo || 'configured') + ')';
+      ghPill.style.color = 'var(--ok)';
+      ghPill.style.borderColor = 'rgba(74, 222, 128, 0.45)';
     } else {
-      tgPill.textContent = 'Telegram Auto-Backup: OFF (set TELEGRAM_BOT_TOKEN & TELEGRAM_BACKUP_CHAT_ID)';
-      tgPill.style.color = 'var(--warn)';
-      tgPill.style.borderColor = 'rgba(250, 204, 21, 0.45)';
+      ghPill.textContent = 'GitHub Auto-Backup: OFF (set GITHUB_BACKUP_TOKEN & GITHUB_BACKUP_REPO)';
+      ghPill.style.color = 'var(--warn)';
+      ghPill.style.borderColor = 'rgba(250, 204, 21, 0.45)';
     }
   }
 }
@@ -646,9 +647,16 @@ async function handleRestoreFile(ev) {
   }
 }
 
-async function sendTelegramBackupNow() {
-  const { data } = await api('/admin/api/backup-telegram', { method: 'POST', body: '{}' });
-  toast(data.message || (data.ok ? 'Sent to Telegram!' : 'Failed'), !data.ok);
+async function backupToGithubNow() {
+  const { data } = await api('/admin/api/backup-github', { method: 'POST', body: '{}' });
+  toast(data.message || (data.ok ? 'Backed up to GitHub!' : 'Backup failed'), !data.ok);
+}
+
+async function restoreFromGithubNow() {
+  if (!confirm('Pull the latest cryonex_backup.json from your private GitHub repo and merge into the live database?')) return;
+  const { data } = await api('/admin/api/restore-github', { method: 'POST', body: '{}' });
+  toast(data.message || (data.ok ? 'Restored from GitHub!' : 'Restore failed'), !data.ok);
+  if (data.ok) refreshAll();
 }
 
 async function refreshAll() {
