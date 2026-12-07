@@ -171,13 +171,39 @@ public final class VirtualSpaceManager {
                 ActionResult cloned = cloneToVirtualSpace(ctx, pkg);
                 if (!cloned.ok) return cloned;
             }
+            clearLastCrashLog(ctx);
             boolean launched = BlackBoxCore.get().launchApk(pkg, DEFAULT_USER_ID);
             if (launched) {
                 return new ActionResult(true, "Launched " + pkg + " inside Virtual Space.");
             }
             return new ActionResult(false, "Failed to launch " + pkg + " in Virtual Space.");
         } catch (Throwable t) {
+            CryonexApplication.writeCrashLog(ctx, "launchInVirtualSpace", t);
             return new ActionResult(false, "Launch error: " + t.getMessage());
+        }
+    }
+
+    public static void clearLastCrashLog(Context ctx) {
+        try {
+            File f = CryonexApplication.getCrashLogFile(ctx);
+            if (f != null && f.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public static String readLastCrashLog(Context ctx) {
+        try {
+            File f = CryonexApplication.getCrashLogFile(ctx);
+            if (f == null || !f.exists() || f.length() == 0) return "";
+            byte[] buf = new byte[(int) Math.min(f.length(), 8192)];
+            try (java.io.FileInputStream fis = new java.io.FileInputStream(f)) {
+                int n = fis.read(buf);
+                return n > 0 ? new String(buf, 0, n, java.nio.charset.StandardCharsets.UTF_8) : "";
+            }
+        } catch (Throwable t) {
+            return "";
         }
     }
 

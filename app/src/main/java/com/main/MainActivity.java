@@ -252,6 +252,10 @@ public class MainActivity extends AppCompatActivity {
 
         btnVirtualClone.setOnClickListener(v -> cloneSelectedGameToVirtualSpace());
         btnVirtualLaunch.setOnClickListener(v -> launchSelectedGameInVirtualSpace());
+        txtVirtualInfo.setOnClickListener(v -> {
+            String crash = VirtualSpaceManager.readLastCrashLog(this);
+            if (!crash.isEmpty()) showVirtualCrashDialog(crash);
+        });
 
         swFirewall.setChecked(CryonexConfig.firewallEnabled);
         swFirewall.setOnCheckedChangeListener((btn, isChecked) -> {
@@ -663,9 +667,17 @@ public class MainActivity extends AppCompatActivity {
         boolean cloned = VirtualSpaceManager.isVirtualInstalled(pkg);
         boolean hostInst = VirtualSpaceManager.isHostInstalled(this, pkg);
         if (cloned) {
-            txtVirtualBadge.setText("CLONED");
-            txtVirtualBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
-            txtVirtualInfo.setText(label + " (" + pkg + ") is cloned inside Cryonex Virtual Space and ready for Non-Root launch.");
+            String lastCrash = VirtualSpaceManager.readLastCrashLog(this);
+            if (!lastCrash.isEmpty()) {
+                txtVirtualBadge.setText("CRASH LOG");
+                txtVirtualBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_err));
+                String firstLine = lastCrash.replace("\r", "").split("\n")[0];
+                txtVirtualInfo.setText("Last launch crashed (" + firstLine + "). Tap here to view crash log.");
+            } else {
+                txtVirtualBadge.setText("CLONED");
+                txtVirtualBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
+                txtVirtualInfo.setText(label + " (" + pkg + ") is cloned inside Cryonex Virtual Space and ready for Non-Root launch.");
+            }
         } else if (hostInst) {
             txtVirtualBadge.setText("NOT CLONED");
             txtVirtualBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
@@ -675,6 +687,25 @@ public class MainActivity extends AppCompatActivity {
             txtVirtualBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_warn));
             txtVirtualInfo.setText("Install " + label + " (" + pkg + ") on device to clone into Virtual Space.");
         }
+    }
+
+    private void showVirtualCrashDialog(String crashLog) {
+        new AlertDialog.Builder(this)
+                .setTitle("Virtual Space Crash Diagnostic")
+                .setMessage(crashLog.length() > 2500 ? crashLog.substring(0, 2500) + "\n..." : crashLog)
+                .setPositiveButton("Copy Log", (d, w) -> {
+                    android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("cryonex_vspace_crash", crashLog));
+                        Toast.makeText(this, "Crash log copied!", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNeutralButton("Clear", (d, w) -> {
+                    VirtualSpaceManager.clearLastCrashLog(this);
+                    refreshVirtualSpaceCard();
+                })
+                .setNegativeButton("Close", null)
+                .show();
     }
 
     private void cloneSelectedGameToVirtualSpace() {

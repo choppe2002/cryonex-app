@@ -298,19 +298,40 @@ public class PackageManagerCompat {
             ai.metaData = p.mAppMetaData;
         }
         ai.dataDir = BEnvironment.getDataDir(ai.packageName, userId).getAbsolutePath();
-        if (!p.installOption.isFlag(InstallOption.FLAG_SYSTEM)) {
-            ai.nativeLibraryDir = BEnvironment.getAppLibDir(ai.packageName).getAbsolutePath();
+        ApplicationInfo hostTargetAi = null;
+        if (p.installOption.isFlag(InstallOption.FLAG_SYSTEM)) {
+            try {
+                hostTargetAi = BlackBoxCore.getPackageManager().getApplicationInfo(p.packageName, 0);
+            } catch (Throwable ignored) {}
+        }
+        if (hostTargetAi != null) {
+            sourceDir = hostTargetAi.sourceDir;
+            ai.sourceDir = hostTargetAi.sourceDir;
+            ai.publicSourceDir = hostTargetAi.publicSourceDir;
+            ai.nativeLibraryDir = hostTargetAi.nativeLibraryDir;
+            ai.splitSourceDirs = hostTargetAi.splitSourceDirs;
+            ai.splitPublicSourceDirs = hostTargetAi.splitPublicSourceDirs;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ai.splitNames = hostTargetAi.splitNames;
+            }
+        } else {
+            if (!p.installOption.isFlag(InstallOption.FLAG_SYSTEM)) {
+                ai.nativeLibraryDir = BEnvironment.getAppLibDir(ai.packageName).getAbsolutePath();
+            }
+            ai.publicSourceDir = sourceDir;
+            ai.sourceDir = sourceDir;
         }
         ai.processName = BPackageManagerService.fixProcessName(p.packageName, ai.packageName);
-        ai.publicSourceDir = sourceDir;
-        ai.sourceDir = sourceDir;
         ai.uid = p.mExtras.appId;
 
-
         if (BuildCompat.isL()) {
-            BRApplicationInfoL.get(ai)._set_primaryCpuAbi(Build.CPU_ABI);
-            BRApplicationInfoL.get(ai)._set_scanPublicSourceDir(BRApplicationInfoL.get(baseApplication).scanPublicSourceDir());
-            BRApplicationInfoL.get(ai)._set_scanSourceDir(BRApplicationInfoL.get(baseApplication).scanSourceDir());
+            ApplicationInfo scanSourceAi = (hostTargetAi != null) ? hostTargetAi : baseApplication;
+            String abi = (hostTargetAi != null && BRApplicationInfoL.get(hostTargetAi).primaryCpuAbi() != null)
+                    ? BRApplicationInfoL.get(hostTargetAi).primaryCpuAbi()
+                    : Build.CPU_ABI;
+            BRApplicationInfoL.get(ai)._set_primaryCpuAbi(abi);
+            BRApplicationInfoL.get(ai)._set_scanPublicSourceDir(BRApplicationInfoL.get(scanSourceAi).scanPublicSourceDir());
+            BRApplicationInfoL.get(ai)._set_scanSourceDir(BRApplicationInfoL.get(scanSourceAi).scanSourceDir());
         }
         if (BuildCompat.isN()) {
             ai.deviceProtectedDataDir = BEnvironment.getDeDataDir(p.packageName, userId).getAbsolutePath();

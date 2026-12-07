@@ -11,6 +11,8 @@ import android.util.Log;
 
 import androidx.annotation.NonNull;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -101,19 +103,93 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
     }
 
     private Object getLaunchActivityItem(Object clientTransaction) {
-        List<Object> mActivityCallbacks = BRClientTransaction.get(clientTransaction).mActivityCallbacks();
+        List<Object> items = null;
+        try {
+            items = BRClientTransaction.get(clientTransaction).mActivityCallbacks();
+        } catch (Throwable ignored) {}
 
-        if (mActivityCallbacks == null) {
-            Slog.e(TAG, "mActivityCallbacks is null for clientTransaction: " + clientTransaction);
+        // Android 15+ (API 35+) moved ClientTransaction.mActivityCallbacks -> mTransactionItems / getTransactionItems()
+        if (items == null || items.isEmpty()) {
+            try {
+                Method m = clientTransaction.getClass().getDeclaredMethod("getTransactionItems");
+                m.setAccessible(true);
+                Object res = m.invoke(clientTransaction);
+                if (res instanceof List) {
+                    //noinspection unchecked
+                    items = (List<Object>) res;
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (items == null || items.isEmpty()) {
+            try {
+                Field f = clientTransaction.getClass().getDeclaredField("mTransactionItems");
+                f.setAccessible(true);
+                Object res = f.get(clientTransaction);
+                if (res instanceof List) {
+                    //noinspection unchecked
+                    items = (List<Object>) res;
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        if (items == null) {
+            Slog.e(TAG, "mActivityCallbacks & mTransactionItems both null for clientTransaction: " + clientTransaction);
             return null;
         }
 
-        for (Object obj : mActivityCallbacks) {
-            if (BRLaunchActivityItem.getRealClass().getName().equals(obj.getClass().getCanonicalName())) {
+        String targetName = BRLaunchActivityItem.getRealClass() != null
+                ? BRLaunchActivityItem.getRealClass().getName()
+                : "android.app.servertransaction.LaunchActivityItem";
+        for (Object obj : items) {
+            if (obj != null && (targetName.equals(obj.getClass().getCanonicalName())
+                    || targetName.equals(obj.getClass().getName()))) {
                 return obj;
             }
         }
         return null;
+    }
+
+    private IBinder extractActivityToken(Object clientTransaction, Object launchItem) {
+        try {
+            IBinder t = BRClientTransaction.get(clientTransaction).mActivityToken();
+            if (t != null) return t;
+        } catch (Throwable ignored) {}
+
+        // Android 15+ moved activityToken onto ActivityTransactionItem / LaunchActivityItem
+        if (launchItem != null) {
+            try {
+                Method m = launchItem.getClass().getMethod("getActivityToken");
+                Object res = m.invoke(launchItem);
+                if (res instanceof IBinder) return (IBinder) res;
+            } catch (Throwable ignored) {}
+            Class<?> cls = launchItem.getClass();
+            while (cls != null && cls != Object.class) {
+                try {
+                    Field f = cls.getDeclaredField("mActivityToken");
+                    f.setAccessible(true);
+                    Object res = f.get(launchItem);
+                    if (res instanceof IBinder) return (IBinder) res;
+                } catch (Throwable ignored) {}
+                cls = cls.getSuperclass();
+            }
+        }
+        return null;
+    }
+
+    private int safeGetTaskForActivity(IBinder token) {
+        if (token == null) return 0;
+        try {
+            return BRIActivityManager.get(BRActivityManagerNative.get().getDefault()).getTaskForActivity(token, false);
+        } catch (Throwable ignored) {}
+        try {
+            Object ac = BRActivityClient.get().getInstance();
+            if (ac != null) {
+                Method m = ac.getClass().getMethod("getTaskForActivity", IBinder.class, boolean.class);
+                Object res = m.invoke(ac, token, false);
+                if (res instanceof Integer) return (Integer) res;
+            }
+        } catch (Throwable ignored) {}
+        return 0;
     }
 
     private boolean handleLaunchActivity(Object client) {
@@ -132,7 +208,7 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
         IBinder token;
         if (BuildCompat.isPie()) {
             intent = BRLaunchActivityItem.get(r).mIntent();
-            token = BRClientTransaction.get(client).mActivityToken();
+            token = extractActivityToken(client, r);
         } else {
             ActivityThreadActivityClientRecordContext clientRecordContext = BRActivityThreadActivityClientRecord.get(r);
             intent = clientRecordContext.intent();
@@ -169,7 +245,7 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
                 return true;
             }
 
-            int taskId = BRIActivityManager.get(BRActivityManagerNative.get().getDefault()).getTaskForActivity(token, false);
+            int taskId = safeGetTaskForActivity(token);
             BlackBoxCore.getBActivityManager().onActivityCreated(taskId, token, stubRecord.mActivityRecord);
 
             if(BuildCompat.isTiramisu()){

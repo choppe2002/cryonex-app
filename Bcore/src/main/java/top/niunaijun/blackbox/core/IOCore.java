@@ -112,8 +112,10 @@ public class IOCore {
         try {
             ApplicationInfo packageInfo = BlackBoxCore.getBPackageManager().getApplicationInfo(packageName, PackageManager.GET_META_DATA, BlackBoxCore.getUserId());
             int systemUserId = BlackBoxCore.getHostUserId();
-            rule.put(String.format("/data/data/%s/lib", packageName), packageInfo.nativeLibraryDir);
-            rule.put(String.format("/data/user/%d/%s/lib", systemUserId, packageName), packageInfo.nativeLibraryDir);
+            if (!TextUtils.isEmpty(packageInfo.nativeLibraryDir)) {
+                rule.put(String.format("/data/data/%s/lib", packageName), packageInfo.nativeLibraryDir);
+                rule.put(String.format("/data/user/%d/%s/lib", systemUserId, packageName), packageInfo.nativeLibraryDir);
+            }
 
             rule.put(String.format("/data/data/%s", packageName), packageInfo.dataDir);
             rule.put(String.format("/data/user/%d/%s", systemUserId, packageName), packageInfo.dataDir);
@@ -140,6 +142,9 @@ public class IOCore {
 
                 blackRule.add("/sdcard/Pictures");
                 blackRule.add(String.format("/storage/emulated/%d/Pictures", systemUserId));
+                // Allow virtualized games to read their host OBB assets directly without duplicating multi-GB files
+                blackRule.add("/sdcard/Android/obb/" + packageName);
+                blackRule.add(String.format("/storage/emulated/%d/Android/obb/%s", systemUserId, packageName));
             }
             if (BlackBoxCore.get().isHideRoot()) {
                 hideRoot(rule);
