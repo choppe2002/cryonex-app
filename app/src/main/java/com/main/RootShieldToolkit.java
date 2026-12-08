@@ -105,7 +105,10 @@ public final class RootShieldToolkit {
         if (safe.isEmpty()) return out;
 
         String script = "PID=$(pidof " + safe + " 2>/dev/null | awk '{print $1}'); " +
+                "if [ -z \"$PID\" ]; then PID=$(ps -A -o PID,NAME 2>/dev/null | awk -v p=\"" + safe + "\" '$2==p {print $1; exit}'); fi; " +
                 "if [ -n \"$PID\" ]; then " +
+                "TUID=$(stat -c '%u' /proc/$PID 2>/dev/null || echo ''); " +
+                "echo \"===UID=$TUID===\"; " +
                 "echo '===TCP==='; cat /proc/$PID/net/tcp 2>/dev/null; " +
                 "echo '===TCP6==='; cat /proc/$PID/net/tcp6 2>/dev/null; " +
                 "echo '===UDP==='; cat /proc/$PID/net/udp 2>/dev/null; " +
@@ -114,11 +117,16 @@ public final class RootShieldToolkit {
         String raw = runSu(script);
         if (raw.isEmpty()) return out;
 
+        String targetUid = "";
         String curProto = "TCP";
         boolean isV6Table = false;
         Set<String> seen = new LinkedHashSet<>();
         for (String line : raw.split("\n")) {
             String t = line.trim();
+            if (t.startsWith("===UID=") && t.endsWith("===")) {
+                targetUid = t.substring(7, t.length() - 3).trim();
+                continue;
+            }
             if ("===TCP===".equals(t)) { curProto = "TCP"; isV6Table = false; continue; }
             if ("===TCP6===".equals(t)) { curProto = "TCP"; isV6Table = true; continue; }
             if ("===UDP===".equals(t)) { curProto = "UDP"; isV6Table = false; continue; }
@@ -126,6 +134,7 @@ public final class RootShieldToolkit {
             if (t.isEmpty() || t.startsWith("sl")) continue;
             String[] cols = t.split("\\s+");
             if (cols.length < 4) continue;
+            if (!targetUid.isEmpty() && cols.length >= 8 && !targetUid.equals(cols[7])) continue;
             String rem = cols[2];
             String stHex = cols[3];
             int colon = rem.indexOf(':');

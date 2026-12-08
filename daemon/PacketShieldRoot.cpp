@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -80,14 +81,28 @@ struct RvaOverrides {
     uintptr_t lua_settop       = 0;
 };
 
-std::mutex gConfigMutex;
-bool gConfiguredEnabled = false;
-bool gExactMatch = false;
-std::string gConfigPath = kDefaultConfigPath;
-std::string gStatsPath  = kDefaultStatsPath;
-std::vector<std::string> gBlockedPatternsLower;
-RvaOverrides gRvaOverrides;
-int64_t gLastConfigMtime = 0;
+struct ShieldGlobals {
+    std::mutex configMutex;
+    bool configuredEnabled = false;
+    bool exactMatch = false;
+    std::string configPath = kDefaultConfigPath;
+    std::string statsPath  = kDefaultStatsPath;
+    std::vector<std::string> blockedPatternsLower;
+    RvaOverrides rvaOverrides{};
+    int64_t lastConfigMtime = 0;
+
+    std::mutex stateMutex;
+    std::unordered_set<lua_State *> wrappedStates;
+    std::string status = "OFF";
+    std::string moduleName = "none";
+    std::string lastBlocked = "none";
+    std::unordered_map<std::string, uint64_t> blockedByName;
+};
+
+ShieldGlobals &G() {
+    static ShieldGlobals *inst = new ShieldGlobals();
+    return *inst;
+}
 
 std::atomic<bool> gStarted{false};
 std::atomic<uint64_t> gBlockedCount{0};
@@ -96,13 +111,6 @@ std::atomic<uint64_t> gPcallCounter{0};
 std::atomic<lua_State *> gLastWrappedState{nullptr};
 std::atomic<int64_t> gLastStatsFlushMs{0};
 std::atomic<int64_t> gLastConfigCheckMs{0};
-
-std::mutex gStateMutex;
-std::unordered_set<lua_State *> gWrappedStates;
-std::string gStatus = "OFF";
-std::string gModuleName = "none";
-std::string gLastBlocked = "none";
-std::unordered_map<std::string, uint64_t> gBlockedByName;
 
 LuaApi gLua;
 thread_local bool gInShieldProbe = false;
@@ -217,19 +225,20 @@ void writeStatsFile(bool force) {
         gLastStatsFlushMs.store(now, std::memory_order_relaxed);
     }
 
+    ShieldGlobals &g = G();
     std::string statsPath, status, mod, lastBlk;
     std::vector<std::pair<std::string, uint64_t>> byNameCopy;
     {
-        std::lock_guard<std::mutex> lk(gConfigMutex);
-        statsPath = gStatsPath;
+        std::lock_guard<std::mutex> lk(g.configMutex);
+        statsPath = g.statsPath;
     }
     if (statsPath.empty()) return;
     {
-        std::lock_guard<std::mutex> lk(gStateMutex);
-        status = gStatus;
-        mod = gModuleName;
-        lastBlk = gLastBlocked;
-        byNameCopy.assign(gBlockedByName.begin(), gBlockedByName.end());
+        std::lock_guard<std::mutex> lk(g.stateMutex);
+        status = g.status;
+        mod = g.moduleName;
+        lastBlk = g.lastBlocked;
+        byNameCopy.assign(g.blockedByName.begin(), g.blockedByName.end());
     }
 
     // Under Enforcing SELinux, untrusted_app can write to a pre-created statsPath via O_WRONLY|O_TRUNC
@@ -247,7 +256,10 @@ void writeStatsFile(bool force) {
         if (!fp) {
             fp = std::fopen(statsPath.c_str(), "wb");
         }
-        if (!fp) return;
+        if (!fp) {
+            PS_LOGD("RootShield: stats open(%s) failed errno=%d", statsPath.c_str(), errno);
+            return;
+        }
     }
     std::fprintf(fp,
                  "status=%s\n"
@@ -274,33 +286,38 @@ void writeStatsFile(bool force) {
     chmod(statsPath.c_str(), 0666);
 }
 
-void setStatus(const char *status, const char *modName = nullptr) {
+void setStatus(const char *status, const char *modName = nullptr, bool forceWrite = false) {
+    ShieldGlobals &g = G();
     bool changed = false;
     {
-        std::lock_guard<std::mutex> lk(gStateMutex);
+        std::lock_guard<std::mutex> lk(g.stateMutex);
         std::string next = status ? status : "OFF";
-        if (gStatus != next) {
-            gStatus = std::move(next);
+        if (g.status != next) {
+            g.status = std::move(next);
             changed = true;
         }
-        if (modName && gModuleName != modName) {
-            gModuleName = modName;
+        if (modName && g.moduleName != modName) {
+            g.moduleName = modName;
             changed = true;
         }
     }
-    if (changed) writeStatsFile(true);
+    if (changed || forceWrite) writeStatsFile(true);
 }
 
 void loadConfigFromDisk() {
+    ShieldGlobals &g = G();
     std::string path;
     {
-        std::lock_guard<std::mutex> lk(gConfigMutex);
-        path = gConfigPath;
+        std::lock_guard<std::mutex> lk(g.configMutex);
+        path = g.configPath;
     }
     if (path.empty()) return;
 
     FILE *fp = std::fopen(path.c_str(), "r");
-    if (!fp) return;
+    if (!fp) {
+        PS_LOGD("RootShield: fopen(%s) failed errno=%d", path.c_str(), errno);
+        return;
+    }
 
     bool enabled = false;
     bool exact = false;
@@ -336,13 +353,13 @@ void loadConfigFromDisk() {
 
     size_t ruleCount = 0;
     {
-        std::lock_guard<std::mutex> lk(gConfigMutex);
-        gConfiguredEnabled = enabled;
-        gExactMatch = exact;
-        gBlockedPatternsLower = std::move(patterns);
-        gRvaOverrides = rvas;
-        if (mtime != 0) gLastConfigMtime = mtime;
-        ruleCount = gBlockedPatternsLower.size();
+        std::lock_guard<std::mutex> lk(g.configMutex);
+        g.configuredEnabled = enabled;
+        g.exactMatch = exact;
+        g.blockedPatternsLower = std::move(patterns);
+        g.rvaOverrides = rvas;
+        if (mtime != 0) g.lastConfigMtime = mtime;
+        ruleCount = g.blockedPatternsLower.size();
     }
     PS_LOGD("RootShield: loaded cfg enabled=%d rules=%zu exact=%d", enabled ? 1 : 0, ruleCount, exact ? 1 : 0);
 }
@@ -353,12 +370,13 @@ void maybeReloadConfigFromDisk() {
     if (now - prev < 2000) return;
     if (!gLastConfigCheckMs.compare_exchange_strong(prev, now)) return;
 
+    ShieldGlobals &g = G();
     std::string path;
     int64_t lastMtime = 0;
     {
-        std::lock_guard<std::mutex> lk(gConfigMutex);
-        path = gConfigPath;
-        lastMtime = gLastConfigMtime;
+        std::lock_guard<std::mutex> lk(g.configMutex);
+        path = g.configPath;
+        lastMtime = g.lastConfigMtime;
     }
     if (path.empty()) return;
     struct stat st{};
@@ -375,11 +393,12 @@ bool shouldBlockPacketName(const char *packetName, size_t len) {
     for (size_t i = 0; i < len; ++i) {
         lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(packetName[i]))));
     }
-    std::lock_guard<std::mutex> lk(gConfigMutex);
-    if (!gConfiguredEnabled || gBlockedPatternsLower.empty()) return false;
-    for (const std::string &rule : gBlockedPatternsLower) {
+    ShieldGlobals &g = G();
+    std::lock_guard<std::mutex> lk(g.configMutex);
+    if (!g.configuredEnabled || g.blockedPatternsLower.empty()) return false;
+    for (const std::string &rule : g.blockedPatternsLower) {
         if (rule.empty()) continue;
-        if (gExactMatch ? (lower == rule) : (lower.find(rule) != std::string::npos)) return true;
+        if (g.exactMatch ? (lower == rule) : (lower.find(rule) != std::string::npos)) return true;
     }
     return false;
 }
@@ -392,10 +411,11 @@ int cxLuaShouldBlockCallback(lua_State *L) {
     if (blocked) {
         uint64_t count = gBlockedCount.fetch_add(1, std::memory_order_relaxed) + 1;
         {
-            std::lock_guard<std::mutex> lk(gStateMutex);
-            gLastBlocked.assign(pkt, std::min<size_t>(len, 64));
-            if (gBlockedByName.size() < 64 || gBlockedByName.find(gLastBlocked) != gBlockedByName.end()) {
-                gBlockedByName[gLastBlocked]++;
+            ShieldGlobals &g = G();
+            std::lock_guard<std::mutex> lk(g.stateMutex);
+            g.lastBlocked.assign(pkt, std::min<size_t>(len, 64));
+            if (g.blockedByName.size() < 64 || g.blockedByName.find(g.lastBlocked) != g.blockedByName.end()) {
+                g.blockedByName[g.lastBlocked]++;
             }
         }
         writeStatsFile(count <= 5);
@@ -437,8 +457,9 @@ void tryWrapNetUtilInState(lua_State *L) {
     if (!gLua.orig_loadbufferx && !gLua.loadbufferx && !gLua.orig_loadbuffer && !gLua.loadbuffer) return;
 
     if (!isCached) {
-        std::lock_guard<std::mutex> lk(gStateMutex);
-        if (gWrappedStates.find(L) != gWrappedStates.end()) {
+        ShieldGlobals &g = G();
+        std::lock_guard<std::mutex> lk(g.stateMutex);
+        if (g.wrappedStates.find(L) != g.wrappedStates.end()) {
             gLastWrappedState.store(L, std::memory_order_release);
             return;
         }
@@ -453,9 +474,10 @@ void tryWrapNetUtilInState(lua_State *L) {
             if (wrapped) {
                 bool firstWrap = false;
                 {
-                    std::lock_guard<std::mutex> lk(gStateMutex);
-                    firstWrap = gWrappedStates.insert(L).second;
-                    gStatus = "HOOKED_NETUTIL";
+                    ShieldGlobals &g = G();
+                    std::lock_guard<std::mutex> lk(g.stateMutex);
+                    firstWrap = g.wrappedStates.insert(L).second;
+                    g.status = "HOOKED_NETUTIL";
                 }
                 gLastWrappedState.store(L, std::memory_order_release);
                 if (firstWrap) {
@@ -473,9 +495,10 @@ std::string buildPlaintextNetUtilSuffix() {
     std::vector<std::string> rules;
     bool exact = false;
     {
-        std::lock_guard<std::mutex> lk(gConfigMutex);
-        rules = gBlockedPatternsLower;
-        exact = gExactMatch;
+        ShieldGlobals &g = G();
+        std::lock_guard<std::mutex> lk(g.configMutex);
+        rules = g.blockedPatternsLower;
+        exact = g.exactMatch;
     }
     std::string lua;
     lua.reserve(1024);
@@ -540,8 +563,9 @@ bool isNetUtilPlaintextChunk(const char *buff, size_t sz, const char *name) {
 void invalidateStateCache(lua_State *L) {
     if (!L) return;
     {
-        std::lock_guard<std::mutex> lk(gStateMutex);
-        gWrappedStates.erase(L);
+        ShieldGlobals &g = G();
+        std::lock_guard<std::mutex> lk(g.stateMutex);
+        g.wrappedStates.erase(L);
     }
     lua_State *expected = L;
     gLastWrappedState.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
@@ -612,8 +636,9 @@ bool tryAttachToLibrary(const char *libName) {
 
     RvaOverrides rvas;
     {
-        std::lock_guard<std::mutex> lk(gConfigMutex);
-        rvas = gRvaOverrides;
+        ShieldGlobals &g = G();
+        std::lock_guard<std::mutex> lk(g.configMutex);
+        rvas = g.rvaOverrides;
     }
 
     LuaApi resolved{};
@@ -709,27 +734,29 @@ void watcherThreadMain() {
 
 } // namespace
 
-__attribute__((constructor, used))
+__attribute__((constructor(65535), used, visibility("default")))
 static void cryonexRootShieldEntry() {
     bool expected = false;
     if (!gStarted.compare_exchange_strong(expected, true)) return;
 
+    PS_LOGD("RootShield: init pid=%d uid=%d", static_cast<int>(getpid()), static_cast<int>(getuid()));
+    ShieldGlobals &g = G();
     const char *envCfg = std::getenv("CRYONEX_SHIELD_CFG");
     const char *envStats = std::getenv("CRYONEX_SHIELD_STATS");
     {
-        std::lock_guard<std::mutex> lk(gConfigMutex);
-        if (envCfg && envCfg[0] != '\0') gConfigPath = envCfg;
-        if (envStats && envStats[0] != '\0') gStatsPath = envStats;
+        std::lock_guard<std::mutex> lk(g.configMutex);
+        if (envCfg && envCfg[0] != '\0') g.configPath = envCfg;
+        if (envStats && envStats[0] != '\0') g.statsPath = envStats;
     }
 
     loadConfigFromDisk();
     bool enabled = false;
     {
-        std::lock_guard<std::mutex> lk(gConfigMutex);
-        enabled = gConfiguredEnabled && !gBlockedPatternsLower.empty();
+        std::lock_guard<std::mutex> lk(g.configMutex);
+        enabled = g.configuredEnabled && !g.blockedPatternsLower.empty();
     }
     if (!enabled) {
-        setStatus("OFF", "none");
+        setStatus("OFF", "none", true);
         return;
     }
 
