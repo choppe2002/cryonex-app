@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.os.SystemClock;
 
 import com.cryonex.app.BuildConfig;
 
@@ -224,6 +225,35 @@ public final class AuthManager {
         }
     }
 
+    /**
+     * Restores native cryptographic session authorization from the last server-signed token
+     * after an OS low-memory process restart (START_STICKY), without weakening expiry or device checks.
+     */
+    public static boolean restoreAuthIfNeeded(Context ctx) {
+        if (isAuthorized()) return true;
+        if (ctx == null) return false;
+        try {
+            SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            String tok = p.getString("signedToken", "");
+            long savedMono = p.getLong("tokenSavedMonoSec", 0L);
+            long deadlineMono = p.getLong("tokenMonoDeadlineSec", 0L);
+            long nowMono = SystemClock.elapsedRealtime() / 1000L;
+            if (tok.isEmpty() || deadlineMono <= 0L || nowMono < savedMono || nowMono >= deadlineMono) {
+                return false;
+            }
+            String deviceId = DeviceIdHelper.getDeviceId(ctx);
+            if (deviceId == null || deviceId.length() < 8) return false;
+            if (nativeVerifyToken(tok, deviceId)) {
+                currentEmail = p.getString("email", "");
+                currentPlan = p.getString("plan", "");
+                currentExpiresAt = p.getLong("expiresAt", 0L);
+                currentServerNow = p.getLong("serverNow", 0L);
+                return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
     public static boolean hasSavedSession(Context ctx) {
         SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String em = p.getString("email", "");
@@ -249,6 +279,8 @@ public final class AuthManager {
     public static void enforceOrStopServices(Context ctx) {
         if (!isAuthorized()) {
             try {
+                ctx.getSharedPreferences("cryonex_prefs", Context.MODE_PRIVATE)
+                        .edit().putBoolean("overlayShouldRun", false).apply();
                 ctx.stopService(new Intent(ctx, Overlay.class));
                 ctx.stopService(new Intent(ctx, FloatLogo.class));
                 ctx.stopService(new Intent(ctx, FloatAimbot.class));
@@ -654,9 +686,26 @@ public final class AuthManager {
                     currentPlan = res.plan;
                     currentExpiresAt = res.expiresAt;
                     currentServerNow = res.serverNow;
+                    long nowMono = SystemClock.elapsedRealtime() / 1000L;
+                    long remSec = Math.max(0L, res.expiresAt - res.serverNow);
+                    ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                            .putString("signedToken", signedToken)
+                            .putString("plan", res.plan != null ? res.plan : "")
+                            .putLong("expiresAt", res.expiresAt)
+                            .putLong("serverNow", res.serverNow)
+                            .putLong("tokenSavedMonoSec", nowMono)
+                            .putLong("tokenMonoDeadlineSec", nowMono + remSec)
+                            .apply();
                 } else {
                     res.ok = false;
-                    try { nativeClearAuth(); } catch (Throwable ignored) {}
+                    boolean explicitAuthReject = (code == 401 || code == 403 || res.banned || res.expired || serverOk);
+                    if (explicitAuthReject) {
+                        try { nativeClearAuth(); } catch (Throwable ignored) {}
+                        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                                .remove("signedToken")
+                                .remove("tokenMonoDeadlineSec")
+                                .apply();
+                    }
                     if (serverOk) {
                         res.message = "Security signature verification failed";
                     }

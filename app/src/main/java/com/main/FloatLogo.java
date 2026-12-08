@@ -585,14 +585,15 @@ public class FloatLogo extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        if (!AuthManager.isAuthorized()) {
+        startForegroundNotification();
+        if (!AuthManager.restoreAuthIfNeeded(this)) {
             stopSelf();
             return;
         }
         try {
             CryonexConfig.load(this);
+            RootShieldToolkit.protectProcessFromLmk(this);
             syncAllJniSettings();
-            startForegroundNotification();
             setTheme(R.style.Theme_Cryonex);
             windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
 
@@ -621,6 +622,21 @@ public class FloatLogo extends Service {
             instance = this;
             isRunning = true;
             authHeartbeat.postDelayed(authCheckTask, HEARTBEAT_INTERVAL_MS);
+            // Re-pin OOM protection shortly after launch (when user switches to PUBG)
+            authHeartbeat.postDelayed(() -> {
+                if (isRunning) RootShieldToolkit.protectProcessFromLmk(FloatLogo.this);
+            }, 5000L);
+            // If process was restarted by Android after lmkd kill, revive Overlay automatically
+            boolean shouldRunOverlay = getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
+                    .getBoolean("overlayShouldRun", false);
+            if (shouldRunOverlay && !Overlay.isRunning) {
+                Intent ov = new Intent(this, Overlay.class);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(ov);
+                } else {
+                    startService(ov);
+                }
+            }
         } catch (Throwable t) {
             Toast.makeText(this, "FloatLogo error: " + t.getMessage(), Toast.LENGTH_LONG).show();
             stopSelf();
@@ -1187,9 +1203,18 @@ public class FloatLogo extends Service {
         refreshOverlayToggleBtn();
         btnOverlayToggle.setOnClickListener(v -> {
             if (!Overlay.isRunning) {
-                startService(new Intent(this, Overlay.class));
+                getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
+                        .edit().putBoolean("overlayShouldRun", true).apply();
+                Intent ov = new Intent(this, Overlay.class);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(ov);
+                } else {
+                    startService(ov);
+                }
                 Overlay.isRunning = true;
             } else {
+                getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
+                        .edit().putBoolean("overlayShouldRun", false).apply();
                 stopService(new Intent(this, Overlay.class));
                 Overlay.isRunning = false;
             }
@@ -1254,6 +1279,8 @@ public class FloatLogo extends Service {
         Button btnExit = makeActionBtn("EXIT ALL", "#FF2A1419", "#FFF87171");
         btnExit.setLayoutParams(new LinearLayout.LayoutParams(0, dp(36), 1f));
         btnExit.setOnClickListener(v -> {
+            getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
+                    .edit().putBoolean("overlayShouldRun", false).apply();
             stopService(new Intent(this, FloatAimbot.class));
             stopService(new Intent(this, Overlay.class));
             stopSelf();

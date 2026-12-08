@@ -1,8 +1,11 @@
 package com.main;
 
 import android.app.Application;
+import android.content.ComponentCallbacks2;
 import android.content.Context;
 import android.os.Build;
+
+import com.esp.ItemIconCache;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -90,6 +93,18 @@ public class CryonexApplication extends Application {
             virtualEngineReady = false;
             virtualEngineError = "create: " + t.getClass().getSimpleName() + ": " + t.getMessage();
             writeCrashLog(this, "onCreate", t);
+        }
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (FloatLogo.isRunning || Overlay.isRunning) {
+            // Re-assert lmkd protection right as PUBG moves foreground or memory pressure rises
+            RootShieldToolkit.protectProcessFromLmk(this);
+        }
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            ItemIconCache.trimMemory();
         }
     }
 }

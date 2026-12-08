@@ -320,6 +320,8 @@ public class MainActivity extends AppCompatActivity {
         btnStart.setOnClickListener(v -> launchCryonex(selectedMode));
 
         btnStop.setOnClickListener(v -> {
+            getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
+                    .edit().putBoolean("overlayShouldRun", false).apply();
             stopService(new Intent(this, FloatLogo.class));
             stopService(new Intent(this, FloatAimbot.class));
             stopService(new Intent(this, Overlay.class));
@@ -374,6 +376,14 @@ public class MainActivity extends AppCompatActivity {
         refreshFirewallCard();
         refreshPacketShieldCard();
         refreshRemoteConfigAsync();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (FloatLogo.isRunning || Overlay.isRunning) {
+            RootShieldToolkit.protectProcessFromLmk(this);
+        }
     }
 
     @Override
@@ -1684,7 +1694,14 @@ public class MainActivity extends AppCompatActivity {
             startService(floatIntent);
         }
         if (autoStartOverlay) {
-            startService(new Intent(this, Overlay.class));
+            getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
+                    .edit().putBoolean("overlayShouldRun", true).apply();
+            Intent ovIntent = new Intent(this, Overlay.class);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(ovIntent);
+            } else {
+                startService(ovIntent);
+            }
         }
         txtServiceBadge.postDelayed(this::refreshServiceBadge, 200L);
     }

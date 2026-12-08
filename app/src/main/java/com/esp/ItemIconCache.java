@@ -272,6 +272,18 @@ public final class ItemIconCache {
 
     private ItemIconCache() {}
 
+    private static int calcInSampleSize(int rawW, int rawH, int reqPx) {
+        int sample = 1;
+        while ((rawW / (sample * 2)) >= reqPx && (rawH / (sample * 2)) >= reqPx) {
+            sample *= 2;
+        }
+        return sample;
+    }
+
+    public static void trimMemory() {
+        BITMAPS.clear();
+    }
+
     public static Bitmap getIcon(Context ctx, int itemId, String label) {
         String file = (itemId > 0) ? ID_TO_FILE.get(itemId) : null;
         if (file == null && label != null) {
@@ -292,9 +304,15 @@ public final class ItemIconCache {
             DECODER.execute(() -> {
                 try {
                     AssetManager am = appCtx.getAssets();
+                    BitmapFactory.Options bounds = new BitmapFactory.Options();
+                    bounds.inJustDecodeBounds = true;
+                    try (InputStream bs = am.open("item_icons/" + fName)) {
+                        BitmapFactory.decodeStream(bs, null, bounds);
+                    }
                     try (InputStream is = am.open("item_icons/" + fName)) {
                         BitmapFactory.Options opts = new BitmapFactory.Options();
                         opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                        opts.inSampleSize = calcInSampleSize(bounds.outWidth, bounds.outHeight, ICON_PX);
                         Bitmap raw = BitmapFactory.decodeStream(is, null, opts);
                         if (raw != null) {
                             Bitmap scaled = Bitmap.createScaledBitmap(raw, ICON_PX, ICON_PX, true);
@@ -352,7 +370,12 @@ public final class ItemIconCache {
                 try {
                     int resId = appCtx.getResources().getIdentifier(rName, "drawable", appCtx.getPackageName());
                     if (resId != 0) {
-                        Bitmap raw = BitmapFactory.decodeResource(appCtx.getResources(), resId);
+                        BitmapFactory.Options bounds = new BitmapFactory.Options();
+                        bounds.inJustDecodeBounds = true;
+                        BitmapFactory.decodeResource(appCtx.getResources(), resId, bounds);
+                        BitmapFactory.Options opts = new BitmapFactory.Options();
+                        opts.inSampleSize = calcInSampleSize(bounds.outWidth, bounds.outHeight, ICON_PX);
+                        Bitmap raw = BitmapFactory.decodeResource(appCtx.getResources(), resId, opts);
                         if (raw != null) {
                             Bitmap scaled = Bitmap.createScaledBitmap(raw, ICON_PX, ICON_PX, true);
                             if (scaled != raw) raw.recycle();

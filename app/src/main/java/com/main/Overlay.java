@@ -130,7 +130,7 @@ public class Overlay extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        return START_NOT_STICKY;
+        return START_STICKY;
     }
 
     private void promoteToForeground() {
@@ -161,13 +161,16 @@ public class Overlay extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        if (!AuthManager.isAuthorized()) {
+        promoteToForeground();
+        if (!AuthManager.restoreAuthIfNeeded(this)) {
             stopSelf();
             return;
         }
-        promoteToForeground();
         try {
             CryonexConfig.load(this);
+            getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
+                    .edit().putBoolean("overlayShouldRun", true).apply();
+            RootShieldToolkit.protectProcessFromLmk(this);
             windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
             overlayView = new ESPView(this);
 

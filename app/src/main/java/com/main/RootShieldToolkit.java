@@ -1,6 +1,7 @@
 package com.main;
 
 import android.content.Context;
+import android.os.SystemClock;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -9,6 +10,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Root-mode diagnostic and network utility helper for Cryonex Shield:
@@ -17,7 +20,38 @@ import java.util.Set;
  *  - Runs a quick system environment health check (SELinux, iptables, ADB, Shield status)
  */
 public final class RootShieldToolkit {
+    private static final AtomicLong LAST_OOM_GUARD_MS = new AtomicLong(0L);
+    private static final AtomicBoolean DOZE_WHITELIST_APPLIED = new AtomicBoolean(false);
+
     private RootShieldToolkit() {}
+
+    /**
+     * Protects the Cryonex overlay/menu process from Android lmkd low-memory kills when
+     * PUBG streams heavy ground assets on landing (Root mode). Throttled to once per 3s.
+     */
+    public static void protectProcessFromLmk(Context ctx) {
+        if (ctx == null || CryonexConfig.execMode != CryonexConfig.MODE_ROOT) return;
+        long now = SystemClock.elapsedRealtime();
+        long prev = LAST_OOM_GUARD_MS.get();
+        if (now - prev < 3000L) return;
+        if (!LAST_OOM_GUARD_MS.compareAndSet(prev, now)) return;
+
+        final int pid = android.os.Process.myPid();
+        final String pkg = sanitizePkg(ctx.getPackageName());
+        final boolean doWhitelist = DOZE_WHITELIST_APPLIED.compareAndSet(false, true);
+        Thread t = new Thread(() -> {
+            StringBuilder sb = new StringBuilder();
+            sb.append("echo -500 > /proc/").append(pid).append("/oom_score_adj 2>/dev/null || true");
+            if (doWhitelist && !pkg.isEmpty()) {
+                sb.append("; dumpsys deviceidle whitelist +").append(pkg).append(" >/dev/null 2>&1 || true");
+                sb.append("; cmd appops set ").append(pkg).append(" RUN_IN_BACKGROUND allow >/dev/null 2>&1 || true");
+                sb.append("; cmd appops set ").append(pkg).append(" RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 || true");
+            }
+            runSu(sb.toString());
+        }, "cx-oom-guard");
+        t.setDaemon(true);
+        t.start();
+    }
 
     public static final class SocketEntry {
         public final String proto;

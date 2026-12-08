@@ -121,7 +121,7 @@ public class FloatAimbot extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        if (!AuthManager.isAuthorized()) {
+        if (!AuthManager.restoreAuthIfNeeded(this)) {
             stopSelf();
             return;
         }
