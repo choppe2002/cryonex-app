@@ -1224,6 +1224,18 @@ class CryonexHandler(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
+    def _client_ip(self) -> str:
+        cf = (self.headers.get("CF-Connecting-IP") or "").strip()
+        if cf:
+            return cf[:64]
+        xff = (self.headers.get("X-Forwarded-For") or "").strip()
+        if xff:
+            return xff.split(",")[0].strip()[:64]
+        try:
+            return str(self.client_address[0])[:64]
+        except Exception:
+            return "unknown"
+
     def _prune_admin_tokens_locked(self, ts: int) -> None:
         expired = [t for t, e in ADMIN_TOKENS.items() if e < ts]
         for t in expired:
@@ -1244,6 +1256,16 @@ class CryonexHandler(BaseHTTPRequestHandler):
         return True
 
     def do_GET(self) -> None:
+        try:
+            self._dispatch_get()
+        except Exception as exc:
+            sys.stderr.write(f"[ERR] GET {self.path}: {exc}\n")
+            try:
+                self._send_json(500, {"ok": False, "message": "Internal server error"})
+            except Exception:
+                pass
+
+    def _dispatch_get(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
 
@@ -1303,6 +1325,16 @@ class CryonexHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"ok": False, "message": "Not found"})
 
     def do_POST(self) -> None:
+        try:
+            self._dispatch_post()
+        except Exception as exc:
+            sys.stderr.write(f"[ERR] POST {self.path}: {exc}\n")
+            try:
+                self._send_json(500, {"ok": False, "message": "Internal server error"})
+            except Exception:
+                pass
+
+    def _dispatch_post(self) -> None:
         path = urlparse(self.path).path
         max_len = 8 * 1024 * 1024 if path == "/admin/api/restore" else 65536
         body = self._read_json(max_bytes=max_len)
@@ -1442,7 +1474,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
         self._send_json(200, {"ok": True, "server_now": ts})
 
     def _handle_submit_offsets(self, body: dict) -> None:
-        email = normalize_email(body.get("email", ""))
+        email = canonicalize_email(clean_field(str(body.get("email", "")), 96))
         session_key = str(body.get("session_key", "")).strip()
         device_id = str(body.get("device_id", "")).strip()
         if not email or not session_key:
@@ -1493,7 +1525,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
         with DB_LOCK:
             conn = get_db()
             try:
-                audit(conn, email, "submit_offsets", f"pkg={pkg} ver={game_ver} ok={ok}", self._client_ip())
+                log_audit(conn, "client", "SUBMIT_OFFSETS", email, f"pkg={pkg} ver={game_ver} ok={ok} ip={self._client_ip()}")
                 conn.commit()
             finally:
                 conn.close()
