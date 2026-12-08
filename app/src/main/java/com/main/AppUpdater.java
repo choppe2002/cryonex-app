@@ -648,10 +648,10 @@ public final class AppUpdater {
             btnCleanTmp.setTypeface(null, android.graphics.Typeface.BOLD);
             btnCleanTmp.setAllCaps(true);
             btnCleanTmp.setBackgroundResource(R.drawable.btn_outline_cyan);
-            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, dp(activity, 42), 1f);
-            tlp.leftMargin = dp(activity, 4);
-            tlp.rightMargin = dp(activity, 4);
-            btnRow.addView(btnCleanTmp, tlp);
+            LinearLayout.LayoutParams tmpLp = new LinearLayout.LayoutParams(0, dp(activity, 42), 1f);
+            tmpLp.leftMargin = dp(activity, 4);
+            tmpLp.rightMargin = dp(activity, 4);
+            btnRow.addView(btnCleanTmp, tmpLp);
         }
 
         AppCompatButton btnClose = new AppCompatButton(activity);
