@@ -116,13 +116,11 @@ bool IO::isBlockedProbePath(const char *path) {
         }
     }
     if (gIdentityReady && !gHostPkg.empty()) {
-        // Block direct probes against host container package directories (when not carrying /blackbox/)
+        // Block guest probes against host private auth/settings stores while keeping
+        // WebView (app_webview*), crash logs (vspace_crash.txt), cache, and files accessible.
         if (containsStr(path, gHostPkg.c_str())) {
-            // Allow host APK/lib reads only if Android framework opens base.apk or native libs?
-            // Guest app should not directly probe host /data/data/<hostPkg> or /data/user/0/<hostPkg>
-            if (strstr(path, "/data/data/") != nullptr ||
-                strstr(path, "/data/user/") != nullptr ||
-                strstr(path, "/Android/data/") != nullptr) {
+            if (strstr(path, "/shared_prefs") != nullptr ||
+                strstr(path, "/databases") != nullptr) {
                 return true;
             }
         }

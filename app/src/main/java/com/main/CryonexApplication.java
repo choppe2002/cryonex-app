@@ -103,8 +103,6 @@ public class CryonexApplication extends Application {
     public static void writeCrashLog(Context ctx, String source, Throwable t) {
         if (ctx == null || t == null) return;
         try {
-            File f = getCrashLogFile(ctx);
-            if (f == null) return;
             StringWriter sw = new StringWriter();
             PrintWriter pw = new PrintWriter(sw);
             pw.println("Source: " + source);
@@ -113,8 +111,21 @@ public class CryonexApplication extends Application {
             pw.println("Device: " + Build.MANUFACTURER + " " + Build.MODEL);
             t.printStackTrace(pw);
             pw.flush();
-            try (FileOutputStream fos = new FileOutputStream(f, false)) {
-                fos.write(sw.toString().getBytes(StandardCharsets.UTF_8));
+            byte[] data = sw.toString().getBytes(StandardCharsets.UTF_8);
+
+            File f = getCrashLogFile(ctx);
+            boolean written = false;
+            if (f != null) {
+                try (FileOutputStream fos = new FileOutputStream(f, false)) {
+                    fos.write(data);
+                    written = true;
+                } catch (Throwable ignored) {}
+            }
+            if (!written && ctx.getFilesDir() != null) {
+                File fallback = new File(ctx.getFilesDir(), "vspace_crash.txt");
+                try (FileOutputStream fos = new FileOutputStream(fallback, false)) {
+                    fos.write(data);
+                } catch (Throwable ignored) {}
             }
         } catch (Throwable ignored) {}
     }

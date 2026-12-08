@@ -1739,6 +1739,8 @@ public class FloatLogo extends Service {
             String luaLabel;
             if ("HOOKED_NETUTIL".equals(luaSt.status)) {
                 luaLabel = "HOOKED (Active)";
+            } else if ("ZERO_INJECT".equals(luaSt.status)) {
+                luaLabel = "Zero-Injection (VPN L3-L7)";
             } else if ("HOOKED_VM".equals(luaSt.status)) {
                 luaLabel = "VM Attached";
             } else if ("WAITING_LIB".equals(luaSt.status)) {

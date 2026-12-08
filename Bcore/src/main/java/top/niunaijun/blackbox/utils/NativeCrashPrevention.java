@@ -2,6 +2,7 @@ package top.niunaijun.blackbox.utils;
 
 import android.content.Context;
 import android.os.Build;
+import android.os.Looper;
 import android.os.Process;
 import android.system.Os;
 import android.system.StructStat;
@@ -23,6 +24,7 @@ import top.niunaijun.blackbox.fake.service.ClassLoaderProxy;
 public class NativeCrashPrevention {
     private static final String TAG = "NativeCrashPrevention";
     private static boolean sIsInitialized = false;
+    private static Thread.UncaughtExceptionHandler sPreviousHandler = null;
     
     
     private static final Map<String, PreventionResult> sPreventionCache = new HashMap<>();
@@ -92,7 +94,7 @@ public class NativeCrashPrevention {
             
             Slog.d(TAG, "Signal handlers prepared (requires native implementation)");
             
-            
+            sPreviousHandler = Thread.getDefaultUncaughtExceptionHandler();
             Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
                 @Override
                 public void uncaughtException(Thread thread, Throwable throwable) {
@@ -113,8 +115,8 @@ public class NativeCrashPrevention {
             
             Slog.w(TAG, "Native crash detected in thread: " + threadName + " - " + errorMessage);
             
-            
-            if (isNativeCrash(throwable)) {
+            boolean isMainThread = (Looper.getMainLooper() != null && thread == Looper.getMainLooper().getThread());
+            if (!isMainThread && isNativeCrash(throwable)) {
                 Slog.w(TAG, "Native crash confirmed, attempting recovery");
                 
                 
@@ -128,14 +130,17 @@ public class NativeCrashPrevention {
                 }
             }
             
-            
-            Thread.UncaughtExceptionHandler originalHandler = getOriginalExceptionHandler();
-            if (originalHandler != null) {
-                originalHandler.uncaughtException(thread, throwable);
+            if (sPreviousHandler != null) {
+                sPreviousHandler.uncaughtException(thread, throwable);
+            } else {
+                Process.killProcess(Process.myPid());
+                System.exit(10);
             }
             
         } catch (Exception e) {
             Slog.e(TAG, "Error handling native crash: " + e.getMessage());
+            Process.killProcess(Process.myPid());
+            System.exit(10);
         }
     }
     

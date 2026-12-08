@@ -135,6 +135,9 @@ public final class VirtualSpaceManager {
 
     public static ActionResult cloneToVirtualSpace(Context ctx, String pkg) {
         if (!isEngineAvailable()) {
+            CryonexApplication.ensureVirtualEngineReady(ctx);
+        }
+        if (!isEngineAvailable()) {
             String err = CryonexApplication.virtualEngineError;
             String detail = (err != null && !err.isEmpty()) ? (" (" + err + ")") : "";
             return new ActionResult(false, "Virtual Space engine not initialized" + detail);
@@ -160,6 +163,9 @@ public final class VirtualSpaceManager {
     }
 
     public static ActionResult launchInVirtualSpace(Context ctx, String pkg) {
+        if (!isEngineAvailable()) {
+            CryonexApplication.ensureVirtualEngineReady(ctx);
+        }
         if (!isEngineAvailable()) {
             String err = CryonexApplication.virtualEngineError;
             String detail = (err != null && !err.isEmpty()) ? (" (" + err + ")") : "";
@@ -196,12 +202,22 @@ public final class VirtualSpaceManager {
                 //noinspection ResultOfMethodCallIgnored
                 f.delete();
             }
+            if (ctx != null && ctx.getFilesDir() != null) {
+                File fb = new File(ctx.getFilesDir(), "vspace_crash.txt");
+                if (fb.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    fb.delete();
+                }
+            }
         } catch (Throwable ignored) {}
     }
 
     public static String readLastCrashLog(Context ctx) {
         try {
             File f = CryonexApplication.getCrashLogFile(ctx);
+            if ((f == null || !f.exists() || f.length() == 0) && ctx != null && ctx.getFilesDir() != null) {
+                f = new File(ctx.getFilesDir(), "vspace_crash.txt");
+            }
             if (f == null || !f.exists() || f.length() == 0) return "";
             byte[] buf = new byte[(int) Math.min(f.length(), 8192)];
             try (java.io.FileInputStream fis = new java.io.FileInputStream(f)) {

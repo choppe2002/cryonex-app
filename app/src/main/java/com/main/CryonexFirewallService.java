@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -121,6 +122,13 @@ public class CryonexFirewallService extends VpnService {
 
     private final ConcurrentHashMap<String, TcpSession> tcpSessions = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, UdpSession> udpSessions = new ConcurrentHashMap<>();
+    private final ConcurrentLinkedQueue<Runnable> pendingRegistrations = new ConcurrentLinkedQueue<>();
+
+    private void enqueueNioTask(Selector sel, Runnable task) {
+        if (sel == null || !sel.isOpen() || task == null) return;
+        pendingRegistrations.offer(task);
+        sel.wakeup();
+    }
 
     private static final class TcpSession {
         final String key;
@@ -324,6 +332,7 @@ public class CryonexFirewallService extends VpnService {
             closeUdpSession(u);
         }
         udpSessions.clear();
+        pendingRegistrations.clear();
 
         if (vpnInterface != null) {
             try { vpnInterface.close(); } catch (Throwable ignored) {}
@@ -481,11 +490,23 @@ public class CryonexFirewallService extends VpnService {
                         sendTcpPacket(dstIp, dstPort, srcIp, srcPort, session.mySeq, session.clientNextSeq,
                                 FLAG_SYN | FLAG_ACK, null, 0, 0);
                         session.mySeq = (session.mySeq + 1L) & 0xFFFFFFFFL;
-                        sel.wakeup();
-                        ch.register(sel, SelectionKey.OP_READ, session);
+                        final TcpSession regSession = session;
+                        enqueueNioTask(sel, () -> {
+                            try {
+                                if (ch.isOpen() && sel.isOpen() && !regSession.closed) {
+                                    ch.register(sel, SelectionKey.OP_READ, regSession);
+                                }
+                            } catch (Throwable ignored) {}
+                        });
                     } else {
-                        sel.wakeup();
-                        ch.register(sel, SelectionKey.OP_CONNECT, session);
+                        final TcpSession regSession = session;
+                        enqueueNioTask(sel, () -> {
+                            try {
+                                if (ch.isOpen() && sel.isOpen() && !regSession.closed) {
+                                    ch.register(sel, SelectionKey.OP_CONNECT, regSession);
+                                }
+                            } catch (Throwable ignored) {}
+                        });
                     }
                 }
             } catch (Throwable t) {
@@ -629,8 +650,14 @@ public class CryonexFirewallService extends VpnService {
                 udpSessions.put(key, session);
                 Selector sel = selector;
                 if (sel != null && sel.isOpen()) {
-                    sel.wakeup();
-                    dc.register(sel, SelectionKey.OP_READ, session);
+                    final UdpSession regSession = session;
+                    enqueueNioTask(sel, () -> {
+                        try {
+                            if (dc.isOpen() && sel.isOpen()) {
+                                dc.register(sel, SelectionKey.OP_READ, regSession);
+                            }
+                        } catch (Throwable ignored) {}
+                    });
                 }
             }
             session.lastActiveMs = System.currentTimeMillis();
@@ -646,12 +673,17 @@ public class CryonexFirewallService extends VpnService {
 
     private void runNioLoop() {
         ByteBuffer readBuf = ByteBuffer.allocate(TCP_MSS);
+        ByteBuffer udpReadBuf = ByteBuffer.allocate(4096);
         long lastSweep = System.currentTimeMillis();
 
         while (!stopping) {
             Selector sel = selector;
             if (sel == null || !sel.isOpen()) break;
             try {
+                Runnable task;
+                while ((task = pendingRegistrations.poll()) != null) {
+                    task.run();
+                }
                 int ready = sel.select(250);
                 if (ready > 0) {
                     Iterator<SelectionKey> it = sel.selectedKeys().iterator();
@@ -663,7 +695,7 @@ public class CryonexFirewallService extends VpnService {
                         if (att instanceof TcpSession) {
                             processTcpKey(sk, (TcpSession) att, readBuf);
                         } else if (att instanceof UdpSession) {
-                            processUdpKey(sk, (UdpSession) att, readBuf);
+                            processUdpKey(sk, (UdpSession) att, udpReadBuf);
                         }
                     }
                 }

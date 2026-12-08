@@ -2,6 +2,8 @@ package top.niunaijun.blackbox.utils;
 
 import android.content.Context;
 import android.content.ContextWrapper;
+import android.os.Looper;
+import android.os.Process;
 import android.util.Log;
 import android.app.Application;
 
@@ -44,39 +46,37 @@ public class SimpleCrashFix {
             Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
                 @Override
                 public void uncaughtException(Thread thread, Throwable throwable) {
-                    
-                    if (isNullContextCrash(throwable)) {
-                        Slog.w(TAG, "Caught null context crash, preventing crash: " + throwable.getMessage());
-                        BlackBoxCore.get().sendLogs("CRASH DETECTED (Caught/NullContext): " + throwable.getMessage(), true);
-                        return; 
-                    }
+                    boolean isMainThread = (Looper.getMainLooper() != null && thread == Looper.getMainLooper().getThread());
+                    if (!isMainThread) {
+                        if (isNullContextCrash(throwable)) {
+                            Slog.w(TAG, "Caught null context crash, preventing crash: " + throwable.getMessage());
+                            BlackBoxCore.get().sendLogs("CRASH DETECTED (Caught/NullContext): " + throwable.getMessage(), true);
+                            return; 
+                        }
 
-                    
-                    if (isGooglePlayServicesCrash(throwable)) {
-                        Slog.w(TAG, "Caught Google Play Services crash, preventing crash: " + throwable.getMessage());
-                        BlackBoxCore.get().sendLogs("CRASH DETECTED (Caught/GMS): " + throwable.getMessage(), true);
-                        return; 
-                    }
+                        if (isGooglePlayServicesCrash(throwable)) {
+                            Slog.w(TAG, "Caught Google Play Services crash, preventing crash: " + throwable.getMessage());
+                            BlackBoxCore.get().sendLogs("CRASH DETECTED (Caught/GMS): " + throwable.getMessage(), true);
+                            return; 
+                        }
 
-                    
-                    if (isWebViewCrash(throwable)) {
-                        Slog.w(TAG, "Caught WebView crash, preventing crash: " + throwable.getMessage());
-                        BlackBoxCore.get().sendLogs("CRASH DETECTED (Caught/WebView): " + throwable.getMessage(), true);
-                        return; 
-                    }
+                        if (isWebViewCrash(throwable)) {
+                            Slog.w(TAG, "Caught WebView crash, preventing crash: " + throwable.getMessage());
+                            BlackBoxCore.get().sendLogs("CRASH DETECTED (Caught/WebView): " + throwable.getMessage(), true);
+                            return; 
+                        }
 
-                    
-                    if (isAttributionSourceCrash(throwable)) {
-                        Slog.w(TAG, "Caught AttributionSource crash, preventing crash: " + throwable.getMessage());
-                        BlackBoxCore.get().sendLogs("CRASH DETECTED (Caught/Attribution): " + throwable.getMessage(), true);
-                        return; 
-                    }
+                        if (isAttributionSourceCrash(throwable)) {
+                            Slog.w(TAG, "Caught AttributionSource crash, preventing crash: " + throwable.getMessage());
+                            BlackBoxCore.get().sendLogs("CRASH DETECTED (Caught/Attribution): " + throwable.getMessage(), true);
+                            return; 
+                        }
 
-                    
-                    if (isSocialMediaAppCrash(throwable)) {
-                        Slog.w(TAG, "Caught social media app crash, preventing crash: " + throwable.getMessage());
-                        BlackBoxCore.get().sendLogs("CRASH DETECTED (Caught/SocialMedia): " + throwable.getMessage(), true);
-                        return; 
+                        if (isSocialMediaAppCrash(throwable)) {
+                            Slog.w(TAG, "Caught social media app crash, preventing crash: " + throwable.getMessage());
+                            BlackBoxCore.get().sendLogs("CRASH DETECTED (Caught/SocialMedia): " + throwable.getMessage(), true);
+                            return; 
+                        }
                     }
 
                     
@@ -88,8 +88,11 @@ public class SimpleCrashFix {
                     }
 
                     
-                    if (currentHandler != null) {
+                    if (currentHandler != null && currentHandler != this) {
                         currentHandler.uncaughtException(thread, throwable);
+                    } else {
+                        Process.killProcess(Process.myPid());
+                        System.exit(10);
                     }
                 }
             });

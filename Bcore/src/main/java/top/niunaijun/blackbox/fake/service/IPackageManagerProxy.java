@@ -129,7 +129,11 @@ public class IPackageManagerProxy extends BinderInvocationStub {
     private static boolean isHiddenHostOrToolPkg(String pkg) {
         if (pkg == null || pkg.isEmpty()) return false;
         String host = BlackBoxCore.getHostPkg();
-        if (host != null && !host.isEmpty() && host.equals(pkg)) return true;
+        if (host != null && !host.isEmpty() && host.equals(pkg)) {
+            // Only hide host package after BActivityThread has finished host bindApplication
+            // and bound the virtual guest app; otherwise ActivityThread.handleBindApplication crashes with NPE.
+            return BActivityThread.currentActivityThread().isInit();
+        }
         return "org.frknkrc44.hma_oss".equals(pkg)
                 || "com.topjohnwu.magisk".equals(pkg)
                 || "me.weishu.kernelsu".equals(pkg)
@@ -143,6 +147,10 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             String packageName = (String) args[0];
             int flags = MethodParameterUtils.toInt(args[1]);
+            if (!BActivityThread.currentActivityThread().isInit()
+                    && packageName != null && packageName.equals(BlackBoxCore.getHostPkg())) {
+                return method.invoke(who, args);
+            }
             if (isHiddenHostOrToolPkg(packageName)) {
                 return null;
             }
@@ -293,6 +301,10 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             String packageName = (String) args[0];
 
             int flags = MethodParameterUtils.toInt(args[1]);
+            if (!BActivityThread.currentActivityThread().isInit()
+                    && packageName != null && packageName.equals(BlackBoxCore.getHostPkg())) {
+                return method.invoke(who, args);
+            }
             if (isHiddenHostOrToolPkg(packageName)) {
                 return null;
             }
@@ -370,6 +382,9 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             int uid = (Integer) args[0];
             if (uid == BlackBoxCore.getHostUid()) {
+                if (BActivityThread.getAppConfig() == null) {
+                    return method.invoke(who, args);
+                }
                 args[0] = BActivityThread.getBUid();
                 uid = (int) args[0];
             }

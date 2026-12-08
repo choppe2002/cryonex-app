@@ -183,7 +183,7 @@ int maybeInterceptProcOpen(int rawFd, const char *path, int flags) {
     if (rawFd < 0 || !path || !IO::isIdentityReady()) return rawFd;
     if ((flags & O_ACCMODE) != O_RDONLY) return rawFd;
 
-    bool isMaps = isProcTargetPath(path, "maps") || isProcTargetPath(path, "smaps") ||
+    bool isMaps = isProcTargetPath(path, "maps") ||
                   isProcTargetPath(path, "mounts") || isProcTargetPath(path, "mountinfo");
     bool isStatus = isProcTargetPath(path, "status");
     if (!isMaps && !isStatus) return rawFd;

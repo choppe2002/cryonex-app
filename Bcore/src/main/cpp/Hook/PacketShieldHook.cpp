@@ -852,6 +852,8 @@ void PacketShieldHook::init() {
         return;
     }
 
-    ALOGD("PacketShield: starting Lua VM watcher for guest '%s'", guestPkg.c_str());
-    std::thread(watcherThreadMain).detach();
+    // Zero-injection safety: never DobbyHook .text inside libUE4.so (prevents SI_TKILL / integrity hang).
+    // Non-Root protection runs externally at Layer 3/4/6/7 via CryonexFirewallService (VPN).
+    ALOGD("PacketShield: zero-injection mode active for guest '%s' (no libUE4 .text patch)", guestPkg.c_str());
+    setStatus("ZERO_INJECT", "vpn_l3_l7");
 }

@@ -7,6 +7,7 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 
 import java.io.File;
 import java.io.FileWriter;
@@ -43,6 +44,7 @@ public class CrashMonitor {
     
     private static boolean sIsMonitoring = false;
     private static Handler sMainHandler;
+    private static Thread.UncaughtExceptionHandler sPreviousHandler;
     
     
     public static class CrashInfo {
@@ -136,11 +138,23 @@ public class CrashMonitor {
     
     private static void installGlobalCrashHandlers() {
         try {
-            
+            final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+            sPreviousHandler = prev;
             Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
                 @Override
                 public void uncaughtException(Thread thread, Throwable throwable) {
-                    handleCrash("JavaException", thread, throwable);
+                    boolean recovered = handleCrash("JavaException", thread, throwable);
+                    boolean isMainThread = (Looper.getMainLooper() != null && thread == Looper.getMainLooper().getThread());
+                    // Never swallow a Main-Thread or unrecovered fatal crash: returning from uncaughtException
+                    // exits Looper.loop() while leaving a zombie black-screen window until ANR.
+                    if (isMainThread || !recovered) {
+                        if (sPreviousHandler != null && sPreviousHandler != this) {
+                            sPreviousHandler.uncaughtException(thread, throwable);
+                        } else {
+                            Process.killProcess(Process.myPid());
+                            System.exit(10);
+                        }
+                    }
                 }
             });
             
@@ -215,7 +229,8 @@ public class CrashMonitor {
     }
     
     
-    public static void handleCrash(String crashType, Thread thread, Throwable throwable) {
+    public static boolean handleCrash(String crashType, Thread thread, Throwable throwable) {
+        boolean recovered = false;
         try {
             sTotalCrashes.incrementAndGet();
             
@@ -237,7 +252,8 @@ public class CrashMonitor {
             sCrashHistory.put(crashKey, crashInfo);
             
             
-            boolean recovered = attemptCrashRecovery(crashInfo);
+            boolean isMainThread = (Looper.getMainLooper() != null && thread == Looper.getMainLooper().getThread());
+            recovered = !isMainThread && attemptCrashRecovery(crashInfo);
             
             if (recovered) {
                 sRecoveredCrashes.incrementAndGet();
@@ -255,6 +271,7 @@ public class CrashMonitor {
         } catch (Exception e) {
             Slog.e(TAG, "Error handling crash: " + e.getMessage());
         }
+        return recovered;
     }
     
     

@@ -15,15 +15,6 @@ static bool hideXposedClass = false;
 HOOK_JNI(jobject, findLoadedClass, JNIEnv *env, jobject obj, jobject class_loader, jstring name) {
     const char * nameC = env->GetStringUTFChars(name, JNI_FALSE);
 
-    if (IO::isIdentityReady()) {
-        if (strstr(nameC, "top/niunaijun/blackbox") ||
-            strstr(nameC, "top.niunaijun.blackbox") ||
-            strstr(nameC, "com/cryonex/") ||
-            strstr(nameC, "com.cryonex.")) {
-            env->ReleaseStringUTFChars(name, nameC);
-            return nullptr;
-        }
-    }
     if (hideXposedClass) {
         if (strstr(nameC, "de/robv/android/xposed/") ||
             strstr(nameC, "me/weishu/epic") ||

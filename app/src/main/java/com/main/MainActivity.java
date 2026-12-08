@@ -247,7 +247,7 @@ public class MainActivity extends AppCompatActivity {
             }
             selectedMode = requested;
             if (selectedMode == CryonexConfig.MODE_VM) {
-                CryonexApplication.ensureVirtualEngineReady(this);
+                new Thread(() -> CryonexApplication.ensureVirtualEngineReady(getApplicationContext()), "cx-bcore-init").start();
             }
             CryonexConfig.execMode = selectedMode;
             CryonexConfig.save(this);
@@ -984,6 +984,8 @@ public class MainActivity extends AppCompatActivity {
         String luaLabel;
         if ("HOOKED_NETUTIL".equals(luaSt.status)) {
             luaLabel = "Lua: HOOKED";
+        } else if ("ZERO_INJECT".equals(luaSt.status)) {
+            luaLabel = "VPN L3-L7 (Zero-Injection)";
         } else if ("HOOKED_VM".equals(luaSt.status)) {
             luaLabel = "Lua: VM Attached";
         } else if ("WAITING_LIB".equals(luaSt.status)) {
