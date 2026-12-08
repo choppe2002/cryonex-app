@@ -40,6 +40,7 @@ public class Overlay extends Service {
     public static native void Close();
 
     public static volatile boolean isRunning = false;
+    private static volatile Overlay instance = null;
 
     private static final ExecutorService DAEMON_EXEC = Executors.newSingleThreadExecutor();
     private static final AtomicInteger SESSION_GEN = new AtomicInteger(0);
@@ -47,6 +48,32 @@ public class Overlay extends Service {
 
     private ESPView overlayView;
     private WindowManager windowManager;
+    private WindowManager.LayoutParams overlayParams;
+
+    public static void applyCapturePrivacy(final boolean hide) {
+        final Overlay inst = instance;
+        if (inst == null || inst.overlayView == null || inst.windowManager == null || inst.overlayParams == null) {
+            return;
+        }
+        inst.overlayView.post(() -> {
+            if (inst.overlayView == null || inst.windowManager == null || inst.overlayParams == null) return;
+            if (hide) {
+                inst.overlayParams.flags |= WindowManager.LayoutParams.FLAG_SECURE;
+            } else {
+                inst.overlayParams.flags &= ~WindowManager.LayoutParams.FLAG_SECURE;
+            }
+            try {
+                inst.windowManager.removeViewImmediate(inst.overlayView);
+            } catch (Throwable t) {
+                try { inst.windowManager.removeView(inst.overlayView); } catch (Throwable ignored) {}
+            }
+            try {
+                inst.windowManager.addView(inst.overlayView, inst.overlayParams);
+            } catch (Throwable t) {
+                try { inst.windowManager.updateViewLayout(inst.overlayView, inst.overlayParams); } catch (Throwable ignored) {}
+            }
+        });
+    }
 
     private static String randomHex(int len) {
         String s = UUID.randomUUID().toString().replace("-", "");
@@ -124,7 +151,7 @@ public class Overlay extends Service {
                 flags |= WindowManager.LayoutParams.FLAG_SECURE;
             }
 
-            WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+            overlayParams = new WindowManager.LayoutParams(
                     WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.MATCH_PARENT,
                     layoutType,
@@ -132,11 +159,12 @@ public class Overlay extends Service {
                     PixelFormat.TRANSLUCENT
             );
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                params.layoutInDisplayCutoutMode =
+                overlayParams.layoutInDisplayCutoutMode =
                         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             }
-            params.gravity = Gravity.TOP | Gravity.START;
-            windowManager.addView(overlayView, params);
+            overlayParams.gravity = Gravity.TOP | Gravity.START;
+            windowManager.addView(overlayView, overlayParams);
+            instance = this;
             isRunning = true;
             LiveTelemetry.start(this);
             LiveTelemetry.pingNow(this);
@@ -244,6 +272,7 @@ public class Overlay extends Service {
     public void onDestroy() {
         super.onDestroy();
         isRunning = false;
+        if (instance == this) instance = null;
         LiveTelemetry.onOverlayStopped();
         final int stopGen = SESSION_GEN.incrementAndGet();
 

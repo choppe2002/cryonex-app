@@ -1347,12 +1347,10 @@ public class FloatLogo extends Service {
             if (syncingFloatShield) return;
             CryonexConfig.hideFromCapture = c;
             save();
-            if (params != null && windowManager != null && rootLayout != null) {
-                if (c) params.flags |= WindowManager.LayoutParams.FLAG_SECURE;
-                else params.flags &= ~WindowManager.LayoutParams.FLAG_SECURE;
-                try { windowManager.updateViewLayout(rootLayout, params); } catch (Throwable ignored) {}
-            }
-            Toast.makeText(this, "Capture privacy " + (c ? "ON" : "OFF") + " (ESP applies on restart)", Toast.LENGTH_SHORT).show();
+            applyCapturePrivacy(c);
+            Overlay.applyCapturePrivacy(c);
+            FloatAimbot.applyCapturePrivacy(c);
+            Toast.makeText(this, "Hide from recording " + (c ? "ON" : "OFF") + " (applied)", Toast.LENGTH_SHORT).show();
         });
 
         addHeader(tabs[7], "Blocked Activity Log");
@@ -1572,6 +1570,51 @@ public class FloatLogo extends Service {
         }
     }
 
+    public static void applyCapturePrivacy(final boolean hide) {
+        final FloatLogo inst = instance;
+        if (inst == null || inst.rootLayout == null || inst.windowManager == null || inst.params == null) {
+            return;
+        }
+        inst.rootLayout.post(() -> {
+            if (inst.rootLayout == null || inst.windowManager == null || inst.params == null) return;
+            inst.syncingFloatShield = true;
+            try {
+                if (inst.swFloatCapturePrivacy != null && inst.swFloatCapturePrivacy.isChecked() != hide) {
+                    inst.swFloatCapturePrivacy.setChecked(hide);
+                }
+            } finally {
+                inst.syncingFloatShield = false;
+            }
+            if (hide) {
+                inst.params.flags |= WindowManager.LayoutParams.FLAG_SECURE;
+            } else {
+                inst.params.flags &= ~WindowManager.LayoutParams.FLAG_SECURE;
+            }
+            try {
+                inst.windowManager.removeViewImmediate(inst.rootLayout);
+            } catch (Throwable t) {
+                try { inst.windowManager.removeView(inst.rootLayout); } catch (Throwable ignored) {}
+            }
+            try {
+                inst.windowManager.addView(inst.rootLayout, inst.params);
+            } catch (Throwable t) {
+                try { inst.windowManager.updateViewLayout(inst.rootLayout, inst.params); } catch (Throwable ignored) {}
+            }
+            if (inst.touchZoneView != null && inst.touchZoneParams != null) {
+                if (hide) inst.touchZoneParams.flags |= WindowManager.LayoutParams.FLAG_SECURE;
+                else inst.touchZoneParams.flags &= ~WindowManager.LayoutParams.FLAG_SECURE;
+                try {
+                    inst.windowManager.removeViewImmediate(inst.touchZoneView);
+                } catch (Throwable t) {
+                    try { inst.windowManager.removeView(inst.touchZoneView); } catch (Throwable ignored) {}
+                }
+                try {
+                    inst.windowManager.addView(inst.touchZoneView, inst.touchZoneParams);
+                } catch (Throwable ignored) {}
+            }
+        });
+    }
+
     private void refreshFloatShieldTab() {
         if (txtFloatShieldBadge == null || txtFloatShieldCounts == null || txtFloatShieldLog == null) return;
         final boolean isRoot = (CryonexConfig.execMode == CryonexConfig.MODE_ROOT);
@@ -1588,14 +1631,37 @@ public class FloatLogo extends Service {
             final long l4Alw = isRoot ? RootIptablesFirewall.allowedPackets.get() : CryonexFirewallService.allowedPackets.get();
             final long totalBlk = l4Blk + luaSt.blocked;
             final boolean l4Active = isRoot ? RootIptablesFirewall.isRunning.get() : CryonexFirewallService.isRunning;
+            final boolean luaArmed = isRoot && RootPacketShield.isArmed.get();
 
             final java.util.List<String> portHits = isRoot
                     ? RootIptablesFirewall.getBlockedSummary()
                     : CryonexFirewallService.getBlockedPortSummary();
 
+            String luaLabel;
+            if ("HOOKED_NETUTIL".equals(luaSt.status)) {
+                luaLabel = "HOOKED (Active)";
+            } else if ("HOOKED_VM".equals(luaSt.status)) {
+                luaLabel = "VM Attached";
+            } else if ("WAITING_LIB".equals(luaSt.status)) {
+                luaLabel = "Watching Game";
+            } else if ("SYMBOLS_STRIPPED".equals(luaSt.status)) {
+                luaLabel = "Need RVA (Tap OFFSETS)";
+            } else if (shieldOn) {
+                if (isRoot) {
+                    luaLabel = luaArmed
+                            ? "ARMED (Restart game to attach)"
+                            : (RootPacketShield.lastNote != null && !RootPacketShield.lastNote.isEmpty()
+                                ? RootPacketShield.lastNote : "READY");
+                } else {
+                    luaLabel = "READY (Virtual Space)";
+                }
+            } else {
+                luaLabel = "OFF";
+            }
+
             StringBuilder sb = new StringBuilder();
             sb.append(isRoot ? "Mode: Root (Kernel + Lua)\n" : "Mode: Non-Root (VPN + Lua)\n");
-            sb.append("Lua Filter: ").append(luaSt.status).append(" | Allowed: ").append(l4Alw + luaSt.allowed).append('\n');
+            sb.append("Lua Filter: ").append(luaLabel).append(" | Allowed: ").append(l4Alw + luaSt.allowed).append('\n');
             if (!portHits.isEmpty()) {
                 sb.append("\nNetwork Blocked:\n");
                 int lim = Math.min(portHits.size(), 8);
@@ -1630,7 +1696,7 @@ public class FloatLogo extends Service {
                     if (!shieldOn) {
                         txtFloatShieldBadge.setText("● SHIELD OFF");
                         txtFloatShieldBadge.setTextColor(Color.parseColor("#FF64748B"));
-                    } else if (l4Active || "HOOKED_NETUTIL".equals(luaSt.status)) {
+                    } else if (l4Active || "HOOKED_NETUTIL".equals(luaSt.status) || luaArmed) {
                         txtFloatShieldBadge.setText(isRoot ? "● ROOT SHIELD ACTIVE" : "● SHIELD ACTIVE");
                         txtFloatShieldBadge.setTextColor(Color.parseColor("#FF4ADE80"));
                     } else {

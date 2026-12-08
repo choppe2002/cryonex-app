@@ -289,6 +289,39 @@
     </div>
   </div>
 
+  <!-- OTA Remote Shield Rules Panel -->
+  <div class="panel">
+    <div class="panel-head">
+      <div class="panel-title">Cryonex Shield OTA Rules (Live Sync)</div>
+      <span class="pill" id="shieldRulesVerPill">Rules v1</span>
+    </div>
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(230px, 1fr)); gap:12px;">
+      <div>
+        <label>Blocked Domains (L6 SNI / L7 DNS, one per line)</label>
+        <textarea id="srDomains" rows="5" style="width:100%; background:#0a1020; color:#e2e8f0; border:1px solid #1e2d4a; border-radius:8px; padding:8px; font-family:monospace; font-size:12px;"></textarea>
+      </div>
+      <div>
+        <label>Blocked IPs / CIDRs (L3, one per line)</label>
+        <textarea id="srIps" rows="5" placeholder="e.g. 101.226.0.0/16" style="width:100%; background:#0a1020; color:#e2e8f0; border:1px solid #1e2d4a; border-radius:8px; padding:8px; font-family:monospace; font-size:12px;"></textarea>
+      </div>
+      <div>
+        <label>Blocked Lua Packets (L7 NetUtil, one per line)</label>
+        <textarea id="srLua" rows="5" style="width:100%; background:#0a1020; color:#e2e8f0; border:1px solid #1e2d4a; border-radius:8px; padding:8px; font-family:monospace; font-size:12px;"></textarea>
+      </div>
+      <div>
+        <label>Deny TCP Ports (comma-separated)</label>
+        <input id="srTcpPorts" type="text" placeholder="600, 8085, 8086, 9999" style="margin-bottom:8px;" />
+        <label>Deny UDP Ports (comma-separated)</label>
+        <input id="srUdpPorts" type="text" placeholder="e.g. 8085, 9999" style="margin-bottom:10px;" />
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:12.5px; color:#e2e8f0;">
+          <input id="srDotQuic" type="checkbox" style="width:auto;" />
+          Force DoT (853) &amp; QUIC (UDP/443) Guard
+        </label>
+        <button class="btn btn-primary" style="width:100%; margin-top:10px;" onclick="saveShieldRulesOta()">☁ PUSH SHIELD RULES OTA</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Database Backup & Restore Panel -->
   <div class="panel">
     <div class="panel-head">
@@ -734,6 +767,48 @@ function renderAppConfig(cfg) {
 async function loadAppConfig() {
   const { data } = await api('/admin/api/app-config');
   if (data.ok && data.config) renderAppConfig(data.config);
+  if (data.ok && data.shield_rules) renderShieldRules(data.shield_rules);
+}
+
+function renderShieldRules(sr) {
+  if (!sr) return;
+  const pill = document.getElementById('shieldRulesVerPill');
+  if (pill) pill.textContent = 'Rules v' + (sr.version || 1);
+  const elDom = document.getElementById('srDomains');
+  const elIp = document.getElementById('srIps');
+  const elLua = document.getElementById('srLua');
+  const elTcp = document.getElementById('srTcpPorts');
+  const elUdp = document.getElementById('srUdpPorts');
+  const elDq = document.getElementById('srDotQuic');
+  if (elDom && document.activeElement !== elDom) elDom.value = (sr.domains || []).join('\n');
+  if (elIp && document.activeElement !== elIp) elIp.value = (sr.ips || []).join('\n');
+  if (elLua && document.activeElement !== elLua) elLua.value = (sr.lua_packets || []).join('\n');
+  if (elTcp && document.activeElement !== elTcp) elTcp.value = (sr.deny_tcp_ports || []).join(', ');
+  if (elUdp && document.activeElement !== elUdp) elUdp.value = (sr.deny_udp_ports || []).join(', ');
+  if (elDq) elDq.checked = !!sr.force_dot_quic;
+}
+
+async function saveShieldRulesOta() {
+  const splitLines = id => document.getElementById(id).value.split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
+  const splitPorts = id => document.getElementById(id).value.split(/[\n,\s]+/).map(s => parseInt(s.trim(), 10)).filter(n => !isNaN(n) && n >= 1 && n <= 65535);
+  const body = {
+    domains: splitLines('srDomains'),
+    ips: splitLines('srIps'),
+    lua_packets: splitLines('srLua'),
+    deny_tcp_ports: splitPorts('srTcpPorts'),
+    deny_udp_ports: splitPorts('srUdpPorts'),
+    force_dot_quic: !!document.getElementById('srDotQuic').checked
+  };
+  const { data } = await api('/admin/api/shield-rules', {
+    method: 'POST',
+    body: JSON.stringify(body)
+  });
+  if (data.ok && data.shield_rules) {
+    renderShieldRules(data.shield_rules);
+    toast(data.message || 'OTA Shield Rules pushed!');
+  } else {
+    toast(data.message || 'Failed to push shield rules', true);
+  }
 }
 
 async function toggleAppConfig(key) {

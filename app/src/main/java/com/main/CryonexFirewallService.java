@@ -105,6 +105,9 @@ public class CryonexFirewallService extends VpnService {
     }
 
     private volatile boolean stopping = false;
+    private volatile boolean blockDotQuic = false;
+    private volatile boolean ipv6GuardActive = false;
+    private volatile boolean lastIncludeSelf = false;
     private volatile List<FirewallRuleStore.PortRule> activeRules = new ArrayList<>();
     private volatile List<ShieldRulesStore.CidrRule> activeBlockedIps = new ArrayList<>();
     private volatile List<String> activeBlockedDomains = new ArrayList<>();
@@ -174,11 +177,21 @@ public class CryonexFirewallService extends VpnService {
         activeRules = FirewallRuleStore.loadRules(this);
         activeBlockedIps = ShieldRulesStore.compileIpv4Cidrs(ShieldRulesStore.loadBlockedIps(this));
         activeBlockedDomains = ShieldRulesStore.loadBlockedDomains(this);
+        CryonexConfig.load(this);
+        blockDotQuic = CryonexConfig.shieldBlockDotQuic
+                || CryonexConfig.shieldProfile == CryonexConfig.SHIELD_PROFILE_STRICT;
+        boolean wantIpv6Guard = CryonexConfig.shieldBlockIpv6Leak
+                || CryonexConfig.shieldProfile == CryonexConfig.SHIELD_PROFILE_STRICT;
         if (ACTION_RELOAD_RULES.equals(action) && isRunning) {
-            updateNotification();
+            if (wantIpv6Guard != ipv6GuardActive) {
+                startVpn(lastIncludeSelf);
+            } else {
+                updateNotification();
+            }
             return START_STICKY;
         }
         boolean includeSelf = intent != null && intent.getBooleanExtra(EXTRA_INCLUDE_SELF, false);
+        lastIncludeSelf = includeSelf;
         startForegroundCompat();
         startVpn(includeSelf);
         return START_STICKY;
@@ -241,6 +254,19 @@ public class CryonexFirewallService extends VpnService {
             builder.setMtu(MTU);
             builder.addAddress("10.215.173.1", 32);
             builder.addRoute("0.0.0.0", 0);
+            boolean wantIpv6Guard = CryonexConfig.shieldBlockIpv6Leak
+                    || CryonexConfig.shieldProfile == CryonexConfig.SHIELD_PROFILE_STRICT;
+            if (wantIpv6Guard) {
+                try {
+                    builder.addAddress("fd00:1:fd00::1", 128);
+                    builder.addRoute("::", 0);
+                    ipv6GuardActive = true;
+                } catch (Throwable ignored) {
+                    ipv6GuardActive = false;
+                }
+            } else {
+                ipv6GuardActive = false;
+            }
             builder.addDnsServer("1.1.1.1");
             builder.addDnsServer("8.8.8.8");
 
@@ -355,6 +381,12 @@ public class CryonexFirewallService extends VpnService {
     private void handleIpPacket(byte[] buf, int len) {
         if (len < 20) return;
         int version = (buf[0] >> 4) & 0x0F;
+        if (version == 6) {
+            if (ipv6GuardActive) {
+                recordBlockedEvent("[L3 IPv6] Leak Blocked", "[L3 IPv6] Dropped IPv6 bypass packet (" + len + "B)");
+            }
+            return;
+        }
         if (version != 4) return; // IPv4 only
         int ihl = (buf[0] & 0x0F) * 4;
         if (ihl < 20 || len < ihl) return;
@@ -395,7 +427,16 @@ public class CryonexFirewallService extends VpnService {
             // Layer 3: IP / CIDR block check
             if (ShieldRulesStore.isIpv4Blocked(activeBlockedIps, dstIp)) {
                 String ipStr = formatIpv4(dstIp);
-                recordBlockedEvent("L3 IP " + ipStr, "L3 IP " + ipStr + ":" + dstPort);
+                String domTag = ShieldRulesStore.lookupDomainForIp(ipStr);
+                String label = domTag.isEmpty() ? ipStr : (ipStr + " (" + domTag + ")");
+                recordBlockedEvent("[L3 IP] " + label, "[L3 IP] " + label + ":" + dstPort);
+                sendTcpPacket(dstIp, dstPort, srcIp, srcPort, 0L, (seq + 1L) & 0xFFFFFFFFL,
+                        FLAG_RST | FLAG_ACK, null, 0, 0);
+                return;
+            }
+            // Layer 7: Optional Private DNS (DoT TCP/853) guard
+            if (blockDotQuic && dstPort == 853) {
+                recordBlockedEvent("[L7 DoT] TCP:853 (Private DNS)", "[L7 DoT] TCP:853 -> " + formatIpv4(dstIp));
                 sendTcpPacket(dstIp, dstPort, srcIp, srcPort, 0L, (seq + 1L) & 0xFFFFFFFFL,
                         FLAG_RST | FLAG_ACK, null, 0, 0);
                 return;
@@ -403,7 +444,10 @@ public class CryonexFirewallService extends VpnService {
             // Layer 4: TCP port check
             boolean allowed = FirewallRuleStore.isPortAllowed(activeRules, "tcp", dstPort, isWifiActive());
             if (!allowed) {
-                recordBlockedEvent("L4 TCP :" + dstPort, "L4 TCP :" + dstPort + " -> " + formatIpv4(dstIp));
+                String ipStr = formatIpv4(dstIp);
+                String domTag = ShieldRulesStore.lookupDomainForIp(ipStr);
+                String dstLbl = domTag.isEmpty() ? ipStr : (ipStr + " (" + domTag + ")");
+                recordBlockedEvent("[L4 TCP] :" + dstPort, "[L4 TCP] :" + dstPort + " -> " + dstLbl);
                 sendTcpPacket(dstIp, dstPort, srcIp, srcPort, 0L, (seq + 1L) & 0xFFFFFFFFL,
                         FLAG_RST | FLAG_ACK, null, 0, 0);
                 return;
@@ -467,13 +511,17 @@ public class CryonexFirewallService extends VpnService {
             // Layer 6: TLS ClientHello SNI inspection (blocks telemetry HTTPS domains without decrypting)
             if (dstPort == 443 || dstPort == 8443) {
                 String sni = ShieldRulesStore.extractTlsSni(buf, payloadOffset, payloadLen);
-                if (sni != null && ShieldRulesStore.isDomainBlocked(activeBlockedDomains, sni)) {
-                    recordBlockedEvent("L6 SNI " + sni, "L6 TLS SNI: " + sni + " (" + formatIpv4(dstIp) + ")");
-                    sendTcpPacket(dstIp, dstPort, srcIp, srcPort, session.mySeq, (seq + payloadLen) & 0xFFFFFFFFL,
-                            FLAG_RST | FLAG_ACK, null, 0, 0);
-                    tcpSessions.remove(key);
-                    closeTcpSession(session);
-                    return;
+                if (sni != null) {
+                    String ipStr = formatIpv4(dstIp);
+                    ShieldRulesStore.rememberIpDomain(ipStr, sni);
+                    if (ShieldRulesStore.isDomainBlocked(activeBlockedDomains, sni)) {
+                        recordBlockedEvent("[L6 SNI] " + sni, "[L6 SNI] " + sni + " (" + ipStr + ")");
+                        sendTcpPacket(dstIp, dstPort, srcIp, srcPort, session.mySeq, (seq + payloadLen) & 0xFFFFFFFFL,
+                                FLAG_RST | FLAG_ACK, null, 0, 0);
+                        tcpSessions.remove(key);
+                        closeTcpSession(session);
+                        return;
+                    }
                 }
             }
 
@@ -524,19 +572,32 @@ public class CryonexFirewallService extends VpnService {
         // Layer 3: IP / CIDR block check
         if (ShieldRulesStore.isIpv4Blocked(activeBlockedIps, dstIp)) {
             String ipStr = formatIpv4(dstIp);
-            recordBlockedEvent("L3 IP " + ipStr, "L3 UDP IP " + ipStr + ":" + dstPort);
+            String domTag = ShieldRulesStore.lookupDomainForIp(ipStr);
+            String label = domTag.isEmpty() ? ipStr : (ipStr + " (" + domTag + ")");
+            recordBlockedEvent("[L3 IP] " + label, "[L3 UDP] " + label + ":" + dstPort);
+            return;
+        }
+        // Layer 6: Optional QUIC (UDP/443) guard — forces fallback to TCP/443 for SNI inspection
+        if (blockDotQuic && dstPort == 443) {
+            String ipStr = formatIpv4(dstIp);
+            String domTag = ShieldRulesStore.lookupDomainForIp(ipStr);
+            String dstLbl = domTag.isEmpty() ? ipStr : (ipStr + " (" + domTag + ")");
+            recordBlockedEvent("[L6 QUIC] UDP:443 (HTTP/3)", "[L6 QUIC] UDP:443 -> " + dstLbl);
             return;
         }
         // Layer 4: UDP port rule check
         if (!FirewallRuleStore.isPortAllowed(activeRules, "udp", dstPort, isWifiActive())) {
-            recordBlockedEvent("L4 UDP :" + dstPort, "L4 UDP :" + dstPort + " -> " + formatIpv4(dstIp));
+            String ipStr = formatIpv4(dstIp);
+            String domTag = ShieldRulesStore.lookupDomainForIp(ipStr);
+            String dstLbl = domTag.isEmpty() ? ipStr : (ipStr + " (" + domTag + ")");
+            recordBlockedEvent("[L4 UDP] :" + dstPort, "[L4 UDP] :" + dstPort + " -> " + dstLbl);
             return;
         }
         // Layer 7: DNS query domain check (UDP/53) — return immediate NXDOMAIN to prevent client retry stalls
         if (dstPort == 53 && payloadLen >= 17) {
             String qname = ShieldRulesStore.extractDnsQueryName(buf, payloadOffset, payloadLen);
             if (qname != null && ShieldRulesStore.isDomainBlocked(activeBlockedDomains, qname)) {
-                recordBlockedEvent("L7 DNS " + qname, "L7 DNS: " + qname);
+                recordBlockedEvent("[L7 DNS] " + qname, "[L7 DNS] NXDOMAIN " + qname);
                 byte[] resp = new byte[payloadLen];
                 System.arraycopy(buf, payloadOffset, resp, 0, payloadLen);
                 // Set QR=1 (response), preserve RD, clear AA/TC, set RA=1 and RCODE=3 (NXDOMAIN)

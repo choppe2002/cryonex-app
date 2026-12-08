@@ -14,6 +14,19 @@ public final class CryonexConfig {
     public static final int MODE_ROOT    = 0;
     public static final int MODE_VM      = 1;
 
+    // Cryonex Shield preset profiles
+    public static final int SHIELD_PROFILE_BALANCED = 0;
+    public static final int SHIELD_PROFILE_STRICT   = 1;
+    public static final int SHIELD_PROFILE_CUSTOM   = 2;
+
+    public static String getShieldProfileLabel(int profile) {
+        switch (profile) {
+            case SHIELD_PROFILE_STRICT: return "STRICT";
+            case SHIELD_PROFILE_CUSTOM: return "CUSTOM";
+            default:                    return "BALANCED";
+        }
+    }
+
     // Target game clients (must match daemon/Offsets.h Offsets::GAME_* IDs)
     public static final int GAME_GLOBAL  = 0;
     public static final int GAME_FLASH   = 1;
@@ -117,6 +130,12 @@ public final class CryonexConfig {
     public static volatile boolean packetShieldEnabled = true;
     public static volatile boolean hideFromCapture = true;
     public static volatile boolean virtualSpaceAutoLaunch = true;
+    public static volatile int shieldProfile = SHIELD_PROFILE_BALANCED;
+    public static volatile boolean shieldBlockDotQuic = false;
+    public static volatile boolean shieldBlockIpv6Leak = false;
+    public static volatile boolean shieldAutoArm = true;
+    public static volatile boolean shieldAutoCleanOnStop = false;
+    public static volatile int remoteShieldRulesVersion = 0;
 
     // 7. UI Settings
     public static volatile boolean showHudTop = true;
@@ -266,6 +285,15 @@ public final class CryonexConfig {
         packetShieldEnabled = p.getBoolean("packetShieldEnabled", true);
         hideFromCapture = p.getBoolean("hideFromCapture", true);
         virtualSpaceAutoLaunch = p.getBoolean("virtualSpaceAutoLaunch", true);
+        shieldProfile = p.getInt("shieldProfile", SHIELD_PROFILE_BALANCED);
+        if (shieldProfile < SHIELD_PROFILE_BALANCED || shieldProfile > SHIELD_PROFILE_CUSTOM) {
+            shieldProfile = SHIELD_PROFILE_BALANCED;
+        }
+        shieldBlockDotQuic = p.getBoolean("shieldBlockDotQuic", shieldProfile == SHIELD_PROFILE_STRICT);
+        shieldBlockIpv6Leak = p.getBoolean("shieldBlockIpv6Leak", shieldProfile == SHIELD_PROFILE_STRICT);
+        shieldAutoArm = p.getBoolean("shieldAutoArm", true);
+        shieldAutoCleanOnStop = p.getBoolean("shieldAutoCleanOnStop", shieldProfile == SHIELD_PROFILE_STRICT);
+        remoteShieldRulesVersion = p.getInt("remoteShieldRulesVersion", 0);
 
         showHudTop = p.getBoolean("showHudTop", true);
         showFps = p.getBoolean("showFps", true);
@@ -367,6 +395,12 @@ public final class CryonexConfig {
                 .putBoolean("packetShieldEnabled", packetShieldEnabled)
                 .putBoolean("hideFromCapture", hideFromCapture)
                 .putBoolean("virtualSpaceAutoLaunch", virtualSpaceAutoLaunch)
+                .putInt("shieldProfile", shieldProfile)
+                .putBoolean("shieldBlockDotQuic", shieldBlockDotQuic)
+                .putBoolean("shieldBlockIpv6Leak", shieldBlockIpv6Leak)
+                .putBoolean("shieldAutoArm", shieldAutoArm)
+                .putBoolean("shieldAutoCleanOnStop", shieldAutoCleanOnStop)
+                .putInt("remoteShieldRulesVersion", remoteShieldRulesVersion)
                 .putBoolean("showHudTop", showHudTop)
                 .putBoolean("showFps", showFps)
                 .putBoolean("showCrosshair", showCrosshair)
@@ -473,6 +507,22 @@ public final class CryonexConfig {
         showVehicleStatus = true;
         showPassengerCount = true;
         save(ctx);
+    }
+
+    public static void applyShieldProfile(Context ctx, int profile) {
+        if (profile < SHIELD_PROFILE_BALANCED || profile > SHIELD_PROFILE_CUSTOM) {
+            profile = SHIELD_PROFILE_BALANCED;
+        }
+        shieldProfile = profile;
+        if (profile == SHIELD_PROFILE_BALANCED) {
+            shieldBlockDotQuic = false;
+            shieldBlockIpv6Leak = false;
+        } else if (profile == SHIELD_PROFILE_STRICT) {
+            shieldBlockDotQuic = true;
+            shieldBlockIpv6Leak = true;
+            shieldAutoCleanOnStop = true;
+        }
+        if (ctx != null) save(ctx);
     }
 
     public static void reset(Context ctx) {

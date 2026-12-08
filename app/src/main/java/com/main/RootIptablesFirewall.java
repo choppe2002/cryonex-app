@@ -3,14 +3,21 @@ package com.main;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.os.Build;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -38,9 +45,13 @@ public final class RootIptablesFirewall {
     public static volatile int activeUid = -1;
     public static volatile String lastError = "";
     public static volatile boolean hostsSinkholeActive = false;
+    public static volatile boolean dotQuicGuardActive = false;
+    public static volatile int resolvedFallbackIpCount = 0;
 
     private static final AtomicBoolean watchdogRunning = new AtomicBoolean(false);
+    private static final AtomicLong lastReapplyMs = new AtomicLong(0L);
     private static volatile Context watchdogCtx = null;
+    private static volatile ConnectivityManager.NetworkCallback activeNetCallback = null;
 
     private RootIptablesFirewall() {}
 
@@ -164,13 +175,14 @@ public final class RootIptablesFirewall {
                                             List<FirewallRuleStore.PortRule> portRules,
                                             List<String> blockedIps,
                                             List<String> blockedDomains,
+                                            boolean blockDotQuic,
                                             boolean ipv6) {
         StringBuilder sb = new StringBuilder();
         sb.append(buildCleanupSnippet(bin));
         sb.append(bin).append(" -N ").append(CHAIN).append(" 2>/dev/null || ")
           .append(bin).append(" -F ").append(CHAIN).append("; ");
 
-        // Layer 3: IP / CIDR blocklist
+        // Layer 3: IP / CIDR blocklist (includes dynamic DNS->IP fallback for kernels without xt_string)
         if (blockedIps != null) {
             for (String rawIp : blockedIps) {
                 String clean = sanitizeShellToken(rawIp);
@@ -180,6 +192,14 @@ public final class RootIptablesFirewall {
                 sb.append(bin).append(" -A ").append(CHAIN)
                   .append(" -d ").append(clean).append(" -j DROP 2>/dev/null || true; ");
             }
+        }
+
+        // Optional Private DNS (DoT TCP/853) & HTTP/3 QUIC (UDP/443) guard
+        if (blockDotQuic) {
+            sb.append(bin).append(" -A ").append(CHAIN)
+              .append(" -p tcp --dport 853 -j REJECT --reject-with tcp-reset 2>/dev/null || true; ");
+            sb.append(bin).append(" -A ").append(CHAIN)
+              .append(" -p udp --dport 443 -j DROP 2>/dev/null || true; ");
         }
 
         // Layer 6 (TLS SNI on TCP/443) & Layer 7 (exact wire-format DNS QNAME on UDP/53) via xt_string
@@ -265,26 +285,38 @@ public final class RootIptablesFirewall {
         }
 
         List<FirewallRuleStore.PortRule> portRules = FirewallRuleStore.loadRules(ctx);
-        List<String> blockedIps = ShieldRulesStore.loadBlockedIps(ctx);
+        List<String> userBlockedIps = ShieldRulesStore.loadBlockedIps(ctx);
         List<String> blockedDomains = ShieldRulesStore.loadBlockedDomains(ctx);
+        boolean blockDotQuic = CryonexConfig.shieldBlockDotQuic
+                || CryonexConfig.shieldProfile == CryonexConfig.SHIELD_PROFILE_STRICT;
 
-        String script = buildApplySnippet("iptables", uid, portRules, blockedIps, blockedDomains, false)
-                + buildApplySnippet("ip6tables", uid, portRules, blockedIps, blockedDomains, true)
+        // Resolve blocked telemetry domains to live IPs as a reliable L3 fallback on kernels without xt_string
+        List<String> resolvedDomIps = ShieldRulesStore.resolveDomainsToIps(blockedDomains);
+        Set<String> allBlockedIps = new LinkedHashSet<>(userBlockedIps);
+        allBlockedIps.addAll(resolvedDomIps);
+        List<String> mergedIps = new ArrayList<>(allBlockedIps);
+        resolvedFallbackIpCount = resolvedDomIps.size();
+
+        String script = buildApplySnippet("iptables", uid, portRules, mergedIps, blockedDomains, blockDotQuic, false)
+                + buildApplySnippet("ip6tables", uid, portRules, mergedIps, blockedDomains, blockDotQuic, true)
                 + buildHostsSinkholeSnippet(blockedDomains);
 
         String out = runSu(script);
         boolean ok = out.contains("CX_IPT_OK");
         hostsSinkholeActive = out.contains("CX_HOSTS_OK");
+        dotQuicGuardActive = ok && blockDotQuic;
         if (ok) {
             activePackage = targetPkg;
             activeUid = uid;
             lastError = "";
+            lastReapplyMs.set(System.currentTimeMillis());
             blockedPackets.set(0);
             allowedPackets.set(0);
             blockedRuleHits.clear();
             isRunning.set(true);
             startWatchdog(ctx);
-            return new ApplyResult(true, "Kernel Shield active (L3/L4/L6/L7, UID " + uid + ")", uid);
+            String profile = CryonexConfig.getShieldProfileLabel(CryonexConfig.shieldProfile);
+            return new ApplyResult(true, "Kernel Shield active (" + profile + ", UID " + uid + ")", uid);
         } else {
             isRunning.set(false);
             if (lastError.isEmpty()) {
@@ -303,6 +335,8 @@ public final class RootIptablesFirewall {
         runSu(script);
         isRunning.set(false);
         hostsSinkholeActive = false;
+        dotQuicGuardActive = false;
+        resolvedFallbackIpCount = 0;
         activePackage = "";
         activeUid = -1;
         blockedPackets.set(0);
@@ -310,18 +344,87 @@ public final class RootIptablesFirewall {
         blockedRuleHits.clear();
     }
 
+    private static void triggerImmediateWatchdogCheck() {
+        long now = System.currentTimeMillis();
+        long prev = lastReapplyMs.get();
+        if (now - prev < 2000L) return;
+        final Context ctx = watchdogCtx;
+        final String pkg = activePackage;
+        if (!isRunning.get() || ctx == null || pkg == null || pkg.isEmpty()) return;
+        new Thread(() -> {
+            if (!isRunning.get()) return;
+            String check = runSu(
+                    "V4=$(iptables -L OUTPUT -n 2>/dev/null | grep -c " + CHAIN + "); "
+                    + "V6=$(ip6tables -L OUTPUT -n 2>/dev/null | grep -c " + CHAIN + "); "
+                    + "echo ${V4:-0}:${V6:-0}");
+            String[] parts = check.trim().split(":");
+            int v4 = 0, v6 = 0;
+            try { if (parts.length > 0) v4 = Integer.parseInt(parts[0].trim()); } catch (NumberFormatException ignored) {}
+            try { if (parts.length > 1) v6 = Integer.parseInt(parts[1].trim()); } catch (NumberFormatException ignored) {}
+            if ((v4 == 0 || v6 == 0) && isRunning.get()) {
+                if (lastReapplyMs.compareAndSet(prev, System.currentTimeMillis())) {
+                    watchdogReapplies.incrementAndGet();
+                    apply(ctx, pkg);
+                }
+            }
+        }, "cx-fw-netcb").start();
+    }
+
+    private static void registerNetworkCallback(Context ctx) {
+        if (ctx == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return;
+        if (activeNetCallback != null) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    triggerImmediateWatchdogCheck();
+                }
+
+                @Override
+                public void onLost(Network network) {
+                    triggerImmediateWatchdogCheck();
+                }
+            };
+            NetworkRequest req = new NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build();
+            cm.registerNetworkCallback(req, cb);
+            activeNetCallback = cb;
+        } catch (Throwable ignored) {}
+    }
+
+    private static void unregisterNetworkCallback() {
+        ConnectivityManager.NetworkCallback cb = activeNetCallback;
+        activeNetCallback = null;
+        Context ctx = watchdogCtx;
+        if (cb != null && ctx != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            try {
+                ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) cm.unregisterNetworkCallback(cb);
+            } catch (Throwable ignored) {}
+        }
+    }
+
     private static void startWatchdog(Context ctx) {
         if (ctx != null) watchdogCtx = ctx.getApplicationContext();
+        registerNetworkCallback(watchdogCtx);
         if (!watchdogRunning.compareAndSet(false, true)) return;
         Thread t = new Thread(() -> {
             while (watchdogRunning.get() && isRunning.get()) {
-                try { Thread.sleep(4500L); } catch (InterruptedException ignored) { break; }
+                try { Thread.sleep(12000L); } catch (InterruptedException ignored) { break; }
                 if (!watchdogRunning.get() || !isRunning.get()) break;
-                String check = runSu("iptables -L OUTPUT -n 2>/dev/null | grep -c " + CHAIN);
-                int hits = 0;
-                try { hits = Integer.parseInt(check.trim()); } catch (NumberFormatException ignored) {}
-                if (hits == 0 && isRunning.get() && watchdogCtx != null && !activePackage.isEmpty()) {
-                    // Android netd flushed OUTPUT on WiFi <-> 4G+ switch — re-apply immediately!
+                String check = runSu(
+                        "V4=$(iptables -L OUTPUT -n 2>/dev/null | grep -c " + CHAIN + "); "
+                        + "V6=$(ip6tables -L OUTPUT -n 2>/dev/null | grep -c " + CHAIN + "); "
+                        + "echo ${V4:-0}:${V6:-0}");
+                String[] parts = check.trim().split(":");
+                int v4 = 0, v6 = 0;
+                try { if (parts.length > 0) v4 = Integer.parseInt(parts[0].trim()); } catch (NumberFormatException ignored) {}
+                try { if (parts.length > 1) v6 = Integer.parseInt(parts[1].trim()); } catch (NumberFormatException ignored) {}
+                if ((v4 == 0 || v6 == 0) && isRunning.get() && watchdogCtx != null && !activePackage.isEmpty()) {
+                    // Android netd flushed IPv4 or IPv6 OUTPUT on network handover — re-apply immediately!
                     watchdogReapplies.incrementAndGet();
                     apply(watchdogCtx, activePackage);
                 }
@@ -334,6 +437,7 @@ public final class RootIptablesFirewall {
 
     private static void stopWatchdog() {
         watchdogRunning.set(false);
+        unregisterNetworkCallback();
     }
 
     /**
@@ -380,16 +484,27 @@ public final class RootIptablesFirewall {
                             if (matched.indexOf('|') >= 0) {
                                 matched = decodeDnsWireHex(matched);
                             }
-                            key = (line.contains("dpt:443") ? "L6 SNI " : "L7 DNS ") + matched;
+                            key = (line.contains("dpt:443") ? "[L6 SNI] " : "[L7 DNS] ") + matched;
                         } else if (line.contains("dpt:")) {
                             int idx = line.indexOf("dpt:");
                             int end = idx + 4;
                             while (end < line.length() && Character.isDigit(line.charAt(end))) end++;
-                            key = "L4 " + proto + " :" + line.substring(idx + 4, end);
+                            String portStr = line.substring(idx + 4, end);
+                            if ("853".equals(portStr) && "TCP".equals(proto)) {
+                                key = "[L7 DoT] TCP:853 (Private DNS)";
+                            } else if ("443".equals(portStr) && "UDP".equals(proto)) {
+                                key = "[L6 QUIC] UDP:443 (HTTP/3)";
+                            } else {
+                                key = "[L4 " + proto + "] :" + portStr;
+                            }
                         } else if (cols.length > dstCol && !"0.0.0.0/0".equals(cols[dstCol]) && !"::/0".equals(cols[dstCol])) {
-                            key = "L3 IP " + cols[dstCol];
+                            String dstAddr = cols[dstCol];
+                            String domTag = ShieldRulesStore.lookupDomainForIp(dstAddr);
+                            key = domTag.isEmpty()
+                                    ? ("[L3 IP] " + dstAddr)
+                                    : ("[L3 IP] " + dstAddr + " (" + domTag + ")");
                         } else {
-                            key = "L4 " + proto;
+                            key = "[L4 " + proto + "]";
                         }
                         Long prev = perRule.get(key);
                         perRule.put(key, (prev != null ? prev : 0L) + pkts);

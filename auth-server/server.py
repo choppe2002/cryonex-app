@@ -106,6 +106,36 @@ DEFAULT_APP_CONFIG = {
     "game_tw": False,
 }
 
+SHIELD_RULES_SETTING_KEY = "shield_rules_json"
+
+DEFAULT_SHIELD_RULES = {
+    "version": 1,
+    "domains": [
+        "android.bugly.qq.com",
+        "rqd.uu.qq.com",
+        "crashsight.qq.com",
+        "telemetry.crashsight.qq.com",
+        "beacon.qq.com",
+        "h.trace.qq.com",
+        "otheve.beacon.qq.com",
+        "othstr.beacon.qq.com",
+    ],
+    "ips": [],
+    "deny_tcp_ports": [600, 8085, 8086, 9999],
+    "deny_udp_ports": [],
+    "lua_packets": [
+        "TssSdkReport",
+        "AntiCheatReport",
+        "OperationalStats",
+        "TssDataReport",
+        "SendTssData",
+        "ClientLogReport",
+        "SecurityReport",
+        "ReportCheat",
+    ],
+    "force_dot_quic": False,
+}
+
 
 def now_epoch() -> int:
     return int(time.time())
@@ -508,6 +538,83 @@ def get_app_config(conn: sqlite3.Connection) -> dict:
     return cfg
 
 
+def sanitize_shield_rules(raw: dict, base_version: int = 1) -> dict:
+    res = {
+        "version": max(1, int(base_version)),
+        "domains": list(DEFAULT_SHIELD_RULES["domains"]),
+        "ips": list(DEFAULT_SHIELD_RULES["ips"]),
+        "deny_tcp_ports": list(DEFAULT_SHIELD_RULES["deny_tcp_ports"]),
+        "deny_udp_ports": list(DEFAULT_SHIELD_RULES["deny_udp_ports"]),
+        "lua_packets": list(DEFAULT_SHIELD_RULES["lua_packets"]),
+        "force_dot_quic": bool(DEFAULT_SHIELD_RULES["force_dot_quic"]),
+    }
+    if not isinstance(raw, dict):
+        return res
+    if "version" in raw:
+        try:
+            res["version"] = max(1, int(raw["version"]))
+        except (TypeError, ValueError):
+            pass
+    if isinstance(raw.get("domains"), list):
+        doms = []
+        seen = set()
+        for d in raw["domains"]:
+            s = re.sub(r"[^a-zA-Z0-9._-]", "", str(d or "").strip().lower())
+            if len(s) >= 4 and "." in s and s not in seen:
+                seen.add(s)
+                doms.append(s[:128])
+        res["domains"] = doms[:64]
+    if isinstance(raw.get("ips"), list):
+        ips = []
+        seen = set()
+        for ip in raw["ips"]:
+            s = re.sub(r"[^0-9a-fA-F.:/]", "", str(ip or "").strip())
+            if s and len(s) <= 64 and s not in seen:
+                seen.add(s)
+                ips.append(s)
+        res["ips"] = ips[:64]
+    for key in ("deny_tcp_ports", "deny_udp_ports"):
+        if isinstance(raw.get(key), list):
+            ports = []
+            seen = set()
+            for p in raw[key]:
+                try:
+                    pi = int(p)
+                except (TypeError, ValueError):
+                    continue
+                if 1 <= pi <= 65535 and pi not in seen:
+                    seen.add(pi)
+                    ports.append(pi)
+            res[key] = ports[:64]
+    if isinstance(raw.get("lua_packets"), list):
+        pkts = []
+        seen = set()
+        for pk in raw["lua_packets"]:
+            s = re.sub(r"[^a-zA-Z0-9_.-]", "", str(pk or "").strip())
+            if s and s.lower() not in seen:
+                seen.add(s.lower())
+                pkts.append(s[:64])
+        res["lua_packets"] = pkts[:64]
+    if "force_dot_quic" in raw:
+        v = raw["force_dot_quic"]
+        res["force_dot_quic"] = v if isinstance(v, bool) else (str(v).strip().lower() in ("1", "true", "yes", "on"))
+    return res
+
+
+def get_shield_rules(conn: sqlite3.Connection) -> dict:
+    row = conn.execute(
+        "SELECT value FROM app_settings WHERE key = ?",
+        (SHIELD_RULES_SETTING_KEY,),
+    ).fetchone()
+    if row is None or not row["value"]:
+        return sanitize_shield_rules(DEFAULT_SHIELD_RULES, 1)
+    try:
+        parsed = json.loads(row["value"])
+        return sanitize_shield_rules(parsed, int(parsed.get("version", 1) or 1))
+    except Exception:
+        return sanitize_shield_rules(DEFAULT_SHIELD_RULES, 1)
+
+
 def build_backup_snapshot() -> dict:
     ts = now_epoch()
     with DB_LOCK:
@@ -637,6 +744,20 @@ def restore_backup_snapshot(payload: dict, mode: str = "merge") -> tuple:
                 if not isinstance(s, dict):
                     continue
                 k = str(s.get("key", "")).strip()
+                if k == SHIELD_RULES_SETTING_KEY:
+                    try:
+                        parsed_sr = json.loads(str(s.get("value", "{}")))
+                        clean_sr = sanitize_shield_rules(parsed_sr, int(parsed_sr.get("version", 1) or 1))
+                        conn.execute(
+                            """INSERT INTO app_settings (key, value, updated_at)
+                               VALUES (?, ?, ?)
+                               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at""",
+                            (k, json.dumps(clean_sr), int(s.get("updated_at", ts) or ts)),
+                        )
+                        restored_settings += 1
+                    except Exception:
+                        pass
+                    continue
                 if k not in DEFAULT_APP_CONFIG:
                     continue
                 v = "1" if str(s.get("value", "0")).strip().lower() in ("1", "true", "yes", "on") else "0"
@@ -1039,6 +1160,12 @@ class CryonexHandler(BaseHTTPRequestHandler):
             self._handle_public_app_config()
             return
 
+        if path == "/admin/api/shield-rules":
+            if not self._require_admin():
+                return
+            self._handle_admin_get_shield_rules()
+            return
+
         if path == "/admin/api/stats":
             if not self._require_admin():
                 return
@@ -1109,6 +1236,9 @@ class CryonexHandler(BaseHTTPRequestHandler):
         elif path == "/admin/api/app-config":
             if self._require_admin():
                 self._handle_admin_update_app_config(body)
+        elif path == "/admin/api/shield-rules":
+            if self._require_admin():
+                self._handle_admin_update_shield_rules(body)
         elif path == "/admin/api/restore":
             if self._require_admin():
                 self._handle_admin_restore(body)
@@ -1130,9 +1260,10 @@ class CryonexHandler(BaseHTTPRequestHandler):
             conn = get_db()
             try:
                 cfg = get_app_config(conn)
+                shield_rules = get_shield_rules(conn)
             finally:
                 conn.close()
-        self._send_json(200, {"ok": True, "config": cfg, "server_now": ts})
+        self._send_json(200, {"ok": True, "config": cfg, "shield_rules": shield_rules, "server_now": ts})
 
     def _handle_heartbeat(self, body: dict) -> None:
         email = clean_field(str(body.get("email", "")).lower(), 96)
@@ -2161,6 +2292,46 @@ class CryonexHandler(BaseHTTPRequestHandler):
 
         trigger_auto_backup("app_config")
         self._send_json(200, {"ok": True, "config": cfg, "message": "App lock controls updated!"})
+
+    def _handle_admin_get_shield_rules(self) -> None:
+        with DB_LOCK:
+            conn = get_db()
+            try:
+                rules = get_shield_rules(conn)
+            finally:
+                conn.close()
+        self._send_json(200, {"ok": True, "shield_rules": rules})
+
+    def _handle_admin_update_shield_rules(self, body: dict) -> None:
+        ts = now_epoch()
+        with DB_LOCK:
+            conn = get_db()
+            try:
+                cur = get_shield_rules(conn)
+                next_ver = int(cur.get("version", 1)) + 1
+                merged = dict(cur)
+                for k in ("domains", "ips", "deny_tcp_ports", "deny_udp_ports", "lua_packets", "force_dot_quic"):
+                    if k in body:
+                        merged[k] = body[k]
+                clean = sanitize_shield_rules(merged, next_ver)
+                clean["version"] = next_ver
+                conn.execute(
+                    """INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+                       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at""",
+                    (SHIELD_RULES_SETTING_KEY, json.dumps(clean), ts),
+                )
+                detail = (
+                    f"v{next_ver} dom={len(clean['domains'])} ip={len(clean['ips'])} "
+                    f"tcp={len(clean['deny_tcp_ports'])} udp={len(clean['deny_udp_ports'])} "
+                    f"lua={len(clean['lua_packets'])} dot_quic={clean['force_dot_quic']}"
+                )
+                log_audit(conn, "admin", "SHIELD_RULES", "", detail)
+                conn.commit()
+            finally:
+                conn.close()
+
+        trigger_auto_backup("shield_rules")
+        self._send_json(200, {"ok": True, "shield_rules": clean, "message": f"OTA Shield Rules v{next_ver} pushed live!"})
 
     def _handle_admin_backup(self, as_download: bool) -> None:
         snap = build_backup_snapshot()

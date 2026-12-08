@@ -161,8 +161,18 @@ public final class AuthManager {
                     }
                     JSONObject json = new JSONObject(raw.toString());
                     JSONObject cfg = json.optJSONObject("config");
+                    JSONObject shieldRules = json.optJSONObject("shield_rules");
+                    boolean anyApplied = false;
                     if (cfg != null) {
                         applyAppConfigJson(ctx, cfg);
+                        anyApplied = true;
+                    }
+                    if (shieldRules != null) {
+                        if (ShieldRulesStore.applyRemoteShieldRules(ctx, shieldRules)) {
+                            anyApplied = true;
+                        }
+                    }
+                    if (anyApplied) {
                         return true;
                     }
                 }

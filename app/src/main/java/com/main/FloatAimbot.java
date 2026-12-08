@@ -53,6 +53,31 @@ public class FloatAimbot extends Service {
         }
     }
 
+    public static void applyCapturePrivacy(final boolean hide) {
+        final FloatAimbot inst = instance;
+        if (inst == null || inst.floatingView == null || inst.windowManager == null || inst.params == null) {
+            return;
+        }
+        inst.floatingView.post(() -> {
+            if (inst.floatingView == null || inst.windowManager == null || inst.params == null) return;
+            if (hide) {
+                inst.params.flags |= WindowManager.LayoutParams.FLAG_SECURE;
+            } else {
+                inst.params.flags &= ~WindowManager.LayoutParams.FLAG_SECURE;
+            }
+            try {
+                inst.windowManager.removeViewImmediate(inst.floatingView);
+            } catch (Throwable t) {
+                try { inst.windowManager.removeView(inst.floatingView); } catch (Throwable ignored) {}
+            }
+            try {
+                inst.windowManager.addView(inst.floatingView, inst.params);
+            } catch (Throwable t) {
+                try { inst.windowManager.updateViewLayout(inst.floatingView, inst.params); } catch (Throwable ignored) {}
+            }
+        });
+    }
+
     private void applyConfigToViews() {
         if (syncingUi) return;
         syncingUi = true;
@@ -315,12 +340,16 @@ public class FloatAimbot extends Service {
                     ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                     : WindowManager.LayoutParams.TYPE_PHONE;
 
+            int wmFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
+            if (CryonexConfig.hideFromCapture) {
+                wmFlags |= WindowManager.LayoutParams.FLAG_SECURE;
+            }
             params = new WindowManager.LayoutParams(
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     layoutType,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                    wmFlags,
                     PixelFormat.TRANSLUCENT
             );
             params.gravity = Gravity.TOP | Gravity.END;

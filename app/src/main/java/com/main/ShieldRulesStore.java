@@ -4,11 +4,16 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 import org.json.JSONArray;
+import org.json.JSONObject;
 
+import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Persistent Layer-3 (IP / CIDR) and Layer-6/7 (TLS SNI + DNS Domain) rule store
@@ -18,6 +23,10 @@ public final class ShieldRulesStore {
     private static final String PREFS = "cryonex_shield_l3_l6_v1";
     private static final String KEY_IPS_JSON = "blocked_ips_json";
     private static final String KEY_DOMAINS_JSON = "blocked_domains_json";
+    private static final String KEY_REMOTE_VER = "remote_rules_ver";
+
+    // Reverse lookup cache (IP -> Domain) populated by DNS/SNI parsers and domain->IP resolver
+    private static final ConcurrentHashMap<String, String> IP_TO_DOMAIN_CACHE = new ConcurrentHashMap<>();
 
     // Safe default telemetry / crash-upload domains (never blocks login, matchmaking, or CDN)
     public static final String[] DEFAULT_BLOCKED_DOMAINS = {
@@ -226,6 +235,171 @@ public final class ShieldRulesStore {
             if (h.equals(d) || h.endsWith("." + d)) return true;
         }
         return false;
+    }
+
+    public static void rememberIpDomain(String ip, String domain) {
+        if (ip == null || ip.isEmpty() || domain == null || domain.isEmpty()) return;
+        String cleanIp = ip.trim();
+        String cleanDom = domain.trim().toLowerCase(Locale.US);
+        if (cleanDom.endsWith(".")) cleanDom = cleanDom.substring(0, cleanDom.length() - 1);
+        if (cleanIp.isEmpty() || cleanDom.isEmpty()) return;
+        if (IP_TO_DOMAIN_CACHE.size() > 512) {
+            IP_TO_DOMAIN_CACHE.clear();
+        }
+        IP_TO_DOMAIN_CACHE.put(cleanIp, cleanDom);
+    }
+
+    public static String lookupDomainForIp(String ip) {
+        if (ip == null || ip.isEmpty()) return "";
+        String key = ip.trim();
+        int slash = key.indexOf('/');
+        if (slash > 0) key = key.substring(0, slash);
+        String dom = IP_TO_DOMAIN_CACHE.get(key);
+        return dom != null ? dom : "";
+    }
+
+    /**
+     * Resolves blocked telemetry domains to live IPv4/IPv6 addresses (used as a reliable L3 fallback
+     * on kernels without xt_string and to populate reverse-DNS labels in Blocked Activity logs).
+     */
+    public static List<String> resolveDomainsToIps(List<String> domains) {
+        Set<String> resolved = new LinkedHashSet<>();
+        if (domains == null || domains.isEmpty()) return new ArrayList<>();
+        int limit = Math.min(domains.size(), 24);
+        for (int i = 0; i < limit; i++) {
+            String dom = domains.get(i);
+            if (dom == null || dom.length() < 4) continue;
+            try {
+                InetAddress[] addrs = InetAddress.getAllByName(dom);
+                if (addrs == null) continue;
+                int perDom = 0;
+                for (InetAddress a : addrs) {
+                    if (a == null || a.isAnyLocalAddress() || a.isLoopbackAddress()) continue;
+                    String hostAddr = a.getHostAddress();
+                    if (hostAddr == null || hostAddr.isEmpty()) continue;
+                    int pct = hostAddr.indexOf('%');
+                    if (pct > 0) hostAddr = hostAddr.substring(0, pct);
+                    if ("0.0.0.0".equals(hostAddr) || "::".equals(hostAddr)) continue;
+                    rememberIpDomain(hostAddr, dom);
+                    resolved.add(hostAddr);
+                    if (++perDom >= 4) break;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return new ArrayList<>(resolved);
+    }
+
+    public static int getSyncedRemoteVersion(Context ctx) {
+        if (ctx == null) return 0;
+        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_REMOTE_VER, 0);
+    }
+
+    /**
+     * Applies OTA remote Shield rules pushed from cryonex-auth (/api/app-config -> shield_rules).
+     * Returns true if a newer rules version was synced and applied.
+     */
+    public static boolean applyRemoteShieldRules(Context ctx, JSONObject sr) {
+        if (ctx == null || sr == null) return false;
+        int remoteVer = sr.optInt("version", 0);
+        if (remoteVer <= 0) return false;
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        int localVer = sp.getInt(KEY_REMOTE_VER, 0);
+        if (remoteVer <= localVer) {
+            CryonexConfig.remoteShieldRulesVersion = localVer;
+            return false;
+        }
+
+        boolean isCustom = (CryonexConfig.shieldProfile == CryonexConfig.SHIELD_PROFILE_CUSTOM);
+
+        // 1. Domains
+        JSONArray domArr = sr.optJSONArray("domains");
+        if (domArr != null) {
+            Set<String> merged = new LinkedHashSet<>();
+            if (isCustom) merged.addAll(loadBlockedDomains(ctx));
+            for (int i = 0; i < domArr.length(); i++) {
+                String d = domArr.optString(i, "").trim().toLowerCase(Locale.US);
+                if (d.length() >= 4 && d.contains(".")) merged.add(d);
+            }
+            if (!merged.isEmpty()) saveBlockedDomains(ctx, new ArrayList<>(merged));
+        }
+
+        // 2. IPs / CIDRs
+        JSONArray ipArr = sr.optJSONArray("ips");
+        if (ipArr != null) {
+            Set<String> merged = new LinkedHashSet<>();
+            if (isCustom) merged.addAll(loadBlockedIps(ctx));
+            for (int i = 0; i < ipArr.length(); i++) {
+                String ip = ipArr.optString(i, "").trim();
+                if (isValidIpOrCidr(ip)) merged.add(ip);
+            }
+            saveBlockedIps(ctx, new ArrayList<>(merged));
+        }
+
+        // 3. Layer-4 Deny TCP & UDP ports
+        JSONArray tcpArr = sr.optJSONArray("deny_tcp_ports");
+        JSONArray udpArr = sr.optJSONArray("deny_udp_ports");
+        if (tcpArr != null || udpArr != null) {
+            List<FirewallRuleStore.PortRule> nextRules = new ArrayList<>();
+            Set<String> dedup = new LinkedHashSet<>();
+            if (isCustom) {
+                for (FirewallRuleStore.PortRule r : FirewallRuleStore.loadRules(ctx)) {
+                    if (r == null) continue;
+                    String k = r.proto + ":" + r.port + ":" + (r.isDeny ? "D" : "A");
+                    if (dedup.add(k)) nextRules.add(r);
+                }
+            } else {
+                for (int p : FirewallRuleStore.DEFAULT_ALLOW_TCP_PORTS) {
+                    String k = "tcp:" + p + ":A";
+                    if (dedup.add(k)) nextRules.add(new FirewallRuleStore.PortRule("tcp", p, true, true, false));
+                }
+            }
+            if (tcpArr != null) {
+                for (int i = 0; i < tcpArr.length(); i++) {
+                    int p = tcpArr.optInt(i, -1);
+                    if (p >= 1 && p <= 65535 && dedup.add("tcp:" + p + ":D")) {
+                        nextRules.add(new FirewallRuleStore.PortRule("tcp", p, false, false, true));
+                    }
+                }
+            }
+            if (udpArr != null) {
+                for (int i = 0; i < udpArr.length(); i++) {
+                    int p = udpArr.optInt(i, -1);
+                    if (p >= 1 && p <= 65535 && dedup.add("udp:" + p + ":D")) {
+                        nextRules.add(new FirewallRuleStore.PortRule("udp", p, false, false, true));
+                    }
+                }
+            }
+            if (!isCustom && dedup.add("tcp:0:D")) {
+                nextRules.add(new FirewallRuleStore.PortRule("tcp", 0, false, false, true));
+            }
+            if (!nextRules.isEmpty()) FirewallRuleStore.saveRules(ctx, nextRules);
+        }
+
+        // 4. Layer-7 Lua blocked packet names
+        JSONArray luaArr = sr.optJSONArray("lua_packets");
+        if (luaArr != null && luaArr.length() > 0) {
+            Set<String> merged = new LinkedHashSet<>();
+            if (isCustom) merged.addAll(PacketShieldStore.loadRules(ctx));
+            for (int i = 0; i < luaArr.length(); i++) {
+                String pk = luaArr.optString(i, "").trim();
+                if (!pk.isEmpty()) merged.add(pk);
+            }
+            if (!merged.isEmpty()) {
+                PacketShieldStore.saveRules(ctx, new ArrayList<>(merged));
+                PacketShieldStore.syncNativeConfig(ctx, CryonexConfig.packetShieldEnabled);
+            }
+        }
+
+        // 5. Optional forced DoT / QUIC guard
+        if (sr.optBoolean("force_dot_quic", false) && !CryonexConfig.shieldBlockDotQuic) {
+            CryonexConfig.shieldBlockDotQuic = true;
+            CryonexConfig.save(ctx);
+        }
+
+        sp.edit().putInt(KEY_REMOTE_VER, remoteVer).apply();
+        CryonexConfig.remoteShieldRulesVersion = remoteVer;
+        CryonexConfig.save(ctx);
+        return true;
     }
 
     /**

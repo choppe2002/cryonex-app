@@ -1232,9 +1232,13 @@ public class MainActivity extends AppCompatActivity {
                 .setTitle("Shield Privacy & Defaults")
                 .setView(box)
                 .setPositiveButton("Save", (d, w) -> {
-                    CryonexConfig.hideFromCapture = swCapture.isChecked();
+                    boolean hide = swCapture.isChecked();
+                    CryonexConfig.hideFromCapture = hide;
                     CryonexConfig.save(this);
-                    Toast.makeText(this, "Privacy setting saved (applies on next overlay start)", Toast.LENGTH_SHORT).show();
+                    FloatLogo.applyCapturePrivacy(hide);
+                    Overlay.applyCapturePrivacy(hide);
+                    FloatAimbot.applyCapturePrivacy(hide);
+                    Toast.makeText(this, "Privacy setting " + (hide ? "ON" : "OFF") + " (applied)", Toast.LENGTH_SHORT).show();
                 })
                 .setNeutralButton("Reset L3/L6 Defaults", (d, w) -> {
                     ShieldRulesStore.resetDefaults(this);
