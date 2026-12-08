@@ -67,80 +67,36 @@ public final class RootPacketShield {
     }
 
     /**
-     * Stages libcx_shield.so and configures Android's native `wrap.<pkg>` LD_PRELOAD property
-     * so launching the target game loads libcx_shield.so in-process automatically.
+     * Root mode stays 100% external & zero-injection (kernel iptables/ip6tables + hosts sinkhole).
+     * Loading libcx_shield.so via Zygote wrap.<pkg> LD_PRELOAD + flipping ro.debuggable=1 triggers
+     * target-client SI_TKILL self-termination during startup. Calling arm() therefore auto-heals
+     * any legacy wrap.<pkg> / ro.debuggable=1 state left over from older builds.
      */
     public static boolean arm(Context ctx, String targetPkg) {
-        if (ctx == null || targetPkg == null || targetPkg.isEmpty()) return false;
-        syncRootConfig(ctx, true);
-
-        String nativeLibDir = ctx.getApplicationInfo().nativeLibraryDir;
-        File srcSo = (nativeLibDir != null) ? new File(nativeLibDir, "libcx_shield.so") : null;
-        if (srcSo == null || !srcSo.exists()) {
-            lastNote = "libcx_shield.so missing in APK (sync/update v1.6.18+)";
-            isArmed.set(false);
-            return false;
-        }
-
-        String wrapProp = "wrap." + targetPkg;
-        // Keep wrap.<pkg> strictly under Android's 91-byte PROP_VALUE_MAX limit (42 chars).
-        // libcx_shield.so already defaults to /data/local/tmp/cryonex_shield.cfg and cryonex_shield_stats.txt.
-        String wrapVal = "LD_PRELOAD=" + ROOT_SO_PATH;
-
-        // Clear any previous wrap property, stage .so with readable SELinux label, enable wrap.<pkg>
-        StringBuilder sb = new StringBuilder();
-        if (!armedPackage.isEmpty() && !armedPackage.equals(targetPkg)) {
-            sb.append("setprop ").append(shellQuote("wrap." + armedPackage)).append(" '' 2>/dev/null; ");
-        }
-        // Pre-create stats file as 0666 apk_data_file so untrusted_app can open(O_WRONLY|O_TRUNC) without dir add_name
-        sb.append(": > ").append(ROOT_STATS_PATH).append(" && ");
-        sb.append("chmod 666 ").append(ROOT_STATS_PATH).append(" && ");
-        sb.append("(chcon u:object_r:apk_data_file:s0 ").append(ROOT_STATS_PATH).append(" 2>/dev/null || true); ");
-        sb.append("cp ").append(shellQuote(srcSo.getAbsolutePath())).append(" ").append(ROOT_SO_PATH).append(" && ");
-        sb.append("chmod 755 ").append(ROOT_SO_PATH).append(" && ");
-        sb.append("(chcon u:object_r:apk_data_file:s0 ").append(ROOT_SO_PATH).append(" 2>/dev/null || true); ");
-        // Record prior ro.debuggable so disarm() can restore it cleanly instead of leaving it dirty
-        sb.append("PREV_DBG=$(getprop ro.debuggable 2>/dev/null); echo CX_PREV_DBG=$PREV_DBG; ");
-        sb.append("if [ \"$PREV_DBG\" != \"1\" ] && command -v resetprop >/dev/null 2>&1; then resetprop ro.debuggable 1 2>/dev/null || true; fi; ");
-        sb.append("setprop ").append(shellQuote(wrapProp)).append(" ").append(shellQuote(wrapVal)).append(" && echo CX_WRAP_OK");
-
-        String out = runSu(sb.toString());
-        if (prevDebuggable == null) {
-            for (String line : out.split("\n")) {
-                if (line.startsWith("CX_PREV_DBG=")) {
-                    String val = line.substring(12).trim();
-                    if ("0".equals(val) || "1".equals(val)) {
-                        prevDebuggable = val;
-                    }
-                    break;
-                }
-            }
-        }
-        if (out.contains("CX_WRAP_OK")) {
-            armedPackage = targetPkg;
-            isArmed.set(true);
-            lastNote = "Root LD_PRELOAD armed for " + targetPkg;
-            return true;
-        }
-        isArmed.set(false);
-        lastNote = "Failed to set wrap." + targetPkg;
+        disarm(targetPkg);
+        lastNote = "External Kernel Shield active (zero-injection)";
         return false;
     }
 
     public static void disarm(String targetPkg) {
         StringBuilder sb = new StringBuilder();
-        if (targetPkg != null && !targetPkg.isEmpty()) {
-            sb.append("setprop ").append(shellQuote("wrap." + targetPkg)).append(" '' 2>/dev/null; ");
+        String[] allPkgs = {
+                targetPkg, armedPackage,
+                "com.tencent.ig", "com.tencent.igfit",
+                "com.pubg.krmobile", "com.pubg.imobile",
+                "com.vng.pubgmobile", "com.rekoo.pubgm"
+        };
+        for (String p : allPkgs) {
+            if (p != null && !p.isEmpty()) {
+                sb.append("setprop ").append(shellQuote("wrap." + p)).append(" '' 2>/dev/null; ");
+            }
         }
-        if (!armedPackage.isEmpty() && !armedPackage.equals(targetPkg)) {
-            sb.append("setprop ").append(shellQuote("wrap." + armedPackage)).append(" '' 2>/dev/null; ");
-        }
-        if ("0".equals(prevDebuggable)) {
-            sb.append("if command -v resetprop >/dev/null 2>&1; then resetprop ro.debuggable 0 2>/dev/null || true; fi; ");
-            prevDebuggable = null;
-        }
-        sb.append("rm -f ").append(ROOT_STATS_PATH).append(" ").append(ROOT_STATS_PATH).append(".tmp 2>/dev/null; true");
+        sb.append("if [ \"$(getprop ro.build.type 2>/dev/null)\" = \"user\" ] && [ \"$(getprop ro.debuggable 2>/dev/null)\" = \"1\" ] && command -v resetprop >/dev/null 2>&1; then ");
+        sb.append("resetprop ro.debuggable 0 2>/dev/null || true; fi; ");
+        sb.append("rm -f ").append(ROOT_SO_PATH).append(" ")
+          .append(ROOT_STATS_PATH).append(" ").append(ROOT_STATS_PATH).append(".tmp 2>/dev/null; true");
         runSu(sb.toString());
+        prevDebuggable = null;
         isArmed.set(false);
         armedPackage = "";
         lastNote = "";

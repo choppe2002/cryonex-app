@@ -1754,8 +1754,13 @@ public class FloatLogo extends Service {
             }
 
             StringBuilder sb = new StringBuilder();
-            sb.append(isRoot ? "Mode: Root (Kernel + Lua)\n" : "Mode: Non-Root (VPN + Lua)\n");
-            sb.append("Lua Filter: ").append(luaLabel).append(" | Allowed: ").append(l4Alw + luaSt.allowed).append('\n');
+            if (isRoot) {
+                sb.append("Mode: Root (Kernel L3-L7 + Hosts)\n");
+                sb.append("Engine: External Safe (Zero-Injection) | Allowed: ").append(l4Alw).append('\n');
+            } else {
+                sb.append("Mode: Non-Root (VPN + Lua)\n");
+                sb.append("Lua Filter: ").append(luaLabel).append(" | Allowed: ").append(l4Alw + luaSt.allowed).append('\n');
+            }
             if (!portHits.isEmpty()) {
                 sb.append("\nNetwork Blocked:\n");
                 int lim = Math.min(portHits.size(), 8);
@@ -1812,8 +1817,13 @@ public class FloatLogo extends Service {
                         txtFloatShieldBadge.setText("● SHIELD READY");
                         txtFloatShieldBadge.setTextColor(Color.parseColor("#FF38BDF8"));
                     }
-                    txtFloatShieldCounts.setText(String.format(Locale.US,
-                            "Blocked: %d  (Ports: %d • Lua: %d)", totalBlk, l4Blk, luaSt.blocked));
+                    if (isRoot) {
+                        txtFloatShieldCounts.setText(String.format(Locale.US,
+                                "Blocked: %d  (Kernel L3-L7)", l4Blk));
+                    } else {
+                        txtFloatShieldCounts.setText(String.format(Locale.US,
+                                "Blocked: %d  (Ports: %d • Lua: %d)", totalBlk, l4Blk, luaSt.blocked));
+                    }
                     txtFloatShieldLog.setText(logTxt);
                 });
             }

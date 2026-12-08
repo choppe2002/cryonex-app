@@ -289,10 +289,11 @@ public final class RootShieldToolkit {
                 "HMA_MOD=$(ls -d /data/adb/modules/hma* 2>/dev/null | head -n 1); " +
                 "HMA_DIS=$([ -n \"$HMA_MOD\" ] && [ -f \"$HMA_MOD/disable\" ] && echo 1 || echo 0); " +
                 "echo HMA=${HMA_STAT}:${HMA_CFG}:${HMA_DIS}; " +
+                "echo DBG=$(getprop ro.debuggable 2>/dev/null || echo 0); " +
                 "echo WRAP=$(getprop wrap." + safe + " 2>/dev/null); ";
         String raw = runSu(script);
 
-        String selinux = "Unknown", adb = "0", pdns = "off", iptVer = "", ipt = "0", ipt6 = "0", xts = "NO", tmpStale = "0", rootType = "OTHER", hmaRaw = "", wrap = "";
+        String selinux = "Unknown", adb = "0", pdns = "off", iptVer = "", ipt = "0", ipt6 = "0", xts = "NO", tmpStale = "0", rootType = "OTHER", hmaRaw = "", dbgProp = "0", wrap = "";
         for (String l : raw.split("\n")) {
             if (l.startsWith("SELINUX=")) selinux = l.substring(8).trim();
             else if (l.startsWith("ADB=")) adb = l.substring(4).trim();
@@ -304,6 +305,7 @@ public final class RootShieldToolkit {
             else if (l.startsWith("TMPSTALE=")) tmpStale = l.substring(9).trim();
             else if (l.startsWith("ROOT_TYPE=")) rootType = l.substring(10).trim();
             else if (l.startsWith("HMA=")) hmaRaw = l.substring(4).trim();
+            else if (l.startsWith("DBG=")) dbgProp = l.substring(4).trim();
             else if (l.startsWith("WRAP=")) wrap = l.substring(5).trim();
         }
 
@@ -356,8 +358,10 @@ public final class RootShieldToolkit {
         rows.add(new HealthRow("Hosts Sinkhole",
                 RootIptablesFirewall.hostsSinkholeActive ? "ACTIVE" : "STANDBY",
                 RootIptablesFirewall.hostsSinkholeActive ? 1 : 0));
-        boolean luaOk = !wrap.isEmpty();
-        rows.add(new HealthRow("Root Lua Packet Shield", luaOk ? "ARMED" : "OFF", luaOk ? 1 : 0));
+        boolean dbgDirty = "1".equals(dbgProp);
+        rows.add(new HealthRow("ro.debuggable Property", dbgDirty ? "1 (WARN)" : "0 (SAFE)", dbgDirty ? 2 : 1));
+        boolean wrapDirty = !wrap.isEmpty();
+        rows.add(new HealthRow("Root Shield Isolation", wrapDirty ? "WRAP SET (WARN)" : "EXTERNAL-ONLY (SAFE)", wrapDirty ? 2 : 1));
         rows.add(new HealthRow("Capture Privacy (FLAG_SECURE)",
                 CryonexConfig.hideFromCapture ? "ON" : "OFF",
                 CryonexConfig.hideFromCapture ? 1 : 2));

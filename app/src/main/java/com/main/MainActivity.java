@@ -946,8 +946,13 @@ public class MainActivity extends AppCompatActivity {
         long l7Blocked = luaSt.blocked;
         long totalBlocked = l4Blocked + l7Blocked;
 
-        txtShieldTotalBlocked.setText(String.format(Locale.US,
-                "Blocked: %d  (Ports: %d • Lua: %d)", totalBlocked, l4Blocked, l7Blocked));
+        if (isRoot) {
+            txtShieldTotalBlocked.setText(String.format(Locale.US,
+                    "Blocked: %d  (Kernel L3-L7)", l4Blocked));
+        } else {
+            txtShieldTotalBlocked.setText(String.format(Locale.US,
+                    "Blocked: %d  (Ports: %d • Lua: %d)", totalBlocked, l4Blocked, l7Blocked));
+        }
 
         if (!shieldOn) {
             txtShieldBadge.setText("● OFF");
@@ -988,22 +993,24 @@ public class MainActivity extends AppCompatActivity {
             luaLabel = "Lua: Ready";
         }
 
-        String lastInfo = (luaSt.lastBlocked != null && !luaSt.lastBlocked.isEmpty() && !"none".equals(luaSt.lastBlocked))
-                ? (" • Last: " + luaSt.lastBlocked)
-                : (" • Allowed: " + (l4Allowed + luaSt.allowed));
-        txtShieldSubStatus.setText(luaLabel + lastInfo + " • Tap to inspect");
+        if (isRoot) {
+            txtShieldSubStatus.setText("Kernel L3-L7 (Zero-Injection) • Allowed: " + l4Allowed + " • Tap to inspect");
+        } else {
+            String lastInfo = (luaSt.lastBlocked != null && !luaSt.lastBlocked.isEmpty() && !"none".equals(luaSt.lastBlocked))
+                    ? (" • Last: " + luaSt.lastBlocked)
+                    : (" • Allowed: " + (l4Allowed + luaSt.allowed));
+            txtShieldSubStatus.setText(luaLabel + lastInfo + " • Tap to inspect");
+        }
 
         // Async refresh kernel iptables counters in Root mode
         if (isRoot && RootIptablesFirewall.isRunning.get()) {
             new Thread(() -> {
                 RootIptablesFirewall.refreshStats();
-                PacketShieldStore.LiveStats freshLua = RootPacketShield.readLiveStats();
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed() || selectedMode != CryonexConfig.MODE_ROOT) return;
                     long pBlk = RootIptablesFirewall.blockedPackets.get();
-                    long lBlk = freshLua.blocked;
                     txtShieldTotalBlocked.setText(String.format(Locale.US,
-                            "Blocked: %d  (Ports: %d • Lua: %d)", pBlk + lBlk, pBlk, lBlk));
+                            "Blocked: %d  (Kernel L3-L7)", pBlk));
                 });
             }).start();
         }
@@ -1024,17 +1031,22 @@ public class MainActivity extends AppCompatActivity {
             long totalBlocked = l4Blocked + luaSt.blocked;
 
             StringBuilder sb = new StringBuilder();
-            sb.append("Mode: ").append(isRoot ? "Root (Kernel iptables + LD_PRELOAD Lua)" : "Non-Root (VPN Firewall + Bcore Lua)").append('\n');
-            sb.append("Total Blocked: ").append(totalBlocked)
-              .append("  (Ports: ").append(l4Blocked)
-              .append(" | Lua: ").append(luaSt.blocked).append(")\n\n");
+            if (isRoot) {
+                sb.append("Mode: Root (Kernel L3-L7 + Hosts — External Safe)\n");
+                sb.append("Total Blocked: ").append(l4Blocked).append('\n').append('\n');
+            } else {
+                sb.append("Mode: Non-Root (VPN Firewall + Bcore Lua)\n");
+                sb.append("Total Blocked: ").append(totalBlocked)
+                  .append("  (Ports: ").append(l4Blocked)
+                  .append(" | Lua: ").append(luaSt.blocked).append(")\n\n");
+            }
 
-            sb.append("=== BLOCKED PORTS (LAYER-4) ===\n");
+            sb.append("=== NETWORK BLOCKED (L3/L4/L6/L7) ===\n");
             List<String> portHits = isRoot
                     ? RootIptablesFirewall.getBlockedSummary()
                     : CryonexFirewallService.getBlockedPortSummary();
             if (portHits.isEmpty()) {
-                sb.append("No blocked port hits recorded yet.\n");
+                sb.append("No blocked network hits recorded yet.\n");
             } else {
                 for (String line : portHits) sb.append("• ").append(line).append('\n');
             }
@@ -1046,20 +1058,22 @@ public class MainActivity extends AppCompatActivity {
                     for (int i = 0; i < lim; i++) sb.append("  ").append(recent.get(i)).append('\n');
                 }
             }
-            sb.append("Allowed Port Hits: ").append(l4Allowed).append("\n\n");
+            sb.append("Allowed Packets: ").append(l4Allowed).append("\n\n");
 
-            sb.append("=== BLOCKED LUA PACKETS (LAYER-7) ===\n");
-            sb.append("Status: ").append(luaSt.status).append(" (").append(luaSt.module).append(")\n");
-            if (luaSt.blockedItems.isEmpty()) {
-                if (luaSt.blocked > 0 && luaSt.lastBlocked != null && !"none".equals(luaSt.lastBlocked)) {
-                    sb.append("• ").append(luaSt.lastBlocked).append(" (").append(luaSt.blocked).append(" blocked)\n");
+            if (!isRoot) {
+                sb.append("=== BLOCKED LUA PACKETS (LAYER-7) ===\n");
+                sb.append("Status: ").append(luaSt.status).append(" (").append(luaSt.module).append(")\n");
+                if (luaSt.blockedItems.isEmpty()) {
+                    if (luaSt.blocked > 0 && luaSt.lastBlocked != null && !"none".equals(luaSt.lastBlocked)) {
+                        sb.append("• ").append(luaSt.lastBlocked).append(" (").append(luaSt.blocked).append(" blocked)\n");
+                    } else {
+                        sb.append("No blocked Lua NetUtil packets recorded yet.\n");
+                    }
                 } else {
-                    sb.append("No blocked Lua NetUtil packets recorded yet.\n");
+                    for (String item : luaSt.blockedItems) sb.append("• ").append(item).append('\n');
                 }
-            } else {
-                for (String item : luaSt.blockedItems) sb.append("• ").append(item).append('\n');
+                sb.append("Allowed Lua Packets: ").append(luaSt.allowed).append('\n');
             }
-            sb.append("Allowed Lua Packets: ").append(luaSt.allowed).append('\n');
 
             final String msg = sb.toString();
             runOnUiThread(() -> {
