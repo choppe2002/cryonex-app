@@ -626,7 +626,7 @@ public class FloatLogo extends Service {
             authHeartbeat.postDelayed(() -> {
                 if (isRunning) RootShieldToolkit.protectProcessFromLmk(FloatLogo.this);
             }, 5000L);
-            // If process was restarted by Android after lmkd kill, revive Overlay automatically
+            // If process was restarted by Android after lmkd kill, revive Overlay & reattach live Kernel Shield
             boolean shouldRunOverlay = getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
                     .getBoolean("overlayShouldRun", false);
             if (shouldRunOverlay && !Overlay.isRunning) {
@@ -636,6 +636,10 @@ public class FloatLogo extends Service {
                 } else {
                     startService(ov);
                 }
+            }
+            if (CryonexConfig.execMode == CryonexConfig.MODE_ROOT && CryonexConfig.firewallEnabled) {
+                final String gPkg = VirtualSpaceManager.resolveInstalledPackage(this, CryonexConfig.gameVersion);
+                new Thread(() -> RootIptablesFirewall.reattachOrRefresh(FloatLogo.this, gPkg), "cx-fw-reattach").start();
             }
         } catch (Throwable t) {
             Toast.makeText(this, "FloatLogo error: " + t.getMessage(), Toast.LENGTH_LONG).show();
@@ -1715,8 +1719,9 @@ public class FloatLogo extends Service {
         final boolean shieldOn = CryonexConfig.firewallEnabled || CryonexConfig.packetShieldEnabled;
 
         new Thread(() -> {
-            if (isRoot && RootIptablesFirewall.isRunning.get()) {
-                RootIptablesFirewall.refreshStats();
+            if (isRoot && shieldOn) {
+                String gPkg = VirtualSpaceManager.resolveInstalledPackage(this, CryonexConfig.gameVersion);
+                RootIptablesFirewall.reattachOrRefresh(this, gPkg);
             }
             final PacketShieldStore.LiveStats luaSt = isRoot
                     ? RootPacketShield.readLiveStats()

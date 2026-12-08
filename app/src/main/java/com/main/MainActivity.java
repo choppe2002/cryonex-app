@@ -246,6 +246,9 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
             selectedMode = requested;
+            if (selectedMode == CryonexConfig.MODE_VM) {
+                CryonexApplication.ensureVirtualEngineReady(this);
+            }
             CryonexConfig.execMode = selectedMode;
             CryonexConfig.save(this);
             prefs.edit().putBoolean("nonRootMode", selectedMode == CryonexConfig.MODE_VM).apply();
@@ -1002,15 +1005,22 @@ public class MainActivity extends AppCompatActivity {
             txtShieldSubStatus.setText(luaLabel + lastInfo + " • Tap to inspect");
         }
 
-        // Async refresh kernel iptables counters in Root mode
-        if (isRoot && RootIptablesFirewall.isRunning.get()) {
+        // Async refresh/reattach kernel iptables counters in Root mode (survives process restart)
+        if (isRoot && shieldOn) {
+            final String gPkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
             new Thread(() -> {
-                RootIptablesFirewall.refreshStats();
+                boolean active = RootIptablesFirewall.reattachOrRefresh(this, gPkg);
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed() || selectedMode != CryonexConfig.MODE_ROOT) return;
                     long pBlk = RootIptablesFirewall.blockedPackets.get();
+                    long pAlw = RootIptablesFirewall.allowedPackets.get();
                     txtShieldTotalBlocked.setText(String.format(Locale.US,
                             "Blocked: %d  (Kernel L3-L7)", pBlk));
+                    if (active) {
+                        txtShieldBadge.setText("● ROOT ACTIVE");
+                        txtShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
+                    }
+                    txtShieldSubStatus.setText("Kernel L3-L7 (Zero-Injection) • Allowed: " + pAlw + " • Tap to inspect");
                 });
             }).start();
         }

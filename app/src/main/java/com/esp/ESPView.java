@@ -243,18 +243,16 @@ public class ESPView extends View {
         float leftX = cx - totalW * 0.5f;
 
         pillRect.set(leftX, topY, leftX + totalW, topY + pillH);
-        canvas.save();
-        clipPath.reset();
-        clipPath.addRoundRect(pillRect, 12f, 12f, Path.Direction.CW);
-        canvas.clipPath(clipPath);
-
-        hudPlyPaint.setColor(CryonexConfig.colorHudPly);
-        canvas.drawRect(leftX, topY, leftX + lw, topY + pillH, hudPlyPaint);
-
         hudBotPaint.setColor(CryonexConfig.colorHudBot);
-        canvas.drawRect(leftX + lw, topY, leftX + totalW, topY + pillH, hudBotPaint);
-        canvas.restore();
+        canvas.drawRoundRect(pillRect, 12f, 12f, hudBotPaint);
 
+        // Zero-stencil left half fill (avoids GPU clipPath MSAA pass every frame)
+        hudPlyPaint.setColor(CryonexConfig.colorHudPly);
+        pillRect.set(leftX, topY, leftX + lw, topY + pillH);
+        canvas.drawRoundRect(pillRect, 12f, 12f, hudPlyPaint);
+        canvas.drawRect(leftX + lw - 12f, topY, leftX + lw, topY + pillH, hudPlyPaint);
+
+        pillRect.set(leftX, topY, leftX + totalW, topY + pillH);
         canvas.drawRoundRect(pillRect, 12f, 12f, hudBorderPaint);
 
         hudTextPaint.setColor(Color.WHITE);

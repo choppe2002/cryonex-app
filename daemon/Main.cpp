@@ -20,6 +20,7 @@
 #include <unistd.h>
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -35,6 +36,7 @@
 
 static bool gEnableDebugLog = false;
 static std::atomic<bool> gRunning{true};
+static std::atomic<bool> gClientConnected{false};
 static int gRequestedGameId = -1; // -1 = auto-detect supported game, 0=Global, 1=FLASH, 2=KR, 3=BGMI
 static std::atomic<int> gActiveGameId{Offsets::GAME_GLOBAL};
 
@@ -953,6 +955,10 @@ static void ScannerThread() {
     bool hasDumpedWorld = false;
 
     while (gRunning.load()) {
+        if (!gClientConnected.load()) {
+            usleep(120000);
+            continue;
+        }
         // Resolve target profile & PID (explicit --game <id> or auto-detect across supported profiles)
         pid_t newPid = -1;
         int matchedGameId = gActiveGameId.load();
@@ -1569,10 +1575,21 @@ int main(int argc, char** argv) {
     std::thread scanner(ScannerThread);
     scanner.detach();
 
+    // Auto-exit after 90s with no connected client so orphaned daemons never accumulate in RAM
+    struct timeval acceptTv{};
+    acceptTv.tv_sec = 90;
+    acceptTv.tv_usec = 0;
+    setsockopt(srv, SOL_SOCKET, SO_RCVTIMEO, &acceptTv, sizeof(acceptTv));
+
     while (gRunning.load()) {
         int client = accept(srv, nullptr, nullptr);
         if (client < 0) {
             if (!gRunning.load()) break;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                LogMsg("No client connected for 90s; exiting cleanly.");
+                gRunning.store(false);
+                break;
+            }
             usleep(20000);
             continue;
         }
@@ -1608,6 +1625,7 @@ int main(int argc, char** argv) {
         hsTv.tv_sec = 0;
         hsTv.tv_usec = 0;
         setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &hsTv, sizeof(hsTv));
+        gClientConnected.store(true);
 
         struct TrackCache {
             Vec3 pos{};
@@ -2814,9 +2832,11 @@ int main(int argc, char** argv) {
                 usleep(static_cast<useconds_t>(targetUs - elapsedUs));
             }
         }
+        gClientConnected.store(false);
         touchAim.Close();
         close(client);
     }
+    gRunning.store(false);
     close(srv);
     return 0;
 }

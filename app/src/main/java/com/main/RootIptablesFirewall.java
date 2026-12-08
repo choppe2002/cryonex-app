@@ -52,6 +52,7 @@ public final class RootIptablesFirewall {
     public static volatile boolean ipv6ChainSupported = false;
     public static volatile int resolvedFallbackIpCount = 0;
 
+    private static final Object APPLY_LOCK = new Object();
     private static final AtomicBoolean watchdogRunning = new AtomicBoolean(false);
     private static final AtomicLong lastReapplyMs = new AtomicLong(0L);
     private static volatile Context watchdogCtx = null;
@@ -287,6 +288,7 @@ public final class RootIptablesFirewall {
     }
 
     private static ApplyResult applyInternal(Context ctx, String targetPkg, boolean preserveCounters) {
+      synchronized (APPLY_LOCK) {
         int uid = resolvePackageUid(ctx, targetPkg);
         if (uid <= 0) {
             lastError = "Target package not installed: " + targetPkg;
@@ -295,7 +297,7 @@ public final class RootIptablesFirewall {
         }
 
         if (preserveCounters && isRunning.get()) {
-            refreshStats();
+            refreshStatsInternal(false);
             baseBlockedPackets.set(blockedPackets.get());
             baseAllowedPackets.set(allowedPackets.get());
             baseRuleHits.clear();
@@ -348,9 +350,11 @@ public final class RootIptablesFirewall {
             }
             return new ApplyResult(false, lastError, uid);
         }
+      }
     }
 
     public static void clear() {
+      synchronized (APPLY_LOCK) {
         stopWatchdog();
         String script = buildCleanupSnippet("iptables")
                 + buildCleanupSnippet("ip6tables")
@@ -370,6 +374,7 @@ public final class RootIptablesFirewall {
         blockedPackets.set(0);
         allowedPackets.set(0);
         blockedRuleHits.clear();
+      }
     }
 
     private static void triggerImmediateWatchdogCheck() {
@@ -471,12 +476,37 @@ public final class RootIptablesFirewall {
     }
 
     /**
+     * Re-attaches to an already-live CRYONEX_FW kernel chain after an OS process restart
+     * without flushing or zeroing live blocked/allowed counters, and refreshes stats.
+     */
+    public static boolean reattachOrRefresh(Context ctx, String targetPkg) {
+        boolean saw = refreshStatsInternal(true);
+        if (saw) {
+            if (targetPkg != null && !targetPkg.isEmpty()) {
+                activePackage = targetPkg;
+                if (activeUid <= 0 && ctx != null) {
+                    activeUid = resolvePackageUid(ctx, targetPkg);
+                }
+            }
+            isRunning.set(true);
+            if (ctx != null) startWatchdog(ctx);
+            return true;
+        }
+        return false;
+    }
+
+    /**
      * Queries exact kernel packet counters across L3 IP, L4 Port, and L6/L7 String match rules.
      */
     public static void refreshStats() {
         if (!isRunning.get()) return;
+        refreshStatsInternal(false);
+    }
+
+    private static boolean refreshStatsInternal(boolean allowReattach) {
+        if (!allowReattach && !isRunning.get()) return false;
         String out = runSu("iptables -L " + CHAIN + " -v -n -x 2>/dev/null; echo ---V6---; ip6tables -L " + CHAIN + " -v -n -x 2>/dev/null");
-        if (out.isEmpty()) return;
+        if (out.isEmpty()) return false;
 
         long blocked = 0;
         long allowed = 0;
@@ -555,8 +585,10 @@ public final class RootIptablesFirewall {
             }
             blockedRuleHits.clear();
             blockedRuleHits.putAll(merged);
+            return true;
         } else {
             isRunning.set(false);
+            return false;
         }
     }
 }
