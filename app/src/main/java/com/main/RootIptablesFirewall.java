@@ -112,6 +112,54 @@ public final class RootIptablesFirewall {
                 + bin + " -X " + CHAIN + " 2>/dev/null; ";
     }
 
+    private static String buildDnsWireHex(String dom) {
+        if (dom == null || dom.isEmpty()) return "";
+        String[] parts = dom.toLowerCase(Locale.US).split("\\.");
+        if (parts.length < 2) return "";
+        StringBuilder sb = new StringBuilder();
+        for (String p : parts) {
+            if (p.isEmpty() || p.length() > 63) return "";
+            sb.append(String.format(Locale.US, "|%02x|", p.length())).append(p);
+        }
+        sb.append("|00|");
+        return sb.toString();
+    }
+
+    private static String decodeDnsWireHex(String rawHexMatch) {
+        if (rawHexMatch == null || rawHexMatch.isEmpty()) return "dns";
+        StringBuilder out = new StringBuilder();
+        int i = 0;
+        int n = rawHexMatch.length();
+        while (i < n) {
+            char c = rawHexMatch.charAt(i);
+            if (c == '|') {
+                int end = rawHexMatch.indexOf('|', i + 1);
+                if (end < 0) break;
+                String hexBytes = rawHexMatch.substring(i + 1, end).trim();
+                String[] toks = hexBytes.split("\\s+");
+                for (String tok : toks) {
+                    if (tok.isEmpty()) continue;
+                    try {
+                        int b = Integer.parseInt(tok, 16);
+                        if (b == 0) {
+                            // terminator
+                        } else if (b < 32 && out.length() > 0) {
+                            out.append('.');
+                        } else if (b >= 33 && b <= 126) {
+                            out.append((char) b);
+                        }
+                    } catch (NumberFormatException ignored) {}
+                }
+                i = end + 1;
+            } else {
+                out.append(c);
+                i++;
+            }
+        }
+        String res = out.toString().trim();
+        return res.isEmpty() ? "dns" : res;
+    }
+
     private static String buildApplySnippet(String bin, int uid,
                                             List<FirewallRuleStore.PortRule> portRules,
                                             List<String> blockedIps,
@@ -134,7 +182,7 @@ public final class RootIptablesFirewall {
             }
         }
 
-        // Layer 6 (TLS SNI on TCP/443) & Layer 7 (DNS on UDP/53) via xt_string (gracefully skipped if kernel lacks xt_string)
+        // Layer 6 (TLS SNI on TCP/443) & Layer 7 (exact wire-format DNS QNAME on UDP/53) via xt_string
         if (blockedDomains != null && !blockedDomains.isEmpty()) {
             int maxDomains = Math.min(blockedDomains.size(), 24);
             for (int i = 0; i < maxDomains; i++) {
@@ -143,12 +191,10 @@ public final class RootIptablesFirewall {
                 sb.append(bin).append(" -A ").append(CHAIN)
                   .append(" -p tcp --dport 443 -m string --string '").append(dom)
                   .append("' --algo bm -j REJECT --reject-with tcp-reset 2>/dev/null || true; ");
-                // DNS QNAME uses length-prefixed labels; match longest distinctive label
-                String[] parts = dom.split("\\.");
-                String label = parts.length >= 2 ? parts[parts.length - 2] : dom;
-                if (label.length() >= 4 && !"qq".equals(label) && !"com".equals(label)) {
+                String dnsHex = buildDnsWireHex(dom);
+                if (!dnsHex.isEmpty()) {
                     sb.append(bin).append(" -A ").append(CHAIN)
-                      .append(" -p udp --dport 53 -m string --string '").append(label)
+                      .append(" -p udp --dport 53 -m string --hex-string '").append(dnsHex)
                       .append("' --algo bm -j DROP 2>/dev/null || true; ");
                 }
             }
@@ -189,11 +235,11 @@ public final class RootIptablesFirewall {
     }
 
     private static String buildHostsSinkholeSnippet(List<String> domains) {
-        // Prefer Magisk systemless hosts file if present, else /system/etc/hosts if writable
+        // Prefer KernelSU/Magisk systemless writable hosts paths; verify actual writability (erofs/ro /system fails touch)
         StringBuilder sb = new StringBuilder();
         sb.append("HFILE=''; ");
-        sb.append("for f in /data/adb/modules/hosts/system/etc/hosts /system/etc/hosts; do ");
-        sb.append("if [ -w \"$f\" ]; then HFILE=\"$f\"; break; fi; done; ");
+        sb.append("for f in /data/adb/modules/bindhosts/system/etc/hosts /data/adb/modules/hosts/system/etc/hosts /system/etc/hosts; do ");
+        sb.append("if [ -f \"$f\" ] && (cat \"$f\" >/dev/null 2>&1) && (touch \"$f\" 2>/dev/null); then HFILE=\"$f\"; break; fi; done; ");
         sb.append("if [ -n \"$HFILE\" ]; then ");
         sb.append("sed -i '/").append(HOSTS_BEGIN).append("/,/").append(HOSTS_END).append("/d' \"$HFILE\" 2>/dev/null; ");
         if (domains != null && !domains.isEmpty()) {
@@ -204,7 +250,7 @@ public final class RootIptablesFirewall {
                     sb.append("0.0.0.0 ").append(clean).append("\\n");
                 }
             }
-            sb.append(HOSTS_END).append("\\n' >> \"$HFILE\" && echo CX_HOSTS_OK; ");
+            sb.append(HOSTS_END).append("\\n' >> \"$HFILE\" 2>/dev/null && echo CX_HOSTS_OK; ");
         }
         sb.append("fi; ");
         return sb.toString();
@@ -301,10 +347,15 @@ public final class RootIptablesFirewall {
         long blocked = 0;
         long allowed = 0;
         boolean sawChain = false;
+        boolean inV6 = false;
         Map<String, Long> perRule = new LinkedHashMap<>();
         String[] lines = out.split("\n");
         for (String raw : lines) {
             String line = raw.trim();
+            if (line.equals("---V6---")) {
+                inV6 = true;
+                continue;
+            }
             if (line.startsWith("Chain " + CHAIN)) {
                 sawChain = true;
                 continue;
@@ -316,6 +367,7 @@ public final class RootIptablesFirewall {
                 long pkts = Long.parseLong(cols[0]);
                 String target = cols[2];
                 String proto = cols[3].toUpperCase(Locale.US);
+                int dstCol = inV6 ? 7 : 8;
                 if ("REJECT".equals(target) || "DROP".equals(target)) {
                     blocked += pkts;
                     if (pkts > 0) {
@@ -325,14 +377,17 @@ public final class RootIptablesFirewall {
                             int q1 = line.indexOf('"', strIdx);
                             int q2 = (q1 >= 0) ? line.indexOf('"', q1 + 1) : -1;
                             String matched = (q1 >= 0 && q2 > q1) ? line.substring(q1 + 1, q2) : "domain";
+                            if (matched.indexOf('|') >= 0) {
+                                matched = decodeDnsWireHex(matched);
+                            }
                             key = (line.contains("dpt:443") ? "L6 SNI " : "L7 DNS ") + matched;
                         } else if (line.contains("dpt:")) {
                             int idx = line.indexOf("dpt:");
                             int end = idx + 4;
                             while (end < line.length() && Character.isDigit(line.charAt(end))) end++;
                             key = "L4 " + proto + " :" + line.substring(idx + 4, end);
-                        } else if (cols.length >= 9 && !"0.0.0.0/0".equals(cols[8]) && !"::/0".equals(cols[8])) {
-                            key = "L3 IP " + cols[8];
+                        } else if (cols.length > dstCol && !"0.0.0.0/0".equals(cols[dstCol]) && !"::/0".equals(cols[dstCol])) {
+                            key = "L3 IP " + cols[dstCol];
                         } else {
                             key = "L4 " + proto;
                         }

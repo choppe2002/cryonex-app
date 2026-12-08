@@ -532,11 +532,21 @@ public class CryonexFirewallService extends VpnService {
             recordBlockedEvent("L4 UDP :" + dstPort, "L4 UDP :" + dstPort + " -> " + formatIpv4(dstIp));
             return;
         }
-        // Layer 7: DNS query domain check (UDP/53)
+        // Layer 7: DNS query domain check (UDP/53) — return immediate NXDOMAIN to prevent client retry stalls
         if (dstPort == 53 && payloadLen >= 17) {
             String qname = ShieldRulesStore.extractDnsQueryName(buf, payloadOffset, payloadLen);
             if (qname != null && ShieldRulesStore.isDomainBlocked(activeBlockedDomains, qname)) {
                 recordBlockedEvent("L7 DNS " + qname, "L7 DNS: " + qname);
+                byte[] resp = new byte[payloadLen];
+                System.arraycopy(buf, payloadOffset, resp, 0, payloadLen);
+                // Set QR=1 (response), preserve RD, clear AA/TC, set RA=1 and RCODE=3 (NXDOMAIN)
+                resp[2] = (byte) (0x80 | (resp[2] & 0x01));
+                resp[3] = (byte) 0x83;
+                // Zero ANCOUNT, NSCOUNT, ARCOUNT
+                resp[6] = 0; resp[7] = 0;
+                resp[8] = 0; resp[9] = 0;
+                resp[10] = 0; resp[11] = 0;
+                sendUdpPacket(dstIp, dstPort, srcIp, srcPort, resp, 0, resp.length);
                 return;
             }
         }

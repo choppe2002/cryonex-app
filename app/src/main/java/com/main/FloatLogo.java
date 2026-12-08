@@ -10,6 +10,7 @@ import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.VpnService;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -66,8 +67,14 @@ public class FloatLogo extends Service {
     private View touchZoneView;
     private WindowManager.LayoutParams touchZoneParams;
     private TextView btnMoveLockZone;
-    private final LinearLayout[] tabs = new LinearLayout[7];
-    private final TextView[] tabBtns = new TextView[7];
+    private final LinearLayout[] tabs = new LinearLayout[8];
+    private final TextView[] tabBtns = new TextView[8];
+    private TextView txtFloatShieldBadge;
+    private TextView txtFloatShieldCounts;
+    private TextView txtFloatShieldLog;
+    private Switch swFloatShield;
+    private Switch swFloatCapturePrivacy;
+    private boolean syncingFloatShield = false;
     private Button btnOverlayToggle;
     private TextView btnQuickFight;
     private TextView btnQuickAim;
@@ -588,12 +595,16 @@ public class FloatLogo extends Service {
                     ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                     : WindowManager.LayoutParams.TYPE_PHONE;
 
+            int wmFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
+            if (CryonexConfig.hideFromCapture) {
+                wmFlags |= WindowManager.LayoutParams.FLAG_SECURE;
+            }
             params = new WindowManager.LayoutParams(
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     layoutType,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                    wmFlags,
                     PixelFormat.TRANSLUCENT
             );
             params.gravity = Gravity.TOP | Gravity.START;
@@ -773,14 +784,17 @@ public class FloatLogo extends Service {
         body.setLayoutParams(new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
+        ScrollView sidebarScroll = new ScrollView(this);
+        sidebarScroll.setVerticalScrollBarEnabled(false);
+        sidebarScroll.setBackgroundColor(Color.parseColor("#FF0B0F1A"));
+        sidebarScroll.setLayoutParams(new LinearLayout.LayoutParams(dp(96), LinearLayout.LayoutParams.MATCH_PARENT));
+
         LinearLayout sidebar = new LinearLayout(this);
         sidebar.setOrientation(LinearLayout.VERTICAL);
-        sidebar.setBackgroundColor(Color.parseColor("#FF0B0F1A"));
-        sidebar.setLayoutParams(new LinearLayout.LayoutParams(dp(96), LinearLayout.LayoutParams.MATCH_PARENT));
         sidebar.setPadding(dp(6), dp(8), dp(6), dp(8));
 
-        String[] names = { "Visual", "Aiming", "Colors", "Loot", "Vehicles", "Perf", "Engine" };
-        for (int i = 0; i < 7; i++) {
+        String[] names = { "Visual", "Aiming", "Colors", "Loot", "Vehicles", "Perf", "Engine", "Shield" };
+        for (int i = 0; i < 8; i++) {
             final int idx = i;
             tabBtns[i] = makeTabButton(names[i]);
             tabBtns[i].setOnClickListener(v -> selectTab(idx));
@@ -789,7 +803,8 @@ public class FloatLogo extends Service {
             tabs[i] = new LinearLayout(this);
             tabs[i].setOrientation(LinearLayout.VERTICAL);
         }
-        body.addView(sidebar);
+        sidebarScroll.addView(sidebar);
+        body.addView(sidebarScroll);
 
         ScrollView contentScroll = new ScrollView(this);
         contentScroll.setLayoutParams(new LinearLayout.LayoutParams(
@@ -1243,7 +1258,133 @@ public class FloatLogo extends Service {
         footer.addView(btnExit);
         tabs[6].addView(footer);
 
-        for (int i = 0; i < 7; i++) contentHost.addView(tabs[i]);
+        // --- TAB 7: CRYONEX SHIELD (UNIFIED MULTI-LAYER PROTECTION) ---
+        addHeader(tabs[7], "Cryonex Shield");
+
+        LinearLayout shieldCard = new LinearLayout(this);
+        shieldCard.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable scBg = new GradientDrawable();
+        scBg.setColor(Color.parseColor("#FF101727"));
+        scBg.setStroke(dp(1), Color.parseColor("#5538BDF8"));
+        scBg.setCornerRadius(dp(10));
+        shieldCard.setBackground(scBg);
+        shieldCard.setPadding(dp(10), dp(9), dp(10), dp(9));
+
+        txtFloatShieldBadge = new TextView(this);
+        txtFloatShieldBadge.setText("● READY");
+        txtFloatShieldBadge.setTextColor(Color.parseColor("#FF38BDF8"));
+        txtFloatShieldBadge.setTextSize(10.5f);
+        txtFloatShieldBadge.setTypeface(null, Typeface.BOLD);
+        shieldCard.addView(txtFloatShieldBadge);
+
+        txtFloatShieldCounts = new TextView(this);
+        txtFloatShieldCounts.setText("Blocked: 0  (Ports: 0 • Lua: 0)");
+        txtFloatShieldCounts.setTextColor(Color.parseColor("#FFF8FAFC"));
+        txtFloatShieldCounts.setTextSize(12f);
+        txtFloatShieldCounts.setTypeface(null, Typeface.BOLD);
+        LinearLayout.LayoutParams fclp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        fclp.topMargin = dp(4);
+        shieldCard.addView(txtFloatShieldCounts, fclp);
+        tabs[7].addView(shieldCard);
+
+        boolean shieldInitOn = CryonexConfig.firewallEnabled || CryonexConfig.packetShieldEnabled;
+        swFloatShield = addToggle(tabs[7], "Cryonex Shield (Master ON/OFF)", shieldInitOn, isChecked -> {
+            if (syncingFloatShield) return;
+            CryonexConfig.firewallEnabled = isChecked;
+            CryonexConfig.packetShieldEnabled = isChecked;
+            save();
+            PacketShieldStore.syncNativeConfig(this, isChecked);
+            final boolean isRoot = (CryonexConfig.execMode == CryonexConfig.MODE_ROOT);
+            final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, CryonexConfig.gameVersion);
+            if (isRoot) {
+                new Thread(() -> {
+                    final String toastMsg;
+                    if (isChecked) {
+                        RootIptablesFirewall.ApplyResult fwRes = RootIptablesFirewall.apply(this, gamePkg);
+                        boolean luaOk = RootPacketShield.arm(this, gamePkg);
+                        if (fwRes != null && fwRes.ok) {
+                            toastMsg = luaOk ? "Cryonex Shield ON (Root)" : "Cryonex Shield ON (Root Firewall)";
+                        } else {
+                            toastMsg = (fwRes != null && fwRes.message != null)
+                                    ? fwRes.message : "Root Shield failed";
+                        }
+                    } else {
+                        RootIptablesFirewall.clear();
+                        RootPacketShield.disarm(gamePkg);
+                        toastMsg = "Cryonex Shield OFF";
+                    }
+                    if (rootLayout != null) {
+                        rootLayout.post(() -> {
+                            refreshFloatShieldTab();
+                            Toast.makeText(FloatLogo.this, toastMsg, Toast.LENGTH_SHORT).show();
+                        });
+                    }
+                }).start();
+            } else {
+                if (isChecked) {
+                    if (VpnService.prepare(this) == null) {
+                        Intent fi = new Intent(this, CryonexFirewallService.class);
+                        fi.setAction(CryonexFirewallService.ACTION_START);
+                        fi.putExtra(CryonexFirewallService.EXTRA_INCLUDE_SELF, true);
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(fi);
+                        else startService(fi);
+                        Toast.makeText(this, "Cryonex Shield ON (VPN + Lua)", Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(this, "Grant VPN permission once in Cryonex dashboard", Toast.LENGTH_SHORT).show();
+                    }
+                } else {
+                    Intent fi = new Intent(this, CryonexFirewallService.class);
+                    fi.setAction(CryonexFirewallService.ACTION_STOP);
+                    startService(fi);
+                    Toast.makeText(this, "Cryonex Shield OFF", Toast.LENGTH_SHORT).show();
+                }
+                if (rootLayout != null) rootLayout.postDelayed(this::refreshFloatShieldTab, 250L);
+            }
+        });
+
+        swFloatCapturePrivacy = addToggle(tabs[7], "Hide Overlay From Recording", CryonexConfig.hideFromCapture, c -> {
+            if (syncingFloatShield) return;
+            CryonexConfig.hideFromCapture = c;
+            save();
+            if (params != null && windowManager != null && rootLayout != null) {
+                if (c) params.flags |= WindowManager.LayoutParams.FLAG_SECURE;
+                else params.flags &= ~WindowManager.LayoutParams.FLAG_SECURE;
+                try { windowManager.updateViewLayout(rootLayout, params); } catch (Throwable ignored) {}
+            }
+            Toast.makeText(this, "Capture privacy " + (c ? "ON" : "OFF") + " (ESP applies on restart)", Toast.LENGTH_SHORT).show();
+        });
+
+        addHeader(tabs[7], "Blocked Activity Log");
+        txtFloatShieldLog = new TextView(this);
+        txtFloatShieldLog.setText("No blocked activity recorded yet.");
+        txtFloatShieldLog.setTextColor(Color.parseColor("#FF94A3B8"));
+        txtFloatShieldLog.setTextSize(10f);
+        GradientDrawable logBg = new GradientDrawable();
+        logBg.setColor(Color.parseColor("#FF0A0F1C"));
+        logBg.setStroke(dp(1), Color.parseColor("#FF1E2B44"));
+        logBg.setCornerRadius(dp(8));
+        txtFloatShieldLog.setBackground(logBg);
+        txtFloatShieldLog.setPadding(dp(9), dp(8), dp(9), dp(8));
+        tabs[7].addView(txtFloatShieldLog);
+
+        Button btnRefShield = makeActionBtn("↻ REFRESH SHIELD STATS", "#FF162238", "#FF38BDF8");
+        btnRefShield.setOnClickListener(v -> refreshFloatShieldTab());
+        tabs[7].addView(btnRefShield);
+
+        Button btnFloatCleanLogs = makeActionBtn("CLEAN GAME LOGS", "#FF162238", "#FF4ADE80");
+        btnFloatCleanLogs.setOnClickListener(v -> {
+            final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, CryonexConfig.gameVersion);
+            new Thread(() -> {
+                final String msg = RootShieldToolkit.cleanAppLogs(gamePkg);
+                if (rootLayout != null) {
+                    rootLayout.post(() -> Toast.makeText(FloatLogo.this, msg, Toast.LENGTH_SHORT).show());
+                }
+            }).start();
+        });
+        tabs[7].addView(btnFloatCleanLogs);
+
+        for (int i = 0; i < 8; i++) contentHost.addView(tabs[i]);
         contentScroll.addView(contentHost);
         body.addView(contentScroll);
         menuWindow.addView(body);
@@ -1431,9 +1572,82 @@ public class FloatLogo extends Service {
         }
     }
 
+    private void refreshFloatShieldTab() {
+        if (txtFloatShieldBadge == null || txtFloatShieldCounts == null || txtFloatShieldLog == null) return;
+        final boolean isRoot = (CryonexConfig.execMode == CryonexConfig.MODE_ROOT);
+        final boolean shieldOn = CryonexConfig.firewallEnabled || CryonexConfig.packetShieldEnabled;
+
+        new Thread(() -> {
+            if (isRoot && RootIptablesFirewall.isRunning.get()) {
+                RootIptablesFirewall.refreshStats();
+            }
+            final PacketShieldStore.LiveStats luaSt = isRoot
+                    ? RootPacketShield.readLiveStats()
+                    : PacketShieldStore.readLiveStats(this);
+            final long l4Blk = isRoot ? RootIptablesFirewall.blockedPackets.get() : CryonexFirewallService.blockedPackets.get();
+            final long l4Alw = isRoot ? RootIptablesFirewall.allowedPackets.get() : CryonexFirewallService.allowedPackets.get();
+            final long totalBlk = l4Blk + luaSt.blocked;
+            final boolean l4Active = isRoot ? RootIptablesFirewall.isRunning.get() : CryonexFirewallService.isRunning;
+
+            final java.util.List<String> portHits = isRoot
+                    ? RootIptablesFirewall.getBlockedSummary()
+                    : CryonexFirewallService.getBlockedPortSummary();
+
+            StringBuilder sb = new StringBuilder();
+            sb.append(isRoot ? "Mode: Root (Kernel + Lua)\n" : "Mode: Non-Root (VPN + Lua)\n");
+            sb.append("Lua Filter: ").append(luaSt.status).append(" | Allowed: ").append(l4Alw + luaSt.allowed).append('\n');
+            if (!portHits.isEmpty()) {
+                sb.append("\nNetwork Blocked:\n");
+                int lim = Math.min(portHits.size(), 8);
+                for (int i = 0; i < lim; i++) sb.append("• ").append(portHits.get(i)).append('\n');
+            }
+            if (!luaSt.blockedItems.isEmpty()) {
+                sb.append("\nLua Blocked:\n");
+                int lim = Math.min(luaSt.blockedItems.size(), 8);
+                for (int i = 0; i < lim; i++) sb.append("• ").append(luaSt.blockedItems.get(i)).append('\n');
+            } else if (luaSt.blocked > 0 && luaSt.lastBlocked != null && !"none".equals(luaSt.lastBlocked)) {
+                sb.append("\nLua Blocked: ").append(luaSt.lastBlocked).append(" (").append(luaSt.blocked).append(")\n");
+            }
+            if (portHits.isEmpty() && luaSt.blocked == 0) {
+                sb.append("No blocked hits recorded yet.");
+            }
+            final String logTxt = sb.toString().trim();
+
+            if (rootLayout != null) {
+                rootLayout.post(() -> {
+                    if (txtFloatShieldBadge == null) return;
+                    syncingFloatShield = true;
+                    try {
+                        if (swFloatShield != null && swFloatShield.isChecked() != shieldOn) {
+                            swFloatShield.setChecked(shieldOn);
+                        }
+                        if (swFloatCapturePrivacy != null && swFloatCapturePrivacy.isChecked() != CryonexConfig.hideFromCapture) {
+                            swFloatCapturePrivacy.setChecked(CryonexConfig.hideFromCapture);
+                        }
+                    } finally {
+                        syncingFloatShield = false;
+                    }
+                    if (!shieldOn) {
+                        txtFloatShieldBadge.setText("● SHIELD OFF");
+                        txtFloatShieldBadge.setTextColor(Color.parseColor("#FF64748B"));
+                    } else if (l4Active || "HOOKED_NETUTIL".equals(luaSt.status)) {
+                        txtFloatShieldBadge.setText(isRoot ? "● ROOT SHIELD ACTIVE" : "● SHIELD ACTIVE");
+                        txtFloatShieldBadge.setTextColor(Color.parseColor("#FF4ADE80"));
+                    } else {
+                        txtFloatShieldBadge.setText("● SHIELD READY");
+                        txtFloatShieldBadge.setTextColor(Color.parseColor("#FF38BDF8"));
+                    }
+                    txtFloatShieldCounts.setText(String.format(Locale.US,
+                            "Blocked: %d  (Ports: %d • Lua: %d)", totalBlk, l4Blk, luaSt.blocked));
+                    txtFloatShieldLog.setText(logTxt);
+                });
+            }
+        }).start();
+    }
+
     private void selectTab(int idx) {
         currentTab = idx;
-        for (int i = 0; i < 7; i++) {
+        for (int i = 0; i < 8; i++) {
             boolean active = (i == idx);
             tabs[i].setVisibility(active ? View.VISIBLE : View.GONE);
             tabBtns[i].setTextColor(active ? Color.parseColor("#FF080A10") : Color.parseColor("#FF94A3B8"));
@@ -1445,6 +1659,8 @@ public class FloatLogo extends Service {
         }
         if (idx == 1) {
             refreshTouchStatusCard(null);
+        } else if (idx == 7) {
+            refreshFloatShieldTab();
         }
     }
 
@@ -1634,6 +1850,7 @@ public class FloatLogo extends Service {
             refreshOverlayToggleBtn();
             refreshHeaderBadges();
             refreshTouchStatusCard(null);
+            if (currentTab == 7) refreshFloatShieldTab();
         }
         menuWindow.setVisibility(menuOpen ? View.VISIBLE : View.GONE);
     }
