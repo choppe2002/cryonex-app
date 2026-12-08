@@ -10,8 +10,8 @@ android {
         applicationId "com.cryonex.app"
         minSdk 23
         targetSdk 29
-        versionCode 29
-        versionName "1.6.22"
+        versionCode 30
+        versionName "1.6.23"
         buildConfigField "String", "RELEASE_TAG", "\"v1.6\""
 
         ndk {
@@ -30,10 +30,20 @@ android {
 
     signingConfigs {
         cryonex {
-            storeFile file('cryonex.jks')
-            storePassword 'cryonex2026'
-            keyAlias 'cryonex'
-            keyPassword 'cryonex2026'
+            def ksPropsFile = rootProject.file('keystore.properties')
+            def ksProps = new Properties()
+            if (ksPropsFile.exists()) {
+                ksPropsFile.withInputStream { ksProps.load(it) }
+            }
+            def ksPath = System.getenv('CRYONEX_KEYSTORE_PATH') ?: ksProps.getProperty('storeFile', 'cryonex.jks')
+            def ksPass = System.getenv('CRYONEX_KEYSTORE_PASS') ?: ksProps.getProperty('storePassword', '')
+            def kAlias = System.getenv('CRYONEX_KEY_ALIAS') ?: ksProps.getProperty('keyAlias', 'cryonex')
+            def kPass  = System.getenv('CRYONEX_KEY_PASS') ?: ksProps.getProperty('keyPassword', ksPass)
+
+            storeFile file(ksPath)
+            storePassword ksPass
+            keyAlias kAlias
+            keyPassword kPass
         }
     }
 

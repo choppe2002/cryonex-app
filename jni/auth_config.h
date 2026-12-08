@@ -10,7 +10,24 @@ namespace AuthConfig {
 inline constexpr const char* RELEASE_TAG = "v1.6";
 inline constexpr uint8_t KEY_MASK = 0x5Au;
 
-// 32-byte HMAC-SHA256 shared secret (XOR-masked with KEY_MASK so plain strings cannot extract it)
+// Optional asymmetric Ed25519 public key (32 bytes, safe to embed in client binaries).
+// Run `python3 auth-server/server.py --gen-ed25519`, set CRYONEX_ED25519_PRIV on Altare,
+// paste the generated public key here, and flip ALLOW_LEGACY_HMAC to false after rollout.
+inline constexpr uint8_t ED25519_PUBKEY[32] = {
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+};
+inline constexpr bool ALLOW_LEGACY_HMAC = true;
+
+inline bool HasEd25519PubKey() {
+    uint8_t acc = 0;
+    for (uint8_t b : ED25519_PUBKEY) acc |= b;
+    return acc != 0;
+}
+
+// 32-byte legacy HMAC-SHA256 shared secret (XOR-masked with KEY_MASK)
 inline constexpr uint8_t MASKED_SECRET[32] = {
     0xF5, 0x11, 0x08, 0xD0, 0x3F, 0x66, 0x53, 0x65,
     0x3A, 0x5E, 0x36, 0x44, 0x0E, 0xBD, 0xC4, 0xAF,

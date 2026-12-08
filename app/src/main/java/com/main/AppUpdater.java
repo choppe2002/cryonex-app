@@ -508,6 +508,12 @@ public final class AppUpdater {
     public static void showStyledHealthDialog(
             Activity activity, String targetLabel,
             java.util.List<RootShieldToolkit.HealthRow> rows, Runnable onCleanLogs) {
+        showStyledHealthDialog(activity, targetLabel, rows, onCleanLogs, null);
+    }
+
+    public static void showStyledHealthDialog(
+            Activity activity, String targetLabel,
+            java.util.List<RootShieldToolkit.HealthRow> rows, Runnable onCleanLogs, Runnable onCleanTmp) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         LinearLayout card = new LinearLayout(activity);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -625,23 +631,38 @@ public final class AppUpdater {
         AppCompatButton btnClean = new AppCompatButton(activity);
         btnClean.setText("CLEAN LOGS");
         btnClean.setTextColor(Color.parseColor("#FF38BDF8"));
-        btnClean.setTextSize(11.5f);
+        btnClean.setTextSize(11f);
         btnClean.setTypeface(null, android.graphics.Typeface.BOLD);
         btnClean.setAllCaps(true);
         btnClean.setBackgroundResource(R.drawable.btn_outline_cyan);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(activity, 42), 1f);
-        clp.rightMargin = dp(activity, 6);
+        clp.rightMargin = dp(activity, 5);
         btnRow.addView(btnClean, clp);
+
+        AppCompatButton btnCleanTmp = null;
+        if (onCleanTmp != null) {
+            btnCleanTmp = new AppCompatButton(activity);
+            btnCleanTmp.setText("CLEAN /TMP");
+            btnCleanTmp.setTextColor(Color.parseColor("#FFFBBF24"));
+            btnCleanTmp.setTextSize(10.5f);
+            btnCleanTmp.setTypeface(null, android.graphics.Typeface.BOLD);
+            btnCleanTmp.setAllCaps(true);
+            btnCleanTmp.setBackgroundResource(R.drawable.btn_outline_cyan);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, dp(activity, 42), 1f);
+            tlp.leftMargin = dp(activity, 4);
+            tlp.rightMargin = dp(activity, 4);
+            btnRow.addView(btnCleanTmp, tlp);
+        }
 
         AppCompatButton btnClose = new AppCompatButton(activity);
         btnClose.setText("CLOSE");
         btnClose.setTextColor(Color.parseColor("#FF070910"));
-        btnClose.setTextSize(12f);
+        btnClose.setTextSize(11.5f);
         btnClose.setTypeface(null, android.graphics.Typeface.BOLD);
         btnClose.setAllCaps(true);
         btnClose.setBackgroundResource(R.drawable.btn_primary);
-        LinearLayout.LayoutParams xlp = new LinearLayout.LayoutParams(0, dp(activity, 42), 1f);
-        xlp.leftMargin = dp(activity, 6);
+        LinearLayout.LayoutParams xlp = new LinearLayout.LayoutParams(0, dp(activity, 42), 0.9f);
+        xlp.leftMargin = dp(activity, 5);
         btnRow.addView(btnClose, xlp);
 
         card.addView(btnRow, brlp);
@@ -654,10 +675,42 @@ public final class AppUpdater {
             try { dlg.dismiss(); } catch (Throwable ignored) {}
             if (onCleanLogs != null) onCleanLogs.run();
         });
+        if (btnCleanTmp != null) {
+            btnCleanTmp.setOnClickListener(v -> {
+                try { dlg.dismiss(); } catch (Throwable ignored) {}
+                onCleanTmp.run();
+            });
+        }
         btnClose.setOnClickListener(v -> {
             try { dlg.dismiss(); } catch (Throwable ignored) {}
         });
         dlg.show();
+    }
+
+    private static android.text.SpannableStringBuilder colorizeShieldLog(String raw) {
+        android.text.SpannableStringBuilder ssb = new android.text.SpannableStringBuilder(raw != null ? raw : "");
+        if (raw == null || raw.isEmpty()) return ssb;
+        String[][] tagColors = new String[][]{
+                {"[L3", "#FFF87171"},
+                {"[L4", "#FFFBBF24"},
+                {"[L6", "#FFC084FC"},
+                {"[L7", "#FF38BDF8"},
+        };
+        for (String[] tc : tagColors) {
+            String prefix = tc[0];
+            int color = Color.parseColor(tc[1]);
+            int idx = 0;
+            while ((idx = raw.indexOf(prefix, idx)) >= 0) {
+                int end = raw.indexOf(']', idx);
+                if (end < 0) break;
+                ssb.setSpan(new android.text.style.ForegroundColorSpan(color),
+                        idx, end + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ssb.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+                        idx, end + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                idx = end + 1;
+            }
+        }
+        return ssb;
     }
 
     /**
@@ -666,6 +719,12 @@ public final class AppUpdater {
     public static void showStyledBlockedActivityDialog(
             Activity activity, long totalBlocked, String summaryBody,
             Runnable onRefresh, Runnable onCopy) {
+        showStyledBlockedActivityDialog(activity, totalBlocked, summaryBody, onRefresh, onCopy, null);
+    }
+
+    public static void showStyledBlockedActivityDialog(
+            Activity activity, long totalBlocked, String summaryBody,
+            Runnable onRefresh, Runnable onCopy, Runnable onExport) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         LinearLayout card = new LinearLayout(activity);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -702,7 +761,7 @@ public final class AppUpdater {
                 dp(activity, 1), dp(activity, 14)));
         scroll.setPadding(dp(activity, 13), dp(activity, 11), dp(activity, 13), dp(activity, 11));
         TextView tvBody = new TextView(activity);
-        tvBody.setText(summaryBody);
+        tvBody.setText(colorizeShieldLog(summaryBody));
         tvBody.setTextColor(Color.parseColor("#FFCBD5E1"));
         tvBody.setTextSize(11.5f);
         tvBody.setLineSpacing(dp(activity, 3), 1.0f);
@@ -721,32 +780,46 @@ public final class AppUpdater {
         AppCompatButton btnRef = new AppCompatButton(activity);
         btnRef.setText("REFRESH");
         btnRef.setTextColor(Color.parseColor("#FF38BDF8"));
-        btnRef.setTextSize(11f);
+        btnRef.setTextSize(10.5f);
         btnRef.setTypeface(null, android.graphics.Typeface.BOLD);
         btnRef.setBackgroundResource(R.drawable.btn_outline_cyan);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(0, dp(activity, 40), 1f);
-        rlp.rightMargin = dp(activity, 5);
+        rlp.rightMargin = dp(activity, 4);
         btnRow.addView(btnRef, rlp);
 
         AppCompatButton btnCopy = new AppCompatButton(activity);
         btnCopy.setText("COPY");
         btnCopy.setTextColor(Color.parseColor("#FFCBD5E1"));
-        btnCopy.setTextSize(11f);
+        btnCopy.setTextSize(10.5f);
         btnCopy.setTypeface(null, android.graphics.Typeface.BOLD);
         btnCopy.setBackgroundResource(R.drawable.btn_outline_cyan);
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(activity, 40), 0.85f);
-        clp.leftMargin = dp(activity, 5);
-        clp.rightMargin = dp(activity, 5);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(activity, 40), 0.8f);
+        clp.leftMargin = dp(activity, 4);
+        clp.rightMargin = dp(activity, 4);
         btnRow.addView(btnCopy, clp);
+
+        AppCompatButton btnExport = null;
+        if (onExport != null) {
+            btnExport = new AppCompatButton(activity);
+            btnExport.setText("EXPORT");
+            btnExport.setTextColor(Color.parseColor("#FF4ADE80"));
+            btnExport.setTextSize(10.5f);
+            btnExport.setTypeface(null, android.graphics.Typeface.BOLD);
+            btnExport.setBackgroundResource(R.drawable.btn_outline_cyan);
+            LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(0, dp(activity, 40), 0.9f);
+            elp.leftMargin = dp(activity, 4);
+            elp.rightMargin = dp(activity, 4);
+            btnRow.addView(btnExport, elp);
+        }
 
         AppCompatButton btnClose = new AppCompatButton(activity);
         btnClose.setText("CLOSE");
         btnClose.setTextColor(Color.parseColor("#FF070910"));
-        btnClose.setTextSize(11.5f);
+        btnClose.setTextSize(11f);
         btnClose.setTypeface(null, android.graphics.Typeface.BOLD);
         btnClose.setBackgroundResource(R.drawable.btn_primary);
-        LinearLayout.LayoutParams xlp = new LinearLayout.LayoutParams(0, dp(activity, 40), 1f);
-        xlp.leftMargin = dp(activity, 5);
+        LinearLayout.LayoutParams xlp = new LinearLayout.LayoutParams(0, dp(activity, 40), 0.9f);
+        xlp.leftMargin = dp(activity, 4);
         btnRow.addView(btnClose, xlp);
 
         card.addView(btnRow, brlp);
@@ -759,6 +832,9 @@ public final class AppUpdater {
         btnCopy.setOnClickListener(v -> {
             if (onCopy != null) onCopy.run();
         });
+        if (btnExport != null) {
+            btnExport.setOnClickListener(v -> onExport.run());
+        }
         btnClose.setOnClickListener(v -> {
             try { dlg.dismiss(); } catch (Throwable ignored) {}
         });

@@ -74,6 +74,11 @@ public class FloatLogo extends Service {
     private TextView txtFloatShieldLog;
     private Switch swFloatShield;
     private Switch swFloatCapturePrivacy;
+    private Switch swFloatDotQuic;
+    private Switch swFloatIpv6Guard;
+    private Switch swFloatAutoArm;
+    private Switch swFloatAutoClean;
+    private Runnable refreshShieldProfileSeg;
     private boolean syncingFloatShield = false;
     private Button btnOverlayToggle;
     private TextView btnQuickFight;
@@ -1353,6 +1358,68 @@ public class FloatLogo extends Service {
             Toast.makeText(this, "Hide from recording " + (c ? "ON" : "OFF") + " (applied)", Toast.LENGTH_SHORT).show();
         });
 
+        Runnable reloadActiveShield = () -> {
+            if (!CryonexConfig.firewallEnabled) return;
+            final boolean isRootMode = (CryonexConfig.execMode == CryonexConfig.MODE_ROOT);
+            final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, CryonexConfig.gameVersion);
+            if (isRootMode) {
+                new Thread(() -> {
+                    RootIptablesFirewall.apply(this, gamePkg);
+                    if (rootLayout != null) rootLayout.post(this::refreshFloatShieldTab);
+                }).start();
+            } else if (CryonexFirewallService.isRunning) {
+                Intent fi = new Intent(this, CryonexFirewallService.class);
+                fi.setAction(CryonexFirewallService.ACTION_RELOAD_RULES);
+                startService(fi);
+                if (rootLayout != null) rootLayout.postDelayed(this::refreshFloatShieldTab, 250L);
+            }
+        };
+
+        addHeader(tabs[7], "Shield Profile & Guards");
+        refreshShieldProfileSeg = addSegmented(
+                tabs[7],
+                "Protection Preset",
+                new String[]{"BALANCED", "STRICT", "CUSTOM"},
+                CryonexConfig.shieldProfile,
+                idx -> {
+                    if (syncingFloatShield) return;
+                    CryonexConfig.applyShieldProfile(this, idx);
+                    refreshFloatShieldTab();
+                    reloadActiveShield.run();
+                },
+                () -> CryonexConfig.shieldProfile
+        );
+
+        swFloatDotQuic = addToggle(tabs[7], "Block DoT (853) & QUIC (UDP/443)", CryonexConfig.shieldBlockDotQuic, c -> {
+            if (syncingFloatShield) return;
+            CryonexConfig.shieldBlockDotQuic = c;
+            CryonexConfig.shieldProfile = CryonexConfig.SHIELD_PROFILE_CUSTOM;
+            save();
+            if (refreshShieldProfileSeg != null) refreshShieldProfileSeg.run();
+            reloadActiveShield.run();
+        });
+
+        swFloatIpv6Guard = addToggle(tabs[7], "IPv6 Leak Guard (VPN)", CryonexConfig.shieldBlockIpv6Leak, c -> {
+            if (syncingFloatShield) return;
+            CryonexConfig.shieldBlockIpv6Leak = c;
+            CryonexConfig.shieldProfile = CryonexConfig.SHIELD_PROFILE_CUSTOM;
+            save();
+            if (refreshShieldProfileSeg != null) refreshShieldProfileSeg.run();
+            reloadActiveShield.run();
+        });
+
+        swFloatAutoArm = addToggle(tabs[7], "Auto-Arm Shield On Launch", CryonexConfig.shieldAutoArm, c -> {
+            if (syncingFloatShield) return;
+            CryonexConfig.shieldAutoArm = c;
+            save();
+        });
+
+        swFloatAutoClean = addToggle(tabs[7], "Auto-Clean Game Logs On Stop", CryonexConfig.shieldAutoCleanOnStop, c -> {
+            if (syncingFloatShield) return;
+            CryonexConfig.shieldAutoCleanOnStop = c;
+            save();
+        });
+
         addHeader(tabs[7], "Blocked Activity Log");
         txtFloatShieldLog = new TextView(this);
         txtFloatShieldLog.setText("No blocked activity recorded yet.");
@@ -1689,6 +1756,21 @@ public class FloatLogo extends Service {
                         }
                         if (swFloatCapturePrivacy != null && swFloatCapturePrivacy.isChecked() != CryonexConfig.hideFromCapture) {
                             swFloatCapturePrivacy.setChecked(CryonexConfig.hideFromCapture);
+                        }
+                        if (swFloatDotQuic != null && swFloatDotQuic.isChecked() != CryonexConfig.shieldBlockDotQuic) {
+                            swFloatDotQuic.setChecked(CryonexConfig.shieldBlockDotQuic);
+                        }
+                        if (swFloatIpv6Guard != null && swFloatIpv6Guard.isChecked() != CryonexConfig.shieldBlockIpv6Leak) {
+                            swFloatIpv6Guard.setChecked(CryonexConfig.shieldBlockIpv6Leak);
+                        }
+                        if (swFloatAutoArm != null && swFloatAutoArm.isChecked() != CryonexConfig.shieldAutoArm) {
+                            swFloatAutoArm.setChecked(CryonexConfig.shieldAutoArm);
+                        }
+                        if (swFloatAutoClean != null && swFloatAutoClean.isChecked() != CryonexConfig.shieldAutoCleanOnStop) {
+                            swFloatAutoClean.setChecked(CryonexConfig.shieldAutoCleanOnStop);
+                        }
+                        if (refreshShieldProfileSeg != null) {
+                            refreshShieldProfileSeg.run();
                         }
                     } finally {
                         syncingFloatShield = false;

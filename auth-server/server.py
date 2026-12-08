@@ -88,9 +88,99 @@ else:
 _HMAC_HEX = os.environ.get("CRYONEX_HMAC_SECRET", "").strip()
 HMAC_KEY = bytes.fromhex(_HMAC_HEX) if len(_HMAC_HEX) == 64 else b""
 
+# Optional asymmetric Ed25519 signing seed (64 hex chars = 32-byte RFC 8032 private seed).
+# When configured, v1.6.23+ clients receive unforgeable Ed25519 tokens (`ed2:<b64url>`);
+# legacy clients automatically continue receiving HMAC-SHA256 tokens during OTA rollout.
+_ED25519_HEX = os.environ.get("CRYONEX_ED25519_PRIV", "").strip()
+ED25519_SEED = bytes.fromhex(_ED25519_HEX) if len(_ED25519_HEX) == 64 else b""
+
 EMAIL_RE = re.compile(r"^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$")
 DB_LOCK = threading.Lock()
 ADMIN_TOKENS = {}  # token -> expiry_epoch
+ADMIN_AUTH_LOCK = threading.Lock()
+ADMIN_LOGIN_ATTEMPTS = {}  # client_ip -> list[failure_epoch]
+ADMIN_LOGIN_MAX_FAILS = 5
+ADMIN_LOGIN_WINDOW_SEC = 900  # 15 minutes
+
+
+# ------------------------------------------------------------------
+# Pure-stdlib RFC 8032 Ed25519 Signer (zero external dependencies)
+# ------------------------------------------------------------------
+_ED_P = (1 << 255) - 19
+_ED_L = (1 << 252) + 27742317777372353535851937790883648493
+_ED_D = (-121665 * pow(121666, _ED_P - 2, _ED_P)) % _ED_P
+_ED_BY = (4 * pow(5, _ED_P - 2, _ED_P)) % _ED_P
+
+
+def _ed_xrecover(y: int) -> int:
+    xx = (y * y - 1) * pow(_ED_D * y * y + 1, _ED_P - 2, _ED_P) % _ED_P
+    x = pow(xx, (_ED_P + 3) // 8, _ED_P)
+    if (x * x - xx) % _ED_P != 0:
+        x = (x * pow(2, (_ED_P - 1) // 4, _ED_P)) % _ED_P
+    if x % 2 != 0:
+        x = _ED_P - x
+    return x
+
+
+_ED_BX = _ed_xrecover(_ED_BY)
+_ED_B = (_ED_BX % _ED_P, _ED_BY % _ED_P, 1, (_ED_BX * _ED_BY) % _ED_P)
+
+
+def _ed_add(P: tuple, Q: tuple) -> tuple:
+    X1, Y1, Z1, T1 = P
+    X2, Y2, Z2, T2 = Q
+    A = ((Y1 - X1) * (Y2 - X2)) % _ED_P
+    B = ((Y1 + X1) * (Y2 + X2)) % _ED_P
+    C = (2 * T1 * T2 * _ED_D) % _ED_P
+    D = (2 * Z1 * Z2) % _ED_P
+    E = (B - A) % _ED_P
+    F = (D - C) % _ED_P
+    G = (D + C) % _ED_P
+    H = (B + A) % _ED_P
+    return ((E * F) % _ED_P, (G * H) % _ED_P, (F * G) % _ED_P, (E * H) % _ED_P)
+
+
+def _ed_scalarmult(P: tuple, e: int) -> tuple:
+    Q = (0, 1, 1, 0)
+    while e > 0:
+        if e & 1:
+            Q = _ed_add(Q, P)
+        P = _ed_add(P, P)
+        e >>= 1
+    return Q
+
+
+def _ed_encodepoint(P: tuple) -> bytes:
+    X, Y, Z, _ = P
+    zi = pow(Z, _ED_P - 2, _ED_P)
+    x = (X * zi) % _ED_P
+    y = (Y * zi) % _ED_P
+    return (y | ((x & 1) << 255)).to_bytes(32, "little")
+
+
+def ed25519_pubkey_from_seed(seed: bytes) -> bytes:
+    h = hashlib.sha512(seed).digest()
+    a = int.from_bytes(h[:32], "little")
+    a &= (1 << 254) - 8
+    a |= 1 << 254
+    return _ed_encodepoint(_ed_scalarmult(_ED_B, a))
+
+
+def ed25519_sign(seed: bytes, msg: bytes) -> bytes:
+    h = hashlib.sha512(seed).digest()
+    a = int.from_bytes(h[:32], "little")
+    a &= (1 << 254) - 8
+    a |= 1 << 254
+    prefix = h[32:]
+    pub = _ed_encodepoint(_ed_scalarmult(_ED_B, a))
+    r = int.from_bytes(hashlib.sha512(prefix + msg).digest(), "little") % _ED_L
+    R = _ed_encodepoint(_ed_scalarmult(_ED_B, r))
+    k = int.from_bytes(hashlib.sha512(R + pub + msg).digest(), "little") % _ED_L
+    S = (r + k * a) % _ED_L
+    return R + S.to_bytes(32, "little")
+
+
+ED25519_PUBKEY = ed25519_pubkey_from_seed(ED25519_SEED) if len(ED25519_SEED) == 32 else b""
 
 # Remote App Feature Controls (True = Unlocked/Enabled, False = Locked by Admin)
 DEFAULT_APP_CONFIG = {
@@ -507,16 +597,23 @@ def send_otp_email(to_email: str, code: str) -> tuple:
     return False, last_err, ""
 
 
-def sign_token(email: str, device_id: str, plan: str, expires_at: int, server_now: int) -> str:
+def sign_token(email: str, device_id: str, plan: str, expires_at: int, server_now: int, prefer_ed25519: bool = False) -> str:
     """
     Matches CryonexApp/jni/auth_crypto.h VerifySignedToken() byte-for-byte:
-      email|deviceId|plan|expiresAt|serverNow|nonce|hmacHex64
+      - Ed25519 (when CRYONEX_ED25519_PRIV is set & client requests ed25519):
+          email|deviceId|plan|expiresAt|serverNow|nonce|ed2:<86-char-b64url>
+      - Legacy HMAC-SHA256 fallback:
+          email|deviceId|plan|expiresAt|serverNow|nonce|hmacHex64
     """
-    em = clean_field(email.lower(), 96)
+    em = clean_field(email.lower(), 64)
     dev = clean_field(device_id, 64)
     pl = clean_field(plan, 20) or "pro"
     nonce = secrets.token_hex(6)  # 12 hex chars
     payload = f"{em}|{dev}|{pl}|{int(expires_at)}|{int(server_now)}|{nonce}"
+    if prefer_ed25519 and len(ED25519_SEED) == 32:
+        raw_sig = ed25519_sign(ED25519_SEED, payload.encode("utf-8"))
+        b64_sig = base64.urlsafe_b64encode(raw_sig).decode("ascii").rstrip("=")
+        return f"{payload}|ed2:{b64_sig}"
     sig = hmac.new(HMAC_KEY, payload.encode("utf-8"), hashlib.sha256).hexdigest()
     return f"{payload}|{sig}"
 
@@ -1127,13 +1224,21 @@ class CryonexHandler(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
+    def _prune_admin_tokens_locked(self, ts: int) -> None:
+        expired = [t for t, e in ADMIN_TOKENS.items() if e < ts]
+        for t in expired:
+            ADMIN_TOKENS.pop(t, None)
+
     def _require_admin(self) -> bool:
         auth = self.headers.get("Authorization", "")
         token = ""
         if auth.startswith("Bearer "):
             token = auth[7:].strip()
-        exp = ADMIN_TOKENS.get(token, 0)
-        if not token or exp < now_epoch():
+        ts = now_epoch()
+        with ADMIN_AUTH_LOCK:
+            self._prune_admin_tokens_locked(ts)
+            exp = ADMIN_TOKENS.get(token, 0)
+        if not token or exp < ts:
             self._send_json(401, {"ok": False, "message": "Admin authentication required"})
             return False
         return True
@@ -1396,11 +1501,16 @@ class CryonexHandler(BaseHTTPRequestHandler):
 
     def _handle_device_status(self, body: dict) -> None:
         device_id = clean_field(str(body.get("device_id", "")), 64)
+        legacy_device_id = clean_field(str(body.get("legacy_device_id", "")), 64)
         ts = now_epoch()
         with DB_LOCK:
             conn = get_db()
             try:
                 hint = get_device_trial_hint(conn, device_id, ts)
+                if not hint["has_prior_trial"] and legacy_device_id and len(legacy_device_id) >= 8 and legacy_device_id != device_id:
+                    leg_hint = get_device_trial_hint(conn, legacy_device_id, ts)
+                    if leg_hint["has_prior_trial"]:
+                        hint = leg_hint
                 app_cfg = get_app_config(conn)
             finally:
                 conn.close()
@@ -1639,7 +1749,8 @@ class CryonexHandler(BaseHTTPRequestHandler):
                     exp = int(existing["expires_at"])
                     plan = existing["plan"]
                     if exp > ts:
-                        tok = sign_token(email, device_id, plan, exp, ts)
+                        prefer_ed = str(body.get("token_alg", "")).strip().lower() == "ed25519"
+                        tok = sign_token(email, device_id, plan, exp, ts, prefer_ed25519=prefer_ed)
                         app_cfg = get_app_config(conn)
                         self._send_json(
                             200,
@@ -1671,8 +1782,18 @@ class CryonexHandler(BaseHTTPRequestHandler):
                         )
                     return
 
-                # Check device trial lock: still allow creating the new verified account (plan='none', no 2nd trial)
+                # Check device trial lock (both stable hardware ID & legacy pre-v1.6.23 ID)
+                legacy_device_id = clean_field(str(body.get("legacy_device_id", "")), 64)
+                prefer_ed25519 = str(body.get("token_alg", "")).strip().lower() == "ed25519"
                 hint = get_device_trial_hint(conn, device_id, ts)
+                if not hint["has_prior_trial"] and legacy_device_id and len(legacy_device_id) >= 8 and legacy_device_id != device_id:
+                    leg_hint = get_device_trial_hint(conn, legacy_device_id, ts)
+                    if leg_hint["has_prior_trial"]:
+                        hint = leg_hint
+                        conn.execute(
+                            "UPDATE OR IGNORE used_trial_devices SET device_id = ? WHERE device_id = ?",
+                            (device_id, legacy_device_id),
+                        )
                 if hint["has_prior_trial"]:
                     prior_email = hint["hint_email"]
                     conn.execute(
@@ -1735,7 +1856,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
                 log_audit(conn, "client", "REGISTER_TRIAL", email, f"7d trial device={device_id[:12]}")
                 conn.commit()
                 trigger_auto_backup(f"register:{email}")
-                tok = sign_token(email, device_id, plan, exp, ts)
+                tok = sign_token(email, device_id, plan, exp, ts, prefer_ed25519=prefer_ed25519)
                 app_cfg = get_app_config(conn)
                 self._send_json(
                     200,
@@ -1758,7 +1879,9 @@ class CryonexHandler(BaseHTTPRequestHandler):
         email = clean_field(str(body.get("email", "")).lower(), 96)
         password = str(body.get("password", ""))
         device_id = clean_field(str(body.get("device_id", "")), 64)
+        legacy_device_id = clean_field(str(body.get("legacy_device_id", "")), 64)
         app_ver = clean_field(str(body.get("app_version", "")), 16)
+        prefer_ed25519 = str(body.get("token_alg", "")).strip().lower() == "ed25519"
 
         if not email or not password or len(device_id) < 8:
             self._send_json(400, {"ok": False, "message": "Email, password, and device ID required."})
@@ -1770,7 +1893,13 @@ class CryonexHandler(BaseHTTPRequestHandler):
             conn = get_db()
             try:
                 user = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
-                hint = get_device_trial_hint(conn, device_id, ts) if user is None else None
+                hint = None
+                if user is None:
+                    hint = get_device_trial_hint(conn, device_id, ts)
+                    if not hint["has_prior_trial"] and legacy_device_id and len(legacy_device_id) >= 8 and legacy_device_id != device_id:
+                        leg_hint = get_device_trial_hint(conn, legacy_device_id, ts)
+                        if leg_hint["has_prior_trial"]:
+                            hint = leg_hint
             finally:
                 conn.close()
 
@@ -1822,7 +1951,8 @@ class CryonexHandler(BaseHTTPRequestHandler):
             return
 
         bound_dev = user["device_id"]
-        if bound_dev and bound_dev != device_id:
+        migrated_from_legacy = bool(bound_dev and legacy_device_id and len(legacy_device_id) >= 8 and bound_dev == legacy_device_id and bound_dev != device_id)
+        if bound_dev and bound_dev != device_id and not migrated_from_legacy:
             self._send_json(
                 403,
                 {
@@ -1842,6 +1972,12 @@ class CryonexHandler(BaseHTTPRequestHandler):
                     "UPDATE users SET device_id = ?, session_key = ?, app_version = ?, last_seen = ? WHERE id = ?",
                     (device_id, session_key, app_ver, ts, user["id"]),
                 )
+                if migrated_from_legacy:
+                    conn.execute(
+                        "UPDATE OR IGNORE used_trial_devices SET device_id = ? WHERE device_id = ?",
+                        (device_id, legacy_device_id),
+                    )
+                    log_audit(conn, "system", "MIGRATE_DEVICE_ID", email, f"{legacy_device_id[:10]}->{device_id[:10]}")
                 conn.commit()
                 app_cfg = get_app_config(conn)
             finally:
@@ -1865,7 +2001,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
             )
             return
 
-        tok = sign_token(email, device_id, plan, exp, ts)
+        tok = sign_token(email, device_id, plan, exp, ts, prefer_ed25519=prefer_ed25519)
         self._send_json(
             200,
             {
@@ -1885,7 +2021,9 @@ class CryonexHandler(BaseHTTPRequestHandler):
         email = clean_field(str(body.get("email", "")).lower(), 96)
         session_key = clean_field(str(body.get("session_key", "")), 96)
         device_id = clean_field(str(body.get("device_id", "")), 64)
+        legacy_device_id = clean_field(str(body.get("legacy_device_id", "")), 64)
         app_ver = clean_field(str(body.get("app_version", "")), 16)
+        prefer_ed25519 = str(body.get("token_alg", "")).strip().lower() == "ed25519"
 
         if not email or not session_key or len(device_id) < 8:
             self._send_json(401, {"ok": False, "message": "Invalid session."})
@@ -1915,11 +2053,24 @@ class CryonexHandler(BaseHTTPRequestHandler):
                     )
                     return
 
-                if user["device_id"] and user["device_id"] != device_id:
+                bound_dev = user["device_id"]
+                migrated_from_legacy = bool(bound_dev and legacy_device_id and len(legacy_device_id) >= 8 and bound_dev == legacy_device_id and bound_dev != device_id)
+                if bound_dev and bound_dev != device_id and not migrated_from_legacy:
                     self._send_json(403, {"ok": False, "message": "Device mismatch. Please Sign In again."})
                     return
 
-                conn.execute("UPDATE users SET app_version = ?, last_seen = ? WHERE id = ?", (app_ver, ts, user["id"]))
+                if migrated_from_legacy:
+                    conn.execute(
+                        "UPDATE users SET device_id = ?, app_version = ?, last_seen = ? WHERE id = ?",
+                        (device_id, app_ver, ts, user["id"]),
+                    )
+                    conn.execute(
+                        "UPDATE OR IGNORE used_trial_devices SET device_id = ? WHERE device_id = ?",
+                        (device_id, legacy_device_id),
+                    )
+                    log_audit(conn, "system", "MIGRATE_DEVICE_ID", email, f"{legacy_device_id[:10]}->{device_id[:10]}")
+                else:
+                    conn.execute("UPDATE users SET app_version = ?, last_seen = ? WHERE id = ?", (app_ver, ts, user["id"]))
                 conn.commit()
 
                 exp = int(user["expires_at"])
@@ -1939,7 +2090,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
                     )
                     return
 
-                tok = sign_token(email, device_id, plan, exp, ts)
+                tok = sign_token(email, device_id, plan, exp, ts, prefer_ed25519=prefer_ed25519)
                 app_cfg = get_app_config(conn)
                 self._send_json(
                     200,
@@ -1961,12 +2112,51 @@ class CryonexHandler(BaseHTTPRequestHandler):
     # Admin API Endpoints
     # ------------------------------------------------------------------
     def _handle_admin_login(self, body: dict) -> None:
+        client_ip = self._client_ip() or "unknown"
+        ts = now_epoch()
+        cutoff = ts - ADMIN_LOGIN_WINDOW_SEC
+
+        with ADMIN_AUTH_LOCK:
+            self._prune_admin_tokens_locked(ts)
+            # Prune stale IP buckets periodically
+            if len(ADMIN_LOGIN_ATTEMPTS) > 256:
+                stale_ips = [ip for ip, arr in ADMIN_LOGIN_ATTEMPTS.items() if not arr or arr[-1] < cutoff]
+                for ip in stale_ips:
+                    ADMIN_LOGIN_ATTEMPTS.pop(ip, None)
+            fails = [t for t in ADMIN_LOGIN_ATTEMPTS.get(client_ip, []) if t >= cutoff]
+            ADMIN_LOGIN_ATTEMPTS[client_ip] = fails
+            if len(fails) >= ADMIN_LOGIN_MAX_FAILS:
+                retry_after = max(1, (fails[0] + ADMIN_LOGIN_WINDOW_SEC) - ts)
+                self._send_json(
+                    429,
+                    {
+                        "ok": False,
+                        "retry_after": retry_after,
+                        "message": f"Too many failed admin login attempts. Try again in {retry_after}s.",
+                    },
+                )
+                return
+
         pw = str(body.get("password", ""))
         if not hmac.compare_digest(pw, ADMIN_PASSWORD):
-            self._send_json(401, {"ok": False, "message": "Invalid admin password."})
+            with ADMIN_AUTH_LOCK:
+                fails = [t for t in ADMIN_LOGIN_ATTEMPTS.get(client_ip, []) if t >= cutoff]
+                fails.append(ts)
+                ADMIN_LOGIN_ATTEMPTS[client_ip] = fails
+                remaining = max(0, ADMIN_LOGIN_MAX_FAILS - len(fails))
+            self._send_json(
+                401,
+                {
+                    "ok": False,
+                    "message": f"Invalid admin password ({remaining} attempts left).",
+                },
+            )
             return
+
         tok = secrets.token_hex(32)
-        ADMIN_TOKENS[tok] = now_epoch() + 86400
+        with ADMIN_AUTH_LOCK:
+            ADMIN_LOGIN_ATTEMPTS.pop(client_ip, None)
+            ADMIN_TOKENS[tok] = ts + 86400
         self._send_json(200, {"ok": True, "token": tok, "lan_url": f"http://{get_lan_ip()}:{PORT}"})
 
     def _handle_admin_stats(self) -> None:
@@ -2382,6 +2572,16 @@ class CryonexHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    if "--gen-ed25519" in sys.argv:
+        seed = secrets.token_bytes(32)
+        pub = ed25519_pubkey_from_seed(seed)
+        c_arr = ", ".join(f"0x{b:02X}" for b in pub)
+        print("CRYONEX_ED25519_PRIV (set ONLY in Altare env vars, NEVER commit to git):")
+        print(f"  {seed.hex()}")
+        print("\nED25519_PUBKEY (paste into CryonexApp/jni/auth_config.h):")
+        print(f"  inline constexpr uint8_t ED25519_PUBKEY[32] = {{ {c_arr} }};")
+        return
+
     if not ADMIN_PASSWORD:
         print("ERROR: Set CRYONEX_ADMIN_PASS environment variable before starting.", file=sys.stderr)
         sys.exit(1)
@@ -2392,10 +2592,11 @@ def main() -> None:
     auto_restore_from_github_if_empty()
     srv = CryonexHTTPServer((HOST, PORT), CryonexHandler)
     print("=" * 62)
-    print("  CRYONEX V1.6.1 AUTH SERVER & ADMIN PANEL (DOCKER)")
+    print("  CRYONEX V1.6.23 AUTH SERVER & ADMIN PANEL (DOCKER)")
     print("=" * 62)
     print(f"  Listening : {HOST}:{PORT}")
     print(f"  Database  : {DB_PATH}")
+    print(f"  Ed25519   : {'ENABLED (pub=' + ED25519_PUBKEY.hex()[:12] + '...)' if len(ED25519_SEED) == 32 else 'STANDBY (HMAC-SHA256 active)'}")
     print(f"  Resend OTP: {'ENABLED (' + RESEND_FROM_EMAIL + ')' if RESEND_API_KEY else 'DISABLED'}")
     print(f"  Brevo  OTP: {'ENABLED (' + (BREVO_FROM_EMAIL or RESEND_FROM_EMAIL) + ')' if BREVO_API_KEY else 'DISABLED'}")
     print(f"  Primary   : {OTP_PROVIDER.upper()} (auto-failover enabled)")

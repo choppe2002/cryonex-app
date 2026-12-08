@@ -22,6 +22,7 @@ public final class RootPacketShield {
     public static final AtomicBoolean isArmed = new AtomicBoolean(false);
     public static volatile String armedPackage = "";
     public static volatile String lastNote = "";
+    private static volatile String prevDebuggable = null;
 
     private RootPacketShield() {}
 
@@ -82,24 +83,39 @@ public final class RootPacketShield {
         }
 
         String wrapProp = "wrap." + targetPkg;
-        String wrapVal = "LD_PRELOAD=" + ROOT_SO_PATH
-                + " CRYONEX_SHIELD_CFG=" + ROOT_CFG_PATH
-                + " CRYONEX_SHIELD_STATS=" + ROOT_STATS_PATH;
+        // Keep wrap.<pkg> strictly under Android's 91-byte PROP_VALUE_MAX limit (42 chars).
+        // libcx_shield.so already defaults to /data/local/tmp/cryonex_shield.cfg and cryonex_shield_stats.txt.
+        String wrapVal = "LD_PRELOAD=" + ROOT_SO_PATH;
 
         // Clear any previous wrap property, stage .so with readable SELinux label, enable wrap.<pkg>
         StringBuilder sb = new StringBuilder();
         if (!armedPackage.isEmpty() && !armedPackage.equals(targetPkg)) {
             sb.append("setprop ").append(shellQuote("wrap." + armedPackage)).append(" '' 2>/dev/null; ");
         }
-        sb.append("rm -f ").append(ROOT_STATS_PATH).append(" 2>/dev/null; ");
+        // Pre-create stats file as 0666 apk_data_file so untrusted_app can open(O_WRONLY|O_TRUNC) without dir add_name
+        sb.append(": > ").append(ROOT_STATS_PATH).append(" && ");
+        sb.append("chmod 666 ").append(ROOT_STATS_PATH).append(" && ");
+        sb.append("(chcon u:object_r:apk_data_file:s0 ").append(ROOT_STATS_PATH).append(" 2>/dev/null || true); ");
         sb.append("cp ").append(shellQuote(srcSo.getAbsolutePath())).append(" ").append(ROOT_SO_PATH).append(" && ");
         sb.append("chmod 755 ").append(ROOT_SO_PATH).append(" && ");
         sb.append("(chcon u:object_r:apk_data_file:s0 ").append(ROOT_SO_PATH).append(" 2>/dev/null || true); ");
-        // Android Zygote reads wrap.<pkg> when ro.debuggable=1; enable via resetprop if available (Magisk/KSU/APatch)
-        sb.append("if [ \"$(getprop ro.debuggable)\" != \"1\" ] && command -v resetprop >/dev/null 2>&1; then resetprop ro.debuggable 1 2>/dev/null || true; fi; ");
+        // Record prior ro.debuggable so disarm() can restore it cleanly instead of leaving it dirty
+        sb.append("PREV_DBG=$(getprop ro.debuggable 2>/dev/null); echo CX_PREV_DBG=$PREV_DBG; ");
+        sb.append("if [ \"$PREV_DBG\" != \"1\" ] && command -v resetprop >/dev/null 2>&1; then resetprop ro.debuggable 1 2>/dev/null || true; fi; ");
         sb.append("setprop ").append(shellQuote(wrapProp)).append(" ").append(shellQuote(wrapVal)).append(" && echo CX_WRAP_OK");
 
         String out = runSu(sb.toString());
+        if (prevDebuggable == null) {
+            for (String line : out.split("\n")) {
+                if (line.startsWith("CX_PREV_DBG=")) {
+                    String val = line.substring(12).trim();
+                    if ("0".equals(val) || "1".equals(val)) {
+                        prevDebuggable = val;
+                    }
+                    break;
+                }
+            }
+        }
         if (out.contains("CX_WRAP_OK")) {
             armedPackage = targetPkg;
             isArmed.set(true);
@@ -119,43 +135,61 @@ public final class RootPacketShield {
         if (!armedPackage.isEmpty() && !armedPackage.equals(targetPkg)) {
             sb.append("setprop ").append(shellQuote("wrap." + armedPackage)).append(" '' 2>/dev/null; ");
         }
-        sb.append("rm -f ").append(ROOT_STATS_PATH).append(" 2>/dev/null; true");
+        if ("0".equals(prevDebuggable)) {
+            sb.append("if command -v resetprop >/dev/null 2>&1; then resetprop ro.debuggable 0 2>/dev/null || true; fi; ");
+            prevDebuggable = null;
+        }
+        sb.append("rm -f ").append(ROOT_STATS_PATH).append(" ").append(ROOT_STATS_PATH).append(".tmp 2>/dev/null; true");
         runSu(sb.toString());
         isArmed.set(false);
         armedPackage = "";
         lastNote = "";
     }
 
+    private static void parseStatsLines(BufferedReader br, PacketShieldStore.LiveStats st) throws java.io.IOException {
+        String line;
+        while ((line = br.readLine()) != null) {
+            int eq = line.indexOf('=');
+            if (eq <= 0) continue;
+            String k = line.substring(0, eq).trim();
+            String v = line.substring(eq + 1).trim();
+            if ("status".equals(k)) st.status = v;
+            else if ("module".equals(k)) st.module = v;
+            else if ("blocked".equals(k)) {
+                try { st.blocked = Long.parseLong(v); } catch (NumberFormatException ignored) {}
+            } else if ("allowed".equals(k)) {
+                try { st.allowed = Long.parseLong(v); } catch (NumberFormatException ignored) {}
+            } else if ("last_blocked".equals(k)) {
+                st.lastBlocked = v;
+            } else if ("blocked_item".equals(k) && !v.isEmpty()) {
+                int colon = v.lastIndexOf(':');
+                if (colon > 0) {
+                    st.blockedItems.add(v.substring(0, colon) + "  (" + v.substring(colon + 1) + " blocked)");
+                } else {
+                    st.blockedItems.add(v);
+                }
+            }
+        }
+    }
+
     public static PacketShieldStore.LiveStats readLiveStats() {
         PacketShieldStore.LiveStats st = new PacketShieldStore.LiveStats();
         File f = new File(ROOT_STATS_PATH);
-        if (!f.exists() || !f.canRead()) return st;
-        try (BufferedReader br = new BufferedReader(
-                new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = br.readLine()) != null) {
-                int eq = line.indexOf('=');
-                if (eq <= 0) continue;
-                String k = line.substring(0, eq).trim();
-                String v = line.substring(eq + 1).trim();
-                if ("status".equals(k)) st.status = v;
-                else if ("module".equals(k)) st.module = v;
-                else if ("blocked".equals(k)) {
-                    try { st.blocked = Long.parseLong(v); } catch (NumberFormatException ignored) {}
-                } else if ("allowed".equals(k)) {
-                    try { st.allowed = Long.parseLong(v); } catch (NumberFormatException ignored) {}
-                } else if ("last_blocked".equals(k)) {
-                    st.lastBlocked = v;
-                } else if ("blocked_item".equals(k) && !v.isEmpty()) {
-                    int colon = v.lastIndexOf(':');
-                    if (colon > 0) {
-                        st.blockedItems.add(v.substring(0, colon) + "  (" + v.substring(colon + 1) + " blocked)");
-                    } else {
-                        st.blockedItems.add(v);
-                    }
-                }
+        if (f.exists() && f.canRead()) {
+            try (BufferedReader br = new BufferedReader(
+                    new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
+                parseStatsLines(br, st);
+            } catch (Throwable ignored) {}
+        }
+        // Under Enforcing SELinux, untrusted_app may be blocked from stat/open on /data/local/tmp
+        if ("OFF".equals(st.status) && isArmed.get()) {
+            String raw = runSu("cat " + ROOT_STATS_PATH + " 2>/dev/null");
+            if (raw != null && !raw.isEmpty()) {
+                try (BufferedReader br = new BufferedReader(new java.io.StringReader(raw))) {
+                    parseStatsLines(br, st);
+                } catch (Throwable ignored) {}
             }
-        } catch (Throwable ignored) {}
+        }
         return st;
     }
 }

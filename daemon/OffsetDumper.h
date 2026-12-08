@@ -25,6 +25,8 @@ struct ModuleMapInfo {
     uintptr_t end  = 0;
     std::string path;
     std::vector<RwSegment> rwSegments;
+    std::vector<RwSegment> roSegments;
+    std::vector<RwSegment> rxSegments;
 };
 
 inline bool ReadMemBuf(pid_t pid, uintptr_t addr, void* out, size_t len) {
@@ -74,6 +76,10 @@ inline bool InspectModuleMaps(pid_t pid, const char* moduleName, ModuleMapInfo& 
             }
             if (perms[0] == 'r' && perms[1] == 'w') {
                 outInfo.rwSegments.push_back({static_cast<uintptr_t>(start), static_cast<uintptr_t>(end)});
+            } else if (perms[0] == 'r' && perms[2] == 'x') {
+                outInfo.rxSegments.push_back({static_cast<uintptr_t>(start), static_cast<uintptr_t>(end)});
+            } else if (perms[0] == 'r') {
+                outInfo.roSegments.push_back({static_cast<uintptr_t>(start), static_cast<uintptr_t>(end)});
             }
             lastModuleEnd = static_cast<uintptr_t>(end);
             prevWasModule = true;
@@ -474,6 +480,175 @@ inline int RunDumpOffsets(int requestedGameId, const std::string& requestedPkg) 
                 printf("%s=0x%llX\n", key.c_str(), static_cast<unsigned long long>(h.rva));
             }
         }
+    }
+    if (!anyLuaFound) {
+#if defined(__aarch64__)
+        // Stripped libUE4.so fallback: live ARM64 SLua::Loader string xref + lapi.c layout scan
+        auto isBlOp = [](uint32_t w) { return (w & 0xFC000000u) == 0x94000000u; };
+        auto blTgt = [](uintptr_t pc, uint32_t w) -> uintptr_t {
+            int32_t imm = static_cast<int32_t>(w & 0x03FFFFFFu);
+            if (imm & (1 << 25)) imm -= (1 << 26);
+            return static_cast<uintptr_t>(static_cast<intptr_t>(pc) + (static_cast<intptr_t>(imm) << 2));
+        };
+        auto isRetOp = [](uint32_t w) { return w == 0xD65F03C0u; };
+        auto isAdrpOp = [](uint32_t w) { return (w & 0x9F000000u) == 0x90000000u; };
+        auto adrpPg = [](uintptr_t pc, uint32_t w) -> uintptr_t {
+            int64_t imm = (static_cast<int64_t>((w >> 5) & 0x7FFFFu) << 2) | static_cast<int64_t>((w >> 29) & 0x3u);
+            if (imm & (1LL << 20)) imm -= (1LL << 21);
+            return static_cast<uintptr_t>(static_cast<int64_t>(pc & ~uintptr_t(0xFFF)) + (imm << 12));
+        };
+        auto isAdd12Op = [](uint32_t w) { return (w & 0xFFC00000u) == 0x91000000u; };
+
+        static constexpr char kAnchor[] = "SLua::Loader luaL_loadbuffer";
+        constexpr size_t kAnchorLen = sizeof(kAnchor) - 1;
+        uintptr_t anchorVa = 0;
+        std::vector<uint8_t> chunk(512u * 1024u);
+        for (const auto& seg : ue4.roSegments) {
+            for (uintptr_t a = seg.start; a < seg.end && !anchorVa; a += (chunk.size() - 64)) {
+                size_t toRead = std::min<size_t>(chunk.size(), static_cast<size_t>(seg.end - a));
+                if (!ReadMemBuf(pid, a, chunk.data(), toRead)) continue;
+                for (size_t i = 0; i + kAnchorLen <= toRead; ++i) {
+                    if (chunk[i] == static_cast<uint8_t>(kAnchor[0]) &&
+                        memcmp(chunk.data() + i, kAnchor, kAnchorLen) == 0) {
+                        anchorVa = a + i;
+                        break;
+                    }
+                }
+            }
+            if (anchorVa) break;
+        }
+        uintptr_t xrefVa = 0;
+        if (anchorVa) {
+            uintptr_t tgtPage = anchorVa & ~uintptr_t(0xFFF);
+            uint32_t tgtOff = static_cast<uint32_t>(anchorVa & 0xFFFu);
+            for (const auto& seg : ue4.rxSegments) {
+                for (uintptr_t a = seg.start; a < seg.end && !xrefVa; a += (chunk.size() - 32)) {
+                    size_t toRead = std::min<size_t>(chunk.size(), static_cast<size_t>(seg.end - a));
+                    if (toRead < 24 || !ReadMemBuf(pid, a, chunk.data(), toRead)) continue;
+                    const uint32_t* insns = reinterpret_cast<const uint32_t*>(chunk.data());
+                    size_t n = toRead / 4;
+                    for (size_t i = 0; i + 6 < n; ++i) {
+                        uint32_t w = insns[i];
+                        if (!isAdrpOp(w)) continue;
+                        uintptr_t pc = a + i * 4;
+                        if (adrpPg(pc, w) != tgtPage) continue;
+                        uint32_t rd = w & 0x1Fu;
+                        for (size_t j = 1; j <= 5; ++j) {
+                            uint32_t w2 = insns[i + j];
+                            if (isAdd12Op(w2) && ((w2 >> 5) & 0x1Fu) == rd && ((w2 >> 10) & 0xFFFu) == tgtOff) {
+                                xrefVa = pc;
+                                break;
+                            }
+                        }
+                        if (xrefVa) break;
+                    }
+                }
+                if (xrefVa) break;
+            }
+        }
+        if (xrefVa) {
+            uint32_t win[32]{};
+            uintptr_t winBase = xrefVa - 48;
+            if (ReadMemBuf(pid, winBase, win, sizeof(win))) {
+                uintptr_t loadbufx = 0, tolstr = 0, luaload = 0;
+                for (int back = 1; back <= 12; ++back) {
+                    int idx = 12 - back;
+                    if (isBlOp(win[idx])) { loadbufx = blTgt(winBase + idx * 4, win[idx]); break; }
+                }
+                int blAfter = 0;
+                for (int fwd = 1; fwd <= 18; ++fwd) {
+                    int idx = 12 + fwd;
+                    if (isBlOp(win[idx])) {
+                        if (++blAfter == 2) { tolstr = blTgt(winBase + idx * 4, win[idx]); break; }
+                    }
+                }
+                if (loadbufx) {
+                    uint32_t lbuf[40]{};
+                    if (ReadMemBuf(pid, loadbufx, lbuf, sizeof(lbuf))) {
+                        for (int i = 0; i < 40; ++i) {
+                            if (isBlOp(lbuf[i])) { luaload = blTgt(loadbufx + i * 4, lbuf[i]); break; }
+                            if (isRetOp(lbuf[i])) break;
+                        }
+                    }
+                }
+                if (loadbufx && tolstr && luaload > tolstr && (luaload - tolstr) < 0x10000) {
+                    uintptr_t lapiStart = (tolstr > 0x1400) ? (tolstr - 0x1400) : tolstr;
+                    uintptr_t lapiEnd = luaload + 0x200;
+                    size_t lapiBytes = static_cast<size_t>(lapiEnd - lapiStart);
+                    std::vector<uint32_t> lapiBuf(lapiBytes / 4);
+                    if (ReadMemBuf(pid, lapiStart, lapiBuf.data(), lapiBuf.size() * 4)) {
+                        std::vector<std::pair<uintptr_t, uintptr_t>> fns;
+                        size_t curIdx = 0;
+                        while (curIdx < lapiBuf.size() && !isRetOp(lapiBuf[curIdx])) ++curIdx;
+                        if (curIdx < lapiBuf.size()) ++curIdx;
+                        while (curIdx < lapiBuf.size() && (lapiBuf[curIdx] == 0xD503201Fu || lapiBuf[curIdx] == 0)) ++curIdx;
+                        size_t fnStartIdx = curIdx;
+                        for (size_t i = curIdx; i < lapiBuf.size(); ++i) {
+                            if (isRetOp(lapiBuf[i])) {
+                                fns.emplace_back(lapiStart + fnStartIdx * 4, lapiStart + (i + 1) * 4);
+                                size_t nxt = i + 1;
+                                while (nxt < lapiBuf.size() && (lapiBuf[nxt] == 0xD503201Fu || lapiBuf[nxt] == 0)) ++nxt;
+                                fnStartIdx = nxt;
+                            }
+                        }
+                        int idxT = -1, idxL = -1;
+                        for (int i = 0; i < static_cast<int>(fns.size()); ++i) {
+                            if (fns[i].first == tolstr) idxT = i;
+                            if (fns[i].first == luaload) idxL = i;
+                        }
+                        if (idxT >= 1 && idxL > idxT + 1) {
+                            uintptr_t tobool = fns[idxT - 1].first;
+                            uintptr_t pcallk = fns[idxL - 1].first;
+                            uintptr_t pushcc = 0, pushbool = 0, gettop = 0, settop = 0;
+                            for (int i = idxT + 1; i < idxL; ++i) {
+                                size_t sz = static_cast<size_t>(fns[i].second - fns[i].first);
+                                if (sz < 140 || sz > 640) continue;
+                                size_t sIdx = (fns[i].first - lapiStart) / 4;
+                                size_t eIdx = (fns[i].second - lapiStart) / 4;
+                                for (size_t k = sIdx; k < eIdx; ++k) {
+                                    if ((lapiBuf[k] & 0xFFFFFFE0u) == 0x528002C0u) {
+                                        pushcc = fns[i].first;
+                                        if (i + 1 < idxL) pushbool = fns[i + 1].first;
+                                        break;
+                                    }
+                                }
+                                if (pushcc) break;
+                            }
+                            for (int i = 0; i < idxT; ++i) {
+                                size_t sz = static_cast<size_t>(fns[i].second - fns[i].first);
+                                if (sz < 16 || sz > 112) continue;
+                                size_t sIdx = (fns[i].first - lapiStart) / 4;
+                                size_t eIdx = (fns[i].second - lapiStart) / 4;
+                                bool hasBl = false, hasAdd10 = false, hasAsr4 = false;
+                                for (size_t k = sIdx; k < eIdx; ++k) {
+                                    if (isBlOp(lapiBuf[k])) hasBl = true;
+                                    if ((lapiBuf[k] & 0xFFFFFC00u) == 0x91004000u) hasAdd10 = true;
+                                    if ((lapiBuf[k] & 0xFFFFFC00u) == 0x9344FC00u) hasAsr4 = true;
+                                }
+                                if (!hasBl && hasAdd10 && hasAsr4) {
+                                    gettop = fns[i].first;
+                                    if (i + 1 < idxT) settop = fns[i + 1].first;
+                                    break;
+                                }
+                            }
+                            if (pcallk && pushcc && pushbool && gettop && settop) {
+                                anyLuaFound = true;
+                                printf("# Auto-resolved stripped Lua 5.3.4 in libUE4.so:\n");
+                                printf("rva_lua_loadbufferx=0x%llX\n", static_cast<unsigned long long>(loadbufx - ue4.base));
+                                printf("rva_lua_pcallk=0x%llX\n", static_cast<unsigned long long>(pcallk - ue4.base));
+                                printf("rva_lua_pushcclosure=0x%llX\n", static_cast<unsigned long long>(pushcc - ue4.base));
+                                printf("rva_lua_tolstring=0x%llX\n", static_cast<unsigned long long>(tolstr - ue4.base));
+                                printf("rva_lua_pushboolean=0x%llX\n", static_cast<unsigned long long>(pushbool - ue4.base));
+                                printf("rva_lua_toboolean=0x%llX\n", static_cast<unsigned long long>(tobool - ue4.base));
+                                printf("rva_lua_gettop=0x%llX\n", static_cast<unsigned long long>(gettop - ue4.base));
+                                printf("rva_lua_settop=0x%llX\n", static_cast<unsigned long long>(settop - ue4.base));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+#endif
     }
     if (!anyLuaFound) {
         printf("Lua symbols are stripped in loaded libraries (supply manual IDA RVAs in PACKET RULES -> Options/RVA).\n");

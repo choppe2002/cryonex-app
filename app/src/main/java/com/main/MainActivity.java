@@ -23,11 +23,14 @@ import android.widget.Toast;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 
 import com.cryonex.app.BuildConfig;
 import com.cryonex.app.R;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -324,9 +327,13 @@ public class MainActivity extends AppCompatActivity {
             VirtualSpaceManager.stopAllVirtualGames();
             PacketShieldStore.clearLiveStats(this);
             final String curPkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
+            final boolean autoClean = CryonexConfig.shieldAutoCleanOnStop && (selectedMode == CryonexConfig.MODE_ROOT);
             new Thread(() -> {
                 RootIptablesFirewall.clear();
                 RootPacketShield.disarm(curPkg);
+                if (autoClean) {
+                    RootShieldToolkit.cleanAppLogs(curPkg);
+                }
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     refreshFirewallCard();
@@ -680,6 +687,14 @@ public class MainActivity extends AppCompatActivity {
         if (mode == CryonexConfig.MODE_ROOT && !hasRoot) {
             showRootDialog();
             return;
+        }
+
+        if (CryonexConfig.shieldAutoArm && !CryonexConfig.firewallEnabled) {
+            CryonexConfig.firewallEnabled = true;
+            CryonexConfig.packetShieldEnabled = true;
+            CryonexConfig.save(this);
+            refreshFirewallCard();
+            refreshPacketShieldCard();
         }
 
         if (CryonexConfig.firewallEnabled) {
@@ -1052,9 +1067,33 @@ public class MainActivity extends AppCompatActivity {
                                 cm.setPrimaryClip(android.content.ClipData.newPlainText("cryonex_shield_log", msg));
                                 AppUpdater.showBanner(this, "Shield log copied!", AppUpdater.BANNER_SUCCESS);
                             }
-                        });
+                        },
+                        () -> exportShieldLog(msg));
             });
         }).start();
+    }
+
+    private void exportShieldLog(String logContent) {
+        try {
+            File logsDir = new File(getCacheDir(), "logs");
+            if (!logsDir.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                logsDir.mkdirs();
+            }
+            File outFile = new File(logsDir, "cryonex_shield_log.txt");
+            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                fos.write((logContent != null ? logContent : "").getBytes(StandardCharsets.UTF_8));
+            }
+            Uri uri = FileProvider.getUriForFile(this, BuildConfig.APPLICATION_ID + ".fileprovider", outFile);
+            Intent share = new Intent(Intent.ACTION_SEND);
+            share.setType("text/plain");
+            share.putExtra(Intent.EXTRA_STREAM, uri);
+            share.putExtra(Intent.EXTRA_SUBJECT, "Cryonex Shield Activity Log");
+            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(share, "Export Shield Log"));
+        } catch (Throwable t) {
+            AppUpdater.showBanner(this, "Export failed: " + t.getMessage(), AppUpdater.BANNER_ERROR);
+        }
     }
 
     private void showFirewallRulesDialog() {
@@ -1306,7 +1345,24 @@ public class MainActivity extends AppCompatActivity {
                     RootShieldToolkit.runStructuredHealthCheck(this, pkg, isRoot);
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
-                AppUpdater.showStyledHealthDialog(this, label, rows, this::runCleanLogsAsync);
+                AppUpdater.showStyledHealthDialog(
+                        this,
+                        label,
+                        rows,
+                        this::runCleanLogsAsync,
+                        isRoot ? this::runCleanTempAsync : null);
+            });
+        }).start();
+    }
+
+    private void runCleanTempAsync() {
+        AppUpdater.showBanner(this, "Cleaning stale /data/local/tmp files...", AppUpdater.BANNER_LOADING);
+        new Thread(() -> {
+            final String msg = RootShieldToolkit.cleanTempArtifacts();
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    AppUpdater.showBanner(this, msg, AppUpdater.BANNER_SUCCESS);
+                }
             });
         }).start();
     }

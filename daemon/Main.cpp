@@ -12,6 +12,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <signal.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/un.h>
@@ -1494,6 +1495,22 @@ int main(int argc, char** argv) {
     signal(SIGPIPE, SIG_IGN);
     signal(SIGTERM, HandleSignal);
     signal(SIGINT, HandleSignal);
+
+    // Clean up temporary per-session svc_* executable copy once loaded into memory
+    if (argc > 0 && argv[0] != nullptr) {
+        const char* base = strrchr(argv[0], '/');
+        base = base ? (base + 1) : argv[0];
+        if (strncmp(base, "svc_", 4) == 0) {
+            unlink(argv[0]);
+        }
+        // Mask thread/process comm and cmdline so svc_* / sock64 is not exposed in /proc
+        prctl(PR_SET_NAME, "kworker/u16:2", 0, 0, 0);
+        size_t len0 = strlen(argv[0]);
+        if (len0 > 0) {
+            memset(argv[0], 0, len0);
+            snprintf(argv[0], len0 + 1, "kworker");
+        }
+    }
 
     float screenW = 2400.0f;
     float screenH = 1080.0f;

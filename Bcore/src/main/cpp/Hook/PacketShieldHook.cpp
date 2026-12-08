@@ -4,6 +4,7 @@
 #include "../Log.h"
 #include "../Dobby/dobby.h"
 #include "../xdl.h"
+#include "../Utils/LuaAutoResolver.h"
 
 #include <algorithm>
 #include <atomic>
@@ -125,35 +126,51 @@ const char *const kCandidateLuaLibs[] = {
 // Receives C callback `chk(packetName) -> bool` as vararg `...`.
 static const char kLuaNetUtilProbe[] =
     "local __chk = ... "
-    "if type(NetUtil) == 'table' then "
-    "  local function __wrap(fnName) "
-    "    local fn = NetUtil[fnName] "
-    "    if type(fn) ~= 'function' then return false end "
-    "    local origKey = '__cx_orig_' .. fnName "
-    "    local modeKey = '__cx_mode_' .. fnName "
-    "    if NetUtil[modeKey] == 'native' then return true end "
-    "    local orig = NetUtil[origKey] or fn "
-    "    NetUtil[origKey] = orig "
-    "    NetUtil[modeKey] = 'native' "
-    "    NetUtil[fnName] = function(...) "
-    "      local a, b = ... "
-    "      local pname = (type(a) == 'string') and a or ((type(b) == 'string') and b or nil) "
-    "      if pname ~= nil and __chk ~= nil and __chk(pname) then "
-    "        return true "
-    "      end "
-    "      return orig(...) "
+    "local function __wrapTbl(tbl, fnName) "
+    "  if type(tbl) ~= 'table' then return false end "
+    "  local fn = tbl[fnName] "
+    "  if type(fn) ~= 'function' then return false end "
+    "  local origKey = '__cx_orig_' .. fnName "
+    "  local modeKey = '__cx_mode_' .. fnName "
+    "  if tbl[modeKey] == 'native' then return true end "
+    "  local orig = tbl[origKey] or fn "
+    "  tbl[origKey] = orig "
+    "  tbl[modeKey] = 'native' "
+    "  tbl[fnName] = function(...) "
+    "    local a, b, c = ... "
+    "    local pname = (type(a) == 'string') and a or ((type(b) == 'string') and b or ((type(c) == 'string') and c or nil)) "
+    "    if pname ~= nil and __chk ~= nil and __chk(pname) then "
+    "      return true "
     "    end "
-    "    return true "
+    "    return orig(...) "
     "  end "
-    "  local ok1 = __wrap('SendPacket') "
-    "  local ok2 = __wrap('SendPkg') "
-    "  local ok3 = __wrap('SendPriorityPkg') "
-    "  if ok1 or ok2 or ok3 then "
-    "    NetUtil.__cx_shield_v1 = true "
-    "    return true "
+    "  return true "
+    "end "
+    "local hooked = false "
+    "if type(NetUtil) == 'table' then "
+    "  if __wrapTbl(NetUtil, 'SendPacket') then hooked = true end "
+    "  if __wrapTbl(NetUtil, 'SendPkg') then hooked = true end "
+    "  if __wrapTbl(NetUtil, 'SendPriorityPkg') then hooked = true end "
+    "  if hooked then NetUtil.__cx_shield_v1 = true end "
+    "end "
+    "if type(NetInterface) == 'table' then "
+    "  if __wrapTbl(NetInterface, 'SendPacket') then hooked = true end "
+    "  if __wrapTbl(NetInterface, 'SendPkg') then hooked = true end "
+    "end "
+    "if type(Client) == 'table' then "
+    "  if __wrapTbl(Client, 'SendPacket') then hooked = true end "
+    "end "
+    "if type(package) == 'table' and type(package.loaded) == 'table' then "
+    "  for _, modKey in ipairs({'NetUtil', 'net_util', 'NetInterface'}) do "
+    "    local m = package.loaded[modKey] "
+    "    if type(m) == 'table' then "
+    "      if __wrapTbl(m, 'SendPacket') then hooked = true end "
+    "      if __wrapTbl(m, 'SendPkg') then hooked = true end "
+    "      if __wrapTbl(m, 'SendPriorityPkg') then hooked = true end "
+    "    end "
     "  end "
     "end "
-    "return false";
+    "return hooked";
 
 int64_t nowMs() {
     using namespace std::chrono;
@@ -242,7 +259,8 @@ void writeStatsFile(bool force) {
         byNameCopy.assign(gBlockedByName.begin(), gBlockedByName.end());
     }
 
-    FILE *fp = std::fopen(statsPath.c_str(), "w");
+    std::string tmpPath = statsPath + ".tmp";
+    FILE *fp = std::fopen(tmpPath.c_str(), "w");
     if (!fp) return;
     std::fprintf(fp,
                  "status=%s\n"
@@ -260,7 +278,9 @@ void writeStatsFile(bool force) {
                      kv.first.c_str(),
                      static_cast<unsigned long long>(kv.second));
     }
+    std::fflush(fp);
     std::fclose(fp);
+    std::rename(tmpPath.c_str(), statsPath.c_str());
 }
 
 void setStatus(const char *status, const char *modName = nullptr) {
@@ -703,8 +723,31 @@ bool tryAttachToLibrary(const char *libName) {
 
     xdl_close(handle);
 
+    // Automatic stripped-binary fallback: derive Lua 5.3.4 C-API functions from ARM64 SLua::Loader xrefs & lapi.c layout
     bool hasEntryPoint = (resolved.pcallk != nullptr) || (resolved.pcall != nullptr) ||
                          (resolved.loadbufferx != nullptr) || (resolved.loadbuffer != nullptr);
+    bool canProbeResolved = resolved.pushcclosure && resolved.tolstring && resolved.pushboolean &&
+                            resolved.gettop && resolved.settop && (resolved.loadbufferx || resolved.loadbuffer);
+    if ((!hasEntryPoint || !canProbeResolved) && baseAddr != 0 && std::strcmp(libName, "libUE4.so") == 0) {
+        LuaAutoResolver::ResolvedLuaRvas autoRvas{};
+        if (LuaAutoResolver::resolveInProcessArm64(libName, baseAddr, autoRvas)) {
+            if (!resolved.loadbufferx  && autoRvas.lua_loadbufferx)  resolved.loadbufferx  = reinterpret_cast<FnLuaLoadBufferX>(baseAddr + autoRvas.lua_loadbufferx);
+            if (!resolved.pcallk       && autoRvas.lua_pcallk)       resolved.pcallk       = reinterpret_cast<FnLuaPCallK>(baseAddr + autoRvas.lua_pcallk);
+            if (!resolved.pushcclosure && autoRvas.lua_pushcclosure) resolved.pushcclosure = reinterpret_cast<FnLuaPushCClosure>(baseAddr + autoRvas.lua_pushcclosure);
+            if (!resolved.tolstring    && autoRvas.lua_tolstring)    resolved.tolstring    = reinterpret_cast<FnLuaToLString>(baseAddr + autoRvas.lua_tolstring);
+            if (!resolved.pushboolean  && autoRvas.lua_pushboolean)  resolved.pushboolean  = reinterpret_cast<FnLuaPushBoolean>(baseAddr + autoRvas.lua_pushboolean);
+            if (!resolved.toboolean    && autoRvas.lua_toboolean)    resolved.toboolean    = reinterpret_cast<FnLuaToBoolean>(baseAddr + autoRvas.lua_toboolean);
+            if (!resolved.gettop       && autoRvas.lua_gettop)       resolved.gettop       = reinterpret_cast<FnLuaGetTop>(baseAddr + autoRvas.lua_gettop);
+            if (!resolved.settop       && autoRvas.lua_settop)       resolved.settop       = reinterpret_cast<FnLuaSetTop>(baseAddr + autoRvas.lua_settop);
+            hasEntryPoint = (resolved.pcallk != nullptr) || (resolved.pcall != nullptr) ||
+                            (resolved.loadbufferx != nullptr) || (resolved.loadbuffer != nullptr);
+            ALOGD("PacketShield: auto-resolved stripped Lua 5.3.4 in %s (loadbufferx=0x%llx pcallk=0x%llx)",
+                  libName,
+                  static_cast<unsigned long long>(autoRvas.lua_loadbufferx),
+                  static_cast<unsigned long long>(autoRvas.lua_pcallk));
+        }
+    }
+
     if (!hasEntryPoint) {
         if (std::strcmp(libName, "libUE4.so") == 0) {
             setStatus("SYMBOLS_STRIPPED", libName);

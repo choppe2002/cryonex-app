@@ -109,7 +109,25 @@ jobs:
         with:
           gradle-version: '8.5'
 
+      - name: Prepare Release Keystore (from GitHub Secrets)
+        env:
+          CRYONEX_KEYSTORE_B64: ${{ secrets.CRYONEX_KEYSTORE_B64 }}
+          CRYONEX_KEYSTORE_PASS: ${{ secrets.CRYONEX_KEYSTORE_PASS }}
+        run: |
+          if [ -n "$CRYONEX_KEYSTORE_B64" ]; then
+            echo "$CRYONEX_KEYSTORE_B64" | base64 -d > app/cryonex.jks
+            echo "Decoded release keystore from CRYONEX_KEYSTORE_B64 secret."
+          fi
+          if [ -z "$CRYONEX_KEYSTORE_PASS" ]; then
+            echo "::error::Set CRYONEX_KEYSTORE_PASS (and optional CRYONEX_KEY_ALIAS / CRYONEX_KEY_PASS / CRYONEX_KEYSTORE_B64) in GitHub Repository Secrets."
+            exit 1
+          fi
+
       - name: Build Cryonex APK (Release + R8)
+        env:
+          CRYONEX_KEYSTORE_PASS: ${{ secrets.CRYONEX_KEYSTORE_PASS }}
+          CRYONEX_KEY_ALIAS: ${{ secrets.CRYONEX_KEY_ALIAS }}
+          CRYONEX_KEY_PASS: ${{ secrets.CRYONEX_KEY_PASS }}
         run: |
           gradle assembleRelease --stacktrace
           cp app/build/outputs/apk/release/app-release.apk Cryonex.apk

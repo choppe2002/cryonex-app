@@ -207,6 +207,7 @@ public class CryonexFirewallService extends VpnService {
     @Override
     public void onDestroy() {
         shutdownVpn();
+        try { stopForeground(true); } catch (Throwable ignored) {}
         super.onDestroy();
     }
 

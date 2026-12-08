@@ -41,11 +41,15 @@ public final class RootIptablesFirewall {
     public static final AtomicLong allowedPackets = new AtomicLong(0);
     public static final AtomicInteger watchdogReapplies = new AtomicInteger(0);
     public static final ConcurrentHashMap<String, Long> blockedRuleHits = new ConcurrentHashMap<>();
+    private static final AtomicLong baseBlockedPackets = new AtomicLong(0);
+    private static final AtomicLong baseAllowedPackets = new AtomicLong(0);
+    private static final ConcurrentHashMap<String, Long> baseRuleHits = new ConcurrentHashMap<>();
     public static volatile String activePackage = "";
     public static volatile int activeUid = -1;
     public static volatile String lastError = "";
     public static volatile boolean hostsSinkholeActive = false;
     public static volatile boolean dotQuicGuardActive = false;
+    public static volatile boolean ipv6ChainSupported = false;
     public static volatile int resolvedFallbackIpCount = 0;
 
     private static final AtomicBoolean watchdogRunning = new AtomicBoolean(false);
@@ -249,6 +253,8 @@ public final class RootIptablesFirewall {
         sb.append(bin).append(" -I OUTPUT 1 -m owner --uid-owner ").append(uid).append(" -j ").append(CHAIN);
         if (!ipv6) {
             sb.append(" && echo CX_IPT_OK");
+        } else {
+            sb.append(" 2>/dev/null && echo CX_IPT6_OK");
         }
         sb.append("; ");
         return sb.toString();
@@ -277,11 +283,23 @@ public final class RootIptablesFirewall {
     }
 
     public static ApplyResult apply(Context ctx, String targetPkg) {
+        return applyInternal(ctx, targetPkg, false);
+    }
+
+    private static ApplyResult applyInternal(Context ctx, String targetPkg, boolean preserveCounters) {
         int uid = resolvePackageUid(ctx, targetPkg);
         if (uid <= 0) {
             lastError = "Target package not installed: " + targetPkg;
             isRunning.set(false);
             return new ApplyResult(false, lastError, -1);
+        }
+
+        if (preserveCounters && isRunning.get()) {
+            refreshStats();
+            baseBlockedPackets.set(blockedPackets.get());
+            baseAllowedPackets.set(allowedPackets.get());
+            baseRuleHits.clear();
+            baseRuleHits.putAll(blockedRuleHits);
         }
 
         List<FirewallRuleStore.PortRule> portRules = FirewallRuleStore.loadRules(ctx);
@@ -303,6 +321,7 @@ public final class RootIptablesFirewall {
 
         String out = runSu(script);
         boolean ok = out.contains("CX_IPT_OK");
+        ipv6ChainSupported = out.contains("CX_IPT6_OK");
         hostsSinkholeActive = out.contains("CX_HOSTS_OK");
         dotQuicGuardActive = ok && blockDotQuic;
         if (ok) {
@@ -310,9 +329,14 @@ public final class RootIptablesFirewall {
             activeUid = uid;
             lastError = "";
             lastReapplyMs.set(System.currentTimeMillis());
-            blockedPackets.set(0);
-            allowedPackets.set(0);
-            blockedRuleHits.clear();
+            if (!preserveCounters) {
+                baseBlockedPackets.set(0);
+                baseAllowedPackets.set(0);
+                baseRuleHits.clear();
+                blockedPackets.set(0);
+                allowedPackets.set(0);
+                blockedRuleHits.clear();
+            }
             isRunning.set(true);
             startWatchdog(ctx);
             String profile = CryonexConfig.getShieldProfileLabel(CryonexConfig.shieldProfile);
@@ -334,11 +358,15 @@ public final class RootIptablesFirewall {
                 + "true";
         runSu(script);
         isRunning.set(false);
+        ipv6ChainSupported = false;
         hostsSinkholeActive = false;
         dotQuicGuardActive = false;
         resolvedFallbackIpCount = 0;
         activePackage = "";
         activeUid = -1;
+        baseBlockedPackets.set(0);
+        baseAllowedPackets.set(0);
+        baseRuleHits.clear();
         blockedPackets.set(0);
         allowedPackets.set(0);
         blockedRuleHits.clear();
@@ -361,10 +389,11 @@ public final class RootIptablesFirewall {
             int v4 = 0, v6 = 0;
             try { if (parts.length > 0) v4 = Integer.parseInt(parts[0].trim()); } catch (NumberFormatException ignored) {}
             try { if (parts.length > 1) v6 = Integer.parseInt(parts[1].trim()); } catch (NumberFormatException ignored) {}
-            if ((v4 == 0 || v6 == 0) && isRunning.get()) {
+            boolean missingV6 = ipv6ChainSupported && (v6 == 0);
+            if ((v4 == 0 || missingV6) && isRunning.get()) {
                 if (lastReapplyMs.compareAndSet(prev, System.currentTimeMillis())) {
                     watchdogReapplies.incrementAndGet();
-                    apply(ctx, pkg);
+                    applyInternal(ctx, pkg, true);
                 }
             }
         }, "cx-fw-netcb").start();
@@ -423,10 +452,11 @@ public final class RootIptablesFirewall {
                 int v4 = 0, v6 = 0;
                 try { if (parts.length > 0) v4 = Integer.parseInt(parts[0].trim()); } catch (NumberFormatException ignored) {}
                 try { if (parts.length > 1) v6 = Integer.parseInt(parts[1].trim()); } catch (NumberFormatException ignored) {}
-                if ((v4 == 0 || v6 == 0) && isRunning.get() && watchdogCtx != null && !activePackage.isEmpty()) {
+                boolean missingV6 = ipv6ChainSupported && (v6 == 0);
+                if ((v4 == 0 || missingV6) && isRunning.get() && watchdogCtx != null && !activePackage.isEmpty()) {
                     // Android netd flushed IPv4 or IPv6 OUTPUT on network handover — re-apply immediately!
                     watchdogReapplies.incrementAndGet();
-                    apply(watchdogCtx, activePackage);
+                    applyInternal(watchdogCtx, activePackage, true);
                 }
             }
             watchdogRunning.set(false);
@@ -471,7 +501,8 @@ public final class RootIptablesFirewall {
                 long pkts = Long.parseLong(cols[0]);
                 String target = cols[2];
                 String proto = cols[3].toUpperCase(Locale.US);
-                int dstCol = inV6 ? 7 : 8;
+                boolean hasOpt = cols.length > 4 && "--".equals(cols[4]);
+                int dstCol = (inV6 && !hasOpt) ? 7 : 8;
                 if ("REJECT".equals(target) || "DROP".equals(target)) {
                     blocked += pkts;
                     if (pkts > 0) {
@@ -515,10 +546,15 @@ public final class RootIptablesFirewall {
             } catch (NumberFormatException ignored) {}
         }
         if (sawChain) {
-            blockedPackets.set(blocked);
-            allowedPackets.set(allowed);
+            blockedPackets.set(baseBlockedPackets.get() + blocked);
+            allowedPackets.set(baseAllowedPackets.get() + allowed);
+            Map<String, Long> merged = new LinkedHashMap<>(baseRuleHits);
+            for (Map.Entry<String, Long> e : perRule.entrySet()) {
+                Long prev = merged.get(e.getKey());
+                merged.put(e.getKey(), (prev != null ? prev : 0L) + e.getValue());
+            }
             blockedRuleHits.clear();
-            blockedRuleHits.putAll(perRule);
+            blockedRuleHits.putAll(merged);
         } else {
             isRunning.set(false);
         }

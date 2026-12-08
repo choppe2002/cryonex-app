@@ -4,6 +4,7 @@
 
 #include "../Bcore/src/main/cpp/Dobby/dobby.h"
 #include "../Bcore/src/main/cpp/xdl.h"
+#include "../Bcore/src/main/cpp/Utils/LuaAutoResolver.h"
 
 #include <android/log.h>
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <mutex>
 #include <string>
 #include <sys/stat.h>
@@ -116,35 +118,51 @@ const char *const kCandidateLuaLibs[] = {
 
 static const char kLuaNetUtilProbe[] =
     "local __chk = ... "
-    "if type(NetUtil) == 'table' then "
-    "  local function __wrap(fnName) "
-    "    local fn = NetUtil[fnName] "
-    "    if type(fn) ~= 'function' then return false end "
-    "    local origKey = '__cx_orig_' .. fnName "
-    "    local modeKey = '__cx_mode_' .. fnName "
-    "    if NetUtil[modeKey] == 'native' then return true end "
-    "    local orig = NetUtil[origKey] or fn "
-    "    NetUtil[origKey] = orig "
-    "    NetUtil[modeKey] = 'native' "
-    "    NetUtil[fnName] = function(...) "
-    "      local a, b = ... "
-    "      local pname = (type(a) == 'string') and a or ((type(b) == 'string') and b or nil) "
-    "      if pname ~= nil and __chk ~= nil and __chk(pname) then "
-    "        return true "
-    "      end "
-    "      return orig(...) "
+    "local function __wrapTbl(tbl, fnName) "
+    "  if type(tbl) ~= 'table' then return false end "
+    "  local fn = tbl[fnName] "
+    "  if type(fn) ~= 'function' then return false end "
+    "  local origKey = '__cx_orig_' .. fnName "
+    "  local modeKey = '__cx_mode_' .. fnName "
+    "  if tbl[modeKey] == 'native' then return true end "
+    "  local orig = tbl[origKey] or fn "
+    "  tbl[origKey] = orig "
+    "  tbl[modeKey] = 'native' "
+    "  tbl[fnName] = function(...) "
+    "    local a, b, c = ... "
+    "    local pname = (type(a) == 'string') and a or ((type(b) == 'string') and b or ((type(c) == 'string') and c or nil)) "
+    "    if pname ~= nil and __chk ~= nil and __chk(pname) then "
+    "      return true "
     "    end "
-    "    return true "
+    "    return orig(...) "
     "  end "
-    "  local ok1 = __wrap('SendPacket') "
-    "  local ok2 = __wrap('SendPkg') "
-    "  local ok3 = __wrap('SendPriorityPkg') "
-    "  if ok1 or ok2 or ok3 then "
-    "    NetUtil.__cx_shield_v1 = true "
-    "    return true "
+    "  return true "
+    "end "
+    "local hooked = false "
+    "if type(NetUtil) == 'table' then "
+    "  if __wrapTbl(NetUtil, 'SendPacket') then hooked = true end "
+    "  if __wrapTbl(NetUtil, 'SendPkg') then hooked = true end "
+    "  if __wrapTbl(NetUtil, 'SendPriorityPkg') then hooked = true end "
+    "  if hooked then NetUtil.__cx_shield_v1 = true end "
+    "end "
+    "if type(NetInterface) == 'table' then "
+    "  if __wrapTbl(NetInterface, 'SendPacket') then hooked = true end "
+    "  if __wrapTbl(NetInterface, 'SendPkg') then hooked = true end "
+    "end "
+    "if type(Client) == 'table' then "
+    "  if __wrapTbl(Client, 'SendPacket') then hooked = true end "
+    "end "
+    "if type(package) == 'table' and type(package.loaded) == 'table' then "
+    "  for _, modKey in ipairs({'NetUtil', 'net_util', 'NetInterface'}) do "
+    "    local m = package.loaded[modKey] "
+    "    if type(m) == 'table' then "
+    "      if __wrapTbl(m, 'SendPacket') then hooked = true end "
+    "      if __wrapTbl(m, 'SendPkg') then hooked = true end "
+    "      if __wrapTbl(m, 'SendPriorityPkg') then hooked = true end "
+    "    end "
     "  end "
     "end "
-    "return false";
+    "return hooked";
 
 int64_t nowMs() {
     using namespace std::chrono;
@@ -214,8 +232,23 @@ void writeStatsFile(bool force) {
         byNameCopy.assign(gBlockedByName.begin(), gBlockedByName.end());
     }
 
-    FILE *fp = std::fopen(statsPath.c_str(), "w");
-    if (!fp) return;
+    // Under Enforcing SELinux, untrusted_app can write to a pre-created statsPath via O_WRONLY|O_TRUNC
+    // (avoiding O_CREAT/dir add_name) when creating sibling .tmp files inside /data/local/tmp is denied.
+    std::string tmpPath = statsPath + ".tmp";
+    bool usedAtomicTmp = true;
+    FILE *fp = std::fopen(tmpPath.c_str(), "wb");
+    if (!fp) {
+        usedAtomicTmp = false;
+        int fd = open(statsPath.c_str(), O_WRONLY | O_TRUNC);
+        if (fd >= 0) {
+            fp = fdopen(fd, "wb");
+            if (!fp) close(fd);
+        }
+        if (!fp) {
+            fp = std::fopen(statsPath.c_str(), "wb");
+        }
+        if (!fp) return;
+    }
     std::fprintf(fp,
                  "status=%s\n"
                  "module=%s\n"
@@ -232,8 +265,13 @@ void writeStatsFile(bool force) {
                      kv.first.c_str(),
                      static_cast<unsigned long long>(kv.second));
     }
+    std::fflush(fp);
     std::fclose(fp);
-    chmod(statsPath.c_str(), 0644);
+    if (usedAtomicTmp) {
+        chmod(tmpPath.c_str(), 0666);
+        std::rename(tmpPath.c_str(), statsPath.c_str());
+    }
+    chmod(statsPath.c_str(), 0666);
 }
 
 void setStatus(const char *status, const char *modName = nullptr) {
@@ -591,7 +629,29 @@ bool tryAttachToLibrary(const char *libName) {
     resolved.settop       = reinterpret_cast<FnLuaSetTop>(resolveSymOrRva(handle, baseAddr, "lua_settop", rvas.lua_settop));
     xdl_close(handle);
 
-    if (!resolved.pcallk && !resolved.pcall && !resolved.loadbufferx && !resolved.loadbuffer) {
+    bool hasEntry = resolved.pcallk || resolved.pcall || resolved.loadbufferx || resolved.loadbuffer;
+    bool canProbeResolved = resolved.pushcclosure && resolved.tolstring && resolved.pushboolean &&
+                            resolved.gettop && resolved.settop && (resolved.loadbufferx || resolved.loadbuffer);
+    if ((!hasEntry || !canProbeResolved) && baseAddr != 0 && std::strcmp(libName, "libUE4.so") == 0) {
+        LuaAutoResolver::ResolvedLuaRvas autoRvas{};
+        if (LuaAutoResolver::resolveInProcessArm64(libName, baseAddr, autoRvas)) {
+            if (!resolved.loadbufferx  && autoRvas.lua_loadbufferx)  resolved.loadbufferx  = reinterpret_cast<FnLuaLoadBufferX>(baseAddr + autoRvas.lua_loadbufferx);
+            if (!resolved.pcallk       && autoRvas.lua_pcallk)       resolved.pcallk       = reinterpret_cast<FnLuaPCallK>(baseAddr + autoRvas.lua_pcallk);
+            if (!resolved.pushcclosure && autoRvas.lua_pushcclosure) resolved.pushcclosure = reinterpret_cast<FnLuaPushCClosure>(baseAddr + autoRvas.lua_pushcclosure);
+            if (!resolved.tolstring    && autoRvas.lua_tolstring)    resolved.tolstring    = reinterpret_cast<FnLuaToLString>(baseAddr + autoRvas.lua_tolstring);
+            if (!resolved.pushboolean  && autoRvas.lua_pushboolean)  resolved.pushboolean  = reinterpret_cast<FnLuaPushBoolean>(baseAddr + autoRvas.lua_pushboolean);
+            if (!resolved.toboolean    && autoRvas.lua_toboolean)    resolved.toboolean    = reinterpret_cast<FnLuaToBoolean>(baseAddr + autoRvas.lua_toboolean);
+            if (!resolved.gettop       && autoRvas.lua_gettop)       resolved.gettop       = reinterpret_cast<FnLuaGetTop>(baseAddr + autoRvas.lua_gettop);
+            if (!resolved.settop       && autoRvas.lua_settop)       resolved.settop       = reinterpret_cast<FnLuaSetTop>(baseAddr + autoRvas.lua_settop);
+            hasEntry = resolved.pcallk || resolved.pcall || resolved.loadbufferx || resolved.loadbuffer;
+            PS_LOGD("RootShield: auto-resolved stripped Lua 5.3.4 in %s (loadbufferx=0x%llx pcallk=0x%llx)",
+                    libName,
+                    static_cast<unsigned long long>(autoRvas.lua_loadbufferx),
+                    static_cast<unsigned long long>(autoRvas.lua_pcallk));
+        }
+    }
+
+    if (!hasEntry) {
         if (std::strcmp(libName, "libUE4.so") == 0) setStatus("SYMBOLS_STRIPPED", libName);
         return false;
     }

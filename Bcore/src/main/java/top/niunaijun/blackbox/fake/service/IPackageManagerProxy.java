@@ -126,12 +126,26 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         }
     }
 
+    private static boolean isHiddenHostOrToolPkg(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        String host = BlackBoxCore.getHostPkg();
+        if (host != null && !host.isEmpty() && host.equals(pkg)) return true;
+        return "org.frknkrc44.hma_oss".equals(pkg)
+                || "com.topjohnwu.magisk".equals(pkg)
+                || "me.weishu.kernelsu".equals(pkg)
+                || "org.lsposed.manager".equals(pkg)
+                || "de.robv.android.xposed.installer".equals(pkg);
+    }
+
     @ProxyMethod("getPackageInfo")
     public static class GetPackageInfo extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             String packageName = (String) args[0];
             int flags = MethodParameterUtils.toInt(args[1]);
+            if (isHiddenHostOrToolPkg(packageName)) {
+                return null;
+            }
             
             PackageInfo packageInfo = BlackBoxCore.getBPackageManager().getPackageInfo(packageName, flags, BlackBoxCore.getUserId());
             if (packageInfo != null) {
@@ -177,6 +191,9 @@ public class IPackageManagerProxy extends BinderInvocationStub {
     public static class GetPackageUid extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (args != null && args.length > 0 && args[0] instanceof String && isHiddenHostOrToolPkg((String) args[0])) {
+                return -1;
+            }
             MethodParameterUtils.replaceFirstAppPkg(args);
             return method.invoke(who, args);
         }
@@ -276,6 +293,9 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             String packageName = (String) args[0];
 
             int flags = MethodParameterUtils.toInt(args[1]);
+            if (isHiddenHostOrToolPkg(packageName)) {
+                return null;
+            }
 
 
 

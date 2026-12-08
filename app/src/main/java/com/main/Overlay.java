@@ -1,5 +1,8 @@
 package com.main;
 
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -11,6 +14,7 @@ import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.WindowManager;
 
+import com.cryonex.app.R;
 import com.esp.ESPView;
 
 import java.io.File;
@@ -41,6 +45,9 @@ public class Overlay extends Service {
 
     public static volatile boolean isRunning = false;
     private static volatile Overlay instance = null;
+
+    private static final String FG_CHANNEL_ID = "cryonex_overlay_channel";
+    private static final int FG_NOTIF_ID = 4108;
 
     private static final ExecutorService DAEMON_EXEC = Executors.newSingleThreadExecutor();
     private static final AtomicInteger SESSION_GEN = new AtomicInteger(0);
@@ -126,6 +133,31 @@ public class Overlay extends Service {
         return START_NOT_STICKY;
     }
 
+    private void promoteToForeground() {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm != null) {
+                NotificationChannel ch = new NotificationChannel(
+                        FG_CHANNEL_ID,
+                        "Cryonex Overlay",
+                        NotificationManager.IMPORTANCE_MIN
+                );
+                ch.setShowBadge(false);
+                ch.setSound(null, null);
+                nm.createNotificationChannel(ch);
+            }
+            Notification.Builder b = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                    ? new Notification.Builder(this, FG_CHANNEL_ID)
+                    : new Notification.Builder(this);
+            Notification notif = b.setSmallIcon(R.mipmap.ic_launcher)
+                    .setContentTitle("Cryonex Active")
+                    .setContentText("Overlay service running")
+                    .setOngoing(true)
+                    .build();
+            startForeground(FG_NOTIF_ID, notif);
+        } catch (Throwable ignored) {}
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -133,6 +165,7 @@ public class Overlay extends Service {
             stopSelf();
             return;
         }
+        promoteToForeground();
         try {
             CryonexConfig.load(this);
             windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
@@ -271,6 +304,9 @@ public class Overlay extends Service {
     @Override
     public void onDestroy() {
         super.onDestroy();
+        try {
+            stopForeground(true);
+        } catch (Throwable ignored) {}
         isRunning = false;
         if (instance == this) instance = null;
         LiveTelemetry.onOverlayStopped();

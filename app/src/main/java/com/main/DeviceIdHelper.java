@@ -10,14 +10,16 @@ import java.security.MessageDigest;
 import java.util.UUID;
 
 /**
- * Persistent hardware & build-bound Device ID generator.
- * - Uses permanent Cryonex signing key + Build Number (DISPLAY) + Build Fingerprint + Widevine DRM + SSAID
- * - Stays 100% identical across uninstalls, reinstalls, and future Cryonex APK updates on the same device
- * - Remains unique per physical device even across identical phone models
+ * Persistent hardware-bound Device ID generator.
+ * - Uses immutable hardware traits (BOARD/BRAND/DEVICE/HARDWARE/MANUFACTURER/MODEL) + Widevine DRM + SSAID
+ * - Excludes volatile OS build strings (Build.DISPLAY / Build.ID / Build.FINGERPRINT) so Android OTA security
+ *   updates never mutate the user's Device ID and lock out bound subscriptions
+ * - Exposes getLegacyDeviceId() so the auth server seamlessly migrates existing accounts on next sign-in/verify
  */
 public final class DeviceIdHelper {
     private static final UUID WIDEVINE_UUID = new UUID(0xEDEF8BA979D64ACEL, 0xA3C827DCD51D21EDL);
     private static volatile String cachedId = null;
+    private static volatile String cachedLegacyId = null;
 
     private DeviceIdHelper() {}
 
@@ -25,11 +27,8 @@ public final class DeviceIdHelper {
         if (cachedId != null && !cachedId.isEmpty()) return cachedId;
         StringBuilder raw = new StringBuilder(256);
 
-        // 1. Device Build Number & ROM/Hardware Identity (independent of app install)
-        raw.append("bld:")
-           .append(safe(Build.DISPLAY)).append('|')
-           .append(safe(Build.ID)).append('|')
-           .append(safe(Build.FINGERPRINT)).append('|')
+        // 1. Stable hardware identity only (survives Android OS OTA updates & security patches)
+        raw.append("hw:")
            .append(safe(Build.BOARD)).append('/')
            .append(safe(Build.BRAND)).append('/')
            .append(safe(Build.DEVICE)).append('/')
@@ -44,16 +43,56 @@ public final class DeviceIdHelper {
         }
 
         // 3. Android SSAID (stable across uninstall/reinstall/updates with fixed Cryonex signing key)
-        try {
-            String androidId = Settings.Secure.getString(ctx.getContentResolver(), Settings.Secure.ANDROID_ID);
-            if (androidId != null && !androidId.isEmpty() && !"9774d56d682e549c".equals(androidId)) {
-                raw.append("aid:").append(androidId);
-            }
-        } catch (Throwable ignored) {}
+        String androidId = readAndroidId(ctx);
+        if (androidId != null && !androidId.isEmpty()) {
+            raw.append("aid:").append(androidId);
+        }
 
         String hashed = sha256Hex(raw.toString());
         cachedId = (hashed.length() >= 32) ? hashed.substring(0, 32) : hashed;
         return cachedId;
+    }
+
+    /**
+     * Previous v1.6.0-v1.6.22 fingerprint formula (included Build.DISPLAY/ID/FINGERPRINT).
+     * Sent alongside getDeviceId() so the auth server auto-migrates existing bound users with zero disruption.
+     */
+    public static String getLegacyDeviceId(Context ctx) {
+        if (cachedLegacyId != null && !cachedLegacyId.isEmpty()) return cachedLegacyId;
+        StringBuilder raw = new StringBuilder(256);
+        raw.append("bld:")
+           .append(safe(Build.DISPLAY)).append('|')
+           .append(safe(Build.ID)).append('|')
+           .append(safe(Build.FINGERPRINT)).append('|')
+           .append(safe(Build.BOARD)).append('/')
+           .append(safe(Build.BRAND)).append('/')
+           .append(safe(Build.DEVICE)).append('/')
+           .append(safe(Build.HARDWARE)).append('/')
+           .append(safe(Build.MANUFACTURER)).append('/')
+           .append(safe(Build.MODEL)).append('|');
+
+        String drmHex = readWidevineId();
+        if (drmHex != null && !drmHex.isEmpty()) {
+            raw.append("drm:").append(drmHex).append('|');
+        }
+        String androidId = readAndroidId(ctx);
+        if (androidId != null && !androidId.isEmpty()) {
+            raw.append("aid:").append(androidId);
+        }
+        String hashed = sha256Hex(raw.toString());
+        cachedLegacyId = (hashed.length() >= 32) ? hashed.substring(0, 32) : hashed;
+        return cachedLegacyId;
+    }
+
+    private static String readAndroidId(Context ctx) {
+        if (ctx == null) return null;
+        try {
+            String androidId = Settings.Secure.getString(ctx.getContentResolver(), Settings.Secure.ANDROID_ID);
+            if (androidId != null && !androidId.isEmpty() && !"9774d56d682e549c".equals(androidId)) {
+                return androidId;
+            }
+        } catch (Throwable ignored) {}
+        return null;
     }
 
     private static String readWidevineId() {

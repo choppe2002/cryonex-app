@@ -555,6 +555,7 @@ public final class AuthManager {
         AuthResult res = new AuthResult();
         String normEmail = (email != null) ? email.trim().toLowerCase(Locale.US) : "";
         String deviceId = DeviceIdHelper.getDeviceId(ctx);
+        String legacyDeviceId = DeviceIdHelper.getLegacyDeviceId(ctx);
 
         Exception lastErr = null;
         final int maxAttempts = 3;
@@ -577,7 +578,11 @@ public final class AuthManager {
                 JSONObject body = new JSONObject();
                 body.put("email", normEmail);
                 body.put("device_id", deviceId);
-                body.put("app_version", BuildConfig.RELEASE_TAG);
+                if (legacyDeviceId != null && !legacyDeviceId.isEmpty() && !legacyDeviceId.equals(deviceId)) {
+                    body.put("legacy_device_id", legacyDeviceId);
+                }
+                body.put("app_version", "v" + BuildConfig.VERSION_NAME);
+                body.put("token_alg", "ed25519");
                 if (password != null) body.put("password", password);
                 if (sessionKey != null) body.put("session_key", sessionKey);
                 if (otpCode != null && !otpCode.isEmpty()) body.put("otp_code", otpCode.trim());
