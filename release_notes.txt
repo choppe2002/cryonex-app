@@ -1,0 +1,3 @@
+Aurora Glass theme applied to all bottom status messages
+Dynamic release notes shown for every new update
+Automatic zero-tap update installer & circular logo across all screens

@@ -7,9 +7,11 @@ import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Outline;
+import android.graphics.PixelFormat;
 import android.graphics.drawable.ClipDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -77,6 +79,9 @@ public final class AppUpdater {
     private static volatile boolean alreadyPromptedThisSession = false;
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
     private static Runnable pendingBannerDismiss = null;
+    private static View activeOverlayBanner = null;
+    private static WindowManager activeOverlayBannerWm = null;
+    private static Runnable pendingOverlayBannerDismiss = null;
 
     private AppUpdater() {}
 
@@ -253,8 +258,87 @@ public final class AppUpdater {
         return dlg;
     }
 
+    private static int dpCtx(Context ctx, float v) {
+        return Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, v, ctx.getResources().getDisplayMetrics()));
+    }
+
+    private static LinearLayout buildAuroraBannerPill(Context ctx, String message, int type) {
+        int accentColor;
+        if (type == BANNER_SUCCESS) accentColor = Color.parseColor("#FF4ADE80");
+        else if (type == BANNER_ERROR) accentColor = Color.parseColor("#FFF87171");
+        else accentColor = Color.parseColor("#FF8B5CF6");
+
+        LinearLayout pill = new LinearLayout(ctx);
+        pill.setTag("cx_floating_banner");
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable bg = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{Color.parseColor("#F5161B2E"), Color.parseColor("#F80B0F1C")});
+        bg.setCornerRadius(dpCtx(ctx, 24));
+        bg.setStroke(dpCtx(ctx, 1.2f), (accentColor & 0x00FFFFFF) | 0xBB000000);
+        pill.setBackground(bg);
+        pill.setPadding(dpCtx(ctx, 11), dpCtx(ctx, 9), dpCtx(ctx, 16), dpCtx(ctx, 9));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            pill.setElevation(dpCtx(ctx, 10));
+        }
+
+        // Mini circular glowing Cryonex logo badge
+        FrameLayout miniHalo = new FrameLayout(ctx);
+        miniHalo.setBackgroundResource(R.drawable.logo_glow_circle);
+        int mPad = dpCtx(ctx, 3);
+        miniHalo.setPadding(mPad, mPad, mPad, mPad);
+        ImageView miniLogo = new ImageView(ctx);
+        miniLogo.setImageResource(R.drawable.cx_logo);
+        miniLogo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            miniLogo.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setOval(0, 0, view.getWidth(), view.getHeight());
+                }
+            });
+            miniLogo.setClipToOutline(true);
+        }
+        miniHalo.addView(miniLogo, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout.LayoutParams mlLp = new LinearLayout.LayoutParams(dpCtx(ctx, 24), dpCtx(ctx, 24));
+        mlLp.rightMargin = dpCtx(ctx, 9);
+        pill.addView(miniHalo, mlLp);
+
+        if (type == BANNER_LOADING) {
+            ProgressBar spin = new ProgressBar(ctx, null, android.R.attr.progressBarStyleSmall);
+            spin.setIndeterminate(true);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(dpCtx(ctx, 15), dpCtx(ctx, 15));
+            slp.rightMargin = dpCtx(ctx, 8);
+            pill.addView(spin, slp);
+        } else {
+            View dot = new View(ctx);
+            dot.setBackground(makeRoundedRect(accentColor, 0, 0, dpCtx(ctx, 4)));
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dpCtx(ctx, 7), dpCtx(ctx, 7));
+            dlp.rightMargin = dpCtx(ctx, 8);
+            pill.addView(dot, dlp);
+
+            ObjectAnimator blink = ObjectAnimator.ofFloat(dot, "alpha", 1f, 0.35f);
+            blink.setDuration(700L);
+            blink.setRepeatCount(ValueAnimator.INFINITE);
+            blink.setRepeatMode(ValueAnimator.REVERSE);
+            blink.start();
+        }
+
+        TextView tv = new TextView(ctx);
+        tv.setText(message != null ? message : "");
+        tv.setTextColor(Color.parseColor("#FFF8FAFC"));
+        tv.setTextSize(12.5f);
+        tv.setTypeface(null, android.graphics.Typeface.BOLD);
+        tv.setMaxLines(3);
+        pill.addView(tv);
+        return pill;
+    }
+
     /**
-     * Sleek Cyber-Dark animated floating pill banner (replaces stock grey Android Toast).
+     * Aurora Glass animated floating pill banner for Activities (replaces stock system Toast).
      */
     public static void showBanner(Activity activity, String message, int type) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
@@ -271,51 +355,7 @@ public final class AppUpdater {
             View old = parent.findViewWithTag("cx_floating_banner");
             if (old != null) parent.removeView(old);
 
-            int accentColor;
-            if (type == BANNER_SUCCESS) accentColor = Color.parseColor("#FF4ADE80");
-            else if (type == BANNER_ERROR) accentColor = Color.parseColor("#FFF87171");
-            else accentColor = Color.parseColor("#FF8B5CF6");
-
-            LinearLayout pill = new LinearLayout(activity);
-            pill.setTag("cx_floating_banner");
-            pill.setOrientation(LinearLayout.HORIZONTAL);
-            pill.setGravity(Gravity.CENTER_VERTICAL);
-            pill.setBackground(makeRoundedRect(
-                    Color.parseColor("#F5121626"),
-                    (accentColor & 0x00FFFFFF) | 0xAA000000,
-                    dp(activity, 1.2f),
-                    dp(activity, 24)));
-            pill.setPadding(dp(activity, 16), dp(activity, 11), dp(activity, 18), dp(activity, 11));
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                pill.setElevation(dp(activity, 10));
-            }
-
-            if (type == BANNER_LOADING) {
-                ProgressBar spin = new ProgressBar(activity, null, android.R.attr.progressBarStyleSmall);
-                spin.setIndeterminate(true);
-                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(dp(activity, 16), dp(activity, 16));
-                slp.rightMargin = dp(activity, 10);
-                pill.addView(spin, slp);
-            } else {
-                View dot = new View(activity);
-                dot.setBackground(makeRoundedRect(accentColor, 0, 0, dp(activity, 5)));
-                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(activity, 8), dp(activity, 8));
-                dlp.rightMargin = dp(activity, 10);
-                pill.addView(dot, dlp);
-
-                ObjectAnimator blink = ObjectAnimator.ofFloat(dot, "alpha", 1f, 0.35f);
-                blink.setDuration(700L);
-                blink.setRepeatCount(ValueAnimator.INFINITE);
-                blink.setRepeatMode(ValueAnimator.REVERSE);
-                blink.start();
-            }
-
-            TextView tv = new TextView(activity);
-            tv.setText(message);
-            tv.setTextColor(Color.parseColor("#FFF8FAFC"));
-            tv.setTextSize(13f);
-            tv.setTypeface(null, android.graphics.Typeface.BOLD);
-            pill.addView(tv);
+            LinearLayout pill = buildAuroraBannerPill(activity, message, type);
 
             FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -335,7 +375,7 @@ public final class AppUpdater {
             inAnim.setInterpolator(new OvershootInterpolator(1.1f));
             inAnim.start();
 
-            long holdMs = (type == BANNER_ERROR) ? 3200L : 2400L;
+            long holdMs = (type == BANNER_ERROR) ? 3200L : 2500L;
             pendingBannerDismiss = () -> {
                 if (pill.getParent() == null) return;
                 AnimatorSet outAnim = new AnimatorSet();
@@ -355,6 +395,94 @@ public final class AppUpdater {
                 outAnim.start();
             };
             MAIN_HANDLER.postDelayed(pendingBannerDismiss, holdMs);
+        });
+    }
+
+    /**
+     * Aurora Glass animated overlay banner for background Services (FloatLogo / Overlay),
+     * replacing stock black Android system Toasts even over the game screen.
+     */
+    public static void showOverlayBanner(Context ctx, String message, int type) {
+        if (ctx == null || message == null || message.isEmpty()) return;
+        final Context appCtx = ctx.getApplicationContext();
+        MAIN_HANDLER.post(() -> {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(appCtx)) {
+                    return;
+                }
+                WindowManager wm = (WindowManager) appCtx.getSystemService(Context.WINDOW_SERVICE);
+                if (wm == null) return;
+
+                if (pendingOverlayBannerDismiss != null) {
+                    MAIN_HANDLER.removeCallbacks(pendingOverlayBannerDismiss);
+                    pendingOverlayBannerDismiss = null;
+                }
+                if (activeOverlayBanner != null && activeOverlayBannerWm != null) {
+                    try { activeOverlayBannerWm.removeViewImmediate(activeOverlayBanner); } catch (Throwable ignored) {}
+                    activeOverlayBanner = null;
+                }
+
+                FrameLayout wrap = new FrameLayout(appCtx);
+                int padH = dpCtx(appCtx, 16);
+                wrap.setPadding(padH, dpCtx(appCtx, 4), padH, dpCtx(appCtx, 4));
+                LinearLayout pill = buildAuroraBannerPill(appCtx, message, type);
+                wrap.addView(pill, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+
+                int layoutType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                        ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                        : WindowManager.LayoutParams.TYPE_PHONE;
+                int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
+                if (CryonexConfig.hideFromCapture) {
+                    flags |= WindowManager.LayoutParams.FLAG_SECURE;
+                }
+                WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                        WindowManager.LayoutParams.WRAP_CONTENT,
+                        WindowManager.LayoutParams.WRAP_CONTENT,
+                        layoutType,
+                        flags,
+                        PixelFormat.TRANSLUCENT);
+                lp.dimAmount = 0f;
+                lp.setTitle("StatusBanner");
+                lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+                lp.y = dpCtx(appCtx, 38);
+
+                wm.addView(wrap, lp);
+                activeOverlayBanner = wrap;
+                activeOverlayBannerWm = wm;
+
+                pill.setAlpha(0f);
+                pill.setTranslationY(dpCtx(appCtx, 24));
+                AnimatorSet inAnim = new AnimatorSet();
+                inAnim.playTogether(
+                        ObjectAnimator.ofFloat(pill, "alpha", 0f, 1f),
+                        ObjectAnimator.ofFloat(pill, "translationY", dpCtx(appCtx, 24), 0f));
+                inAnim.setDuration(240L);
+                inAnim.setInterpolator(new OvershootInterpolator(1.1f));
+                inAnim.start();
+
+                long holdMs = (type == BANNER_ERROR) ? 3200L : 2500L;
+                final View targetWrap = wrap;
+                pendingOverlayBannerDismiss = () -> {
+                    AnimatorSet outAnim = new AnimatorSet();
+                    outAnim.playTogether(
+                            ObjectAnimator.ofFloat(pill, "alpha", 1f, 0f),
+                            ObjectAnimator.ofFloat(pill, "translationY", 0f, dpCtx(appCtx, 18)));
+                    outAnim.setDuration(200L);
+                    outAnim.setInterpolator(new LinearInterpolator());
+                    outAnim.addListener(new AnimatorListenerAdapter() {
+                        @Override
+                        public void onAnimationEnd(Animator animation) {
+                            try { wm.removeViewImmediate(targetWrap); } catch (Throwable ignored) {}
+                            if (activeOverlayBanner == targetWrap) activeOverlayBanner = null;
+                        }
+                    });
+                    outAnim.start();
+                };
+                MAIN_HANDLER.postDelayed(pendingOverlayBannerDismiss, holdMs);
+            } catch (Throwable ignored) {}
         });
     }
 
@@ -1170,7 +1298,7 @@ public final class AppUpdater {
         notesBox.addView(tvNotesHead);
 
         TextView tvNotesBody = new TextView(activity);
-        tvNotesBody.setText("✦  Unified Aurora Glass theme & circular logo\n✦  Automatic zero-tap root update installer\n✦  Faster performance & latest game support");
+        tvNotesBody.setText(formatSimpleChangelog(info.changelog));
         tvNotesBody.setTextColor(Color.parseColor("#FFCBD5E1"));
         tvNotesBody.setTextSize(12.5f);
         tvNotesBody.setLineSpacing(dp(activity, 4), 1.0f);
@@ -1223,6 +1351,31 @@ public final class AppUpdater {
             startDownloadAndInstall(activity, info);
         });
         dlg.show();
+    }
+
+    private static String formatSimpleChangelog(String raw) {
+        String fallback = "✦  New improvements & bug fixes\n✦  Smoother performance & stability";
+        if (raw == null || raw.trim().isEmpty()) return fallback;
+        String cleaned = raw.trim();
+        // Strip leading "Cryonex vX.Y.Z (build N): " prefix if from a commit subject
+        int colonIdx = cleaned.indexOf(':');
+        if (colonIdx > 0 && colonIdx < 40 && cleaned.substring(0, colonIdx).toLowerCase(Locale.US).contains("cryonex")) {
+            cleaned = cleaned.substring(colonIdx + 1).trim();
+        }
+        String[] parts = cleaned.contains("\n")
+                ? cleaned.split("\\r?\\n")
+                : cleaned.split("\\s*(?:;|\\s\\+\\s|\\s&\\s)\\s*");
+        StringBuilder sb = new StringBuilder();
+        int count = 0;
+        for (String p : parts) {
+            if (p == null) continue;
+            String item = p.trim().replaceAll("^[✦•\\-*]+\\s*", "").trim();
+            if (item.isEmpty()) continue;
+            if (sb.length() > 0) sb.append('\n');
+            sb.append("✦  ").append(item);
+            if (++count >= 4) break;
+        }
+        return sb.length() > 0 ? sb.toString() : fallback;
     }
 
     private static void startDownloadAndInstall(Activity activity, UpdateInfo info) {

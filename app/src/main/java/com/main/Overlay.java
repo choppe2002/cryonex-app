@@ -321,7 +321,7 @@ public class Overlay extends Service {
                 }
             });
         } catch (Throwable t) {
-            android.widget.Toast.makeText(this, "Overlay error: " + t.getMessage(), android.widget.Toast.LENGTH_LONG).show();
+            AppUpdater.showOverlayBanner(this, "Overlay error: " + t.getMessage(), AppUpdater.BANNER_ERROR);
             stopSelf();
         }
     }

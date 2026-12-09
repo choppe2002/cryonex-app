@@ -296,7 +296,7 @@ public class FloatLogo extends Service {
             isTouchZoneMoving = true;
             refreshMoveLockButton();
             FloatAimbot.syncFromConfig();
-            Toast.makeText(this, "Drag Touch Zone to an empty spot, then tap LOCK", Toast.LENGTH_SHORT).show();
+            AppUpdater.showOverlayBanner(this, "Drag Touch Zone to an empty spot, then tap LOCK", AppUpdater.BANNER_INFO);
         } catch (Throwable t) {
             touchZoneView = null;
             isTouchZoneMoving = false;
@@ -314,7 +314,7 @@ public class FloatLogo extends Service {
         refreshMoveLockButton();
         FloatAimbot.syncFromConfig();
         if (showToast) {
-            Toast.makeText(this, "Touch Drag Zone locked ✓", Toast.LENGTH_SHORT).show();
+            AppUpdater.showOverlayBanner(this, "Touch Drag Zone locked ✓", AppUpdater.BANNER_SUCCESS);
         }
     }
 
@@ -398,7 +398,7 @@ public class FloatLogo extends Service {
 
     private void startTouchCalibCommand(int cmd) {
         if (!Overlay.isRunning) {
-            Toast.makeText(this, "Start Overlay first before calibrating touch", Toast.LENGTH_SHORT).show();
+            AppUpdater.showOverlayBanner(this, "Start Overlay first before calibrating touch", AppUpdater.BANNER_INFO);
             return;
         }
         syncTouchAimToNative();
@@ -407,7 +407,7 @@ public class FloatLogo extends Service {
             seq = TriggerTouchCalib(cmd);
         } catch (Throwable ignored) {}
         if (seq <= 0) {
-            Toast.makeText(this, "Native bridge unavailable", Toast.LENGTH_SHORT).show();
+            AppUpdater.showOverlayBanner(this, "Native bridge unavailable", AppUpdater.BANNER_ERROR);
             return;
         }
         pendingCalibSeq = seq;
@@ -415,10 +415,10 @@ public class FloatLogo extends Service {
         calibPollTicks = 0;
         if (cmd == 1) {
             ESPView.activeCalibState = 1;
-            Toast.makeText(this, "Calibrating touch — keep hands off screen (~1.2s)...", Toast.LENGTH_SHORT).show();
+            AppUpdater.showOverlayBanner(this, "Calibrating touch — keep hands off screen (~1.2s)...", AppUpdater.BANNER_LOADING);
         } else if (cmd == 3) {
             ESPView.activeCalibState = 8;
-            Toast.makeText(this, "Running touch test swipe...", Toast.LENGTH_SHORT).show();
+            AppUpdater.showOverlayBanner(this, "Running touch test swipe...", AppUpdater.BANNER_LOADING);
         } else if (cmd == 2) {
             ESPView.activeCalibState = 0;
         }
@@ -467,18 +467,18 @@ public class FloatLogo extends Service {
                         applyAimConfigToMenu();
                         FloatAimbot.syncFromConfig();
                         refreshTouchStatusCard(tel);
-                        Toast.makeText(FloatLogo.this,
+                        AppUpdater.showOverlayBanner(FloatLogo.this,
                                 String.format(Locale.US, "Touch Calibrated! Gain X=%.2fx Y=%.2fx",
                                         CryonexConfig.touchSensX, CryonexConfig.touchSensY),
-                                Toast.LENGTH_LONG).show();
+                                AppUpdater.BANNER_SUCCESS);
                     } else if (state == 5) {
-                        Toast.makeText(FloatLogo.this, "Touch device failed — Root access required", Toast.LENGTH_LONG).show();
+                        AppUpdater.showOverlayBanner(FloatLogo.this, "Touch device failed — Root access required", AppUpdater.BANNER_ERROR);
                     } else if (state == 6) {
-                        Toast.makeText(FloatLogo.this, "Enter Training Ground / Match first so camera is active", Toast.LENGTH_LONG).show();
+                        AppUpdater.showOverlayBanner(FloatLogo.this, "Enter Training Ground / Match first so camera is active", AppUpdater.BANNER_INFO);
                     } else if (state == 7) {
-                        Toast.makeText(FloatLogo.this, "No camera motion detected — move Touch Zone off buttons & retry", Toast.LENGTH_LONG).show();
+                        AppUpdater.showOverlayBanner(FloatLogo.this, "No camera motion detected — move Touch Zone off buttons & retry", AppUpdater.BANNER_ERROR);
                     } else if (pendingCalibCmd == 3) {
-                        Toast.makeText(FloatLogo.this, "Touch test swipe complete", Toast.LENGTH_SHORT).show();
+                        AppUpdater.showOverlayBanner(FloatLogo.this, "Touch test swipe complete", AppUpdater.BANNER_SUCCESS);
                     }
                     return;
                 }
@@ -560,9 +560,9 @@ public class FloatLogo extends Service {
                 if (!res.ok && !AuthManager.isAuthorized()) {
                     authHeartbeat.post(() -> {
                         if (!isRunning) return;
-                        Toast.makeText(FloatLogo.this,
+                        AppUpdater.showOverlayBanner(FloatLogo.this,
                                 res.banned ? "Account banned" : "Subscription expired — renew on Telegram",
-                                Toast.LENGTH_LONG).show();
+                                AppUpdater.BANNER_ERROR);
                         AuthManager.enforceOrStopServices(FloatLogo.this);
                         stopSelf();
                     });
@@ -664,13 +664,13 @@ public class FloatLogo extends Service {
                 new Thread(() -> RootIptablesFirewall.reattachOrRefresh(FloatLogo.this, gPkg), "cx-fw-reattach").start();
             }
             if (!RootShieldToolkit.hasOffsetsForGame(this, CryonexConfig.gameVersion)) {
-                Toast.makeText(this,
+                AppUpdater.showOverlayBanner(this,
                         "No offsets for PUBG " + CryonexConfig.getGameLabel(CryonexConfig.gameVersion)
                                 + " — open menu & scan offsets first!",
-                        Toast.LENGTH_LONG).show();
+                        AppUpdater.BANNER_INFO);
             }
         } catch (Throwable t) {
-            Toast.makeText(this, "FloatLogo error: " + t.getMessage(), Toast.LENGTH_LONG).show();
+            AppUpdater.showOverlayBanner(this, "FloatLogo error: " + t.getMessage(), AppUpdater.BANNER_ERROR);
             stopSelf();
         }
     }
@@ -847,7 +847,7 @@ public class FloatLogo extends Service {
             try { SettingValue(14, CryonexConfig.fightMode); } catch (Throwable ignored) {}
             save();
             refreshHeaderBadges();
-            Toast.makeText(this, CryonexConfig.fightMode ? "Fight Mode ON" : "Fight Mode OFF", Toast.LENGTH_SHORT).show();
+            AppUpdater.showOverlayBanner(this, CryonexConfig.fightMode ? "Fight Mode ON" : "Fight Mode OFF", AppUpdater.BANNER_INFO);
         });
         topBar.addView(btnQuickFight);
 
@@ -1052,7 +1052,7 @@ public class FloatLogo extends Service {
             startTouchCalibCommand(2);
             applyAimConfigToMenu();
             FloatAimbot.syncFromConfig();
-            Toast.makeText(this, "Touch calibration reset to defaults", Toast.LENGTH_SHORT).show();
+            AppUpdater.showOverlayBanner(this, "Touch calibration reset to defaults", AppUpdater.BANNER_INFO);
         });
 
         calibBtnRow.addView(btnAutoCalib);
@@ -1232,10 +1232,10 @@ public class FloatLogo extends Service {
         btnAimHud.setOnClickListener(v -> {
             if (!FloatAimbot.isRunning) {
                 startService(new Intent(this, FloatAimbot.class));
-                Toast.makeText(this, "Aim Quick HUD opened", Toast.LENGTH_SHORT).show();
+                AppUpdater.showOverlayBanner(this, "Aim Quick HUD opened", AppUpdater.BANNER_SUCCESS);
             } else {
                 stopService(new Intent(this, FloatAimbot.class));
-                Toast.makeText(this, "Aim Quick HUD closed", Toast.LENGTH_SHORT).show();
+                AppUpdater.showOverlayBanner(this, "Aim Quick HUD closed", AppUpdater.BANNER_INFO);
             }
             btnAimHud.postDelayed(this::refreshHeaderBadges, 120L);
         });
@@ -1463,7 +1463,8 @@ public class FloatLogo extends Service {
                 if (rootLayout != null) {
                     rootLayout.post(() -> {
                         refreshFloatShieldTab();
-                        Toast.makeText(FloatLogo.this, toastMsg, Toast.LENGTH_SHORT).show();
+                        AppUpdater.showOverlayBanner(FloatLogo.this, toastMsg,
+                                isChecked ? AppUpdater.BANNER_SUCCESS : AppUpdater.BANNER_INFO);
                     });
                 }
             }).start();
@@ -1476,7 +1477,7 @@ public class FloatLogo extends Service {
             applyCapturePrivacy(c);
             Overlay.applyCapturePrivacy(c);
             FloatAimbot.applyCapturePrivacy(c);
-            Toast.makeText(this, "Hide from recording " + (c ? "ON" : "OFF") + " (applied)", Toast.LENGTH_SHORT).show();
+            AppUpdater.showOverlayBanner(this, "Hide from recording " + (c ? "ON" : "OFF") + " (applied)", AppUpdater.BANNER_INFO);
         });
 
         Runnable reloadActiveShield = () -> {
@@ -1579,7 +1580,7 @@ public class FloatLogo extends Service {
             new Thread(() -> {
                 final String msg = RootShieldToolkit.cleanAppLogs(gamePkg);
                 if (rootLayout != null) {
-                    rootLayout.post(() -> Toast.makeText(FloatLogo.this, msg, Toast.LENGTH_SHORT).show());
+                    rootLayout.post(() -> AppUpdater.showOverlayBanner(FloatLogo.this, msg, AppUpdater.BANNER_SUCCESS));
                 }
             }).start();
         });
@@ -1607,7 +1608,7 @@ public class FloatLogo extends Service {
         menuWindow.setVisibility(View.VISIBLE);
         selectTab(currentTab);
         windowManager.addView(rootLayout, params);
-        Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show();
+        AppUpdater.showOverlayBanner(this, toastMsg, AppUpdater.BANNER_SUCCESS);
     }
 
     private TextView makePresetChip(String text) {
@@ -1879,7 +1880,7 @@ public class FloatLogo extends Service {
                             if (RootIptablesFirewall.isRunning.get()) RootIptablesFirewall.apply(this, gamePkg);
                             if (rootLayout != null) {
                                 rootLayout.post(() -> {
-                                    Toast.makeText(this, "Blocked " + proto.toUpperCase(Locale.US) + " :" + se.remotePort, Toast.LENGTH_SHORT).show();
+                                    AppUpdater.showOverlayBanner(this, "Blocked " + proto.toUpperCase(Locale.US) + " :" + se.remotePort, AppUpdater.BANNER_SUCCESS);
                                     refreshFloatShieldTab();
                                 });
                             }
@@ -1893,7 +1894,7 @@ public class FloatLogo extends Service {
                             if (RootIptablesFirewall.isRunning.get()) RootIptablesFirewall.apply(this, gamePkg);
                             if (rootLayout != null) {
                                 rootLayout.post(() -> {
-                                    Toast.makeText(this, "Blocked IP " + se.remoteIp, Toast.LENGTH_SHORT).show();
+                                    AppUpdater.showOverlayBanner(this, "Blocked IP " + se.remoteIp, AppUpdater.BANNER_SUCCESS);
                                     refreshFloatShieldTab();
                                 });
                             }
@@ -1968,7 +1969,7 @@ public class FloatLogo extends Service {
                     final String msg = RootShieldToolkit.cleanTempArtifacts(FloatLogo.this);
                     if (rootLayout != null) {
                         rootLayout.post(() -> {
-                            Toast.makeText(FloatLogo.this, msg, Toast.LENGTH_SHORT).show();
+                            AppUpdater.showOverlayBanner(FloatLogo.this, msg, AppUpdater.BANNER_SUCCESS);
                             showFloatEnvHealth();
                         });
                     }
@@ -1998,7 +1999,7 @@ public class FloatLogo extends Service {
 
     private void runFloatOffsetSync() {
         if (offsetScanRunning) {
-            Toast.makeText(this, "Offset sync already running...", Toast.LENGTH_SHORT).show();
+            AppUpdater.showOverlayBanner(this, "Offset sync already running...", AppUpdater.BANNER_INFO);
             return;
         }
         String defaultBin = LoaderActivity.getDaemonNameForAbi();
@@ -2009,7 +2010,7 @@ public class FloatLogo extends Service {
             bin = new File(getFilesDir(), defaultBin);
         }
         if (!bin.exists() || bin.length() < 1024) {
-            Toast.makeText(this, "Engine binary not synced — tap SYNC ENGINE in Cryonex app.", Toast.LENGTH_LONG).show();
+            AppUpdater.showOverlayBanner(this, "Engine binary not synced — tap SYNC ENGINE in Cryonex app.", AppUpdater.BANNER_ERROR);
             return;
         }
         final String binPath = bin.getAbsolutePath();
@@ -2038,7 +2039,7 @@ public class FloatLogo extends Service {
             tv.setTextSize(10f);
             shieldPanelHost.addView(tv);
         }
-        Toast.makeText(this, "Checking game offsets, please wait...", Toast.LENGTH_SHORT).show();
+        AppUpdater.showOverlayBanner(this, "Checking game offsets, please wait...", AppUpdater.BANNER_LOADING);
 
         final String offsetsCfgPath = new File(getFilesDir(), "cryonex_offsets.cfg").getAbsolutePath();
         new Thread(() -> {
@@ -2111,7 +2112,7 @@ public class FloatLogo extends Service {
                             tv.setTextSize(10f);
                             shieldPanelHost.addView(tv);
                         }
-                        Toast.makeText(FloatLogo.this, msg, Toast.LENGTH_LONG).show();
+                        AppUpdater.showOverlayBanner(FloatLogo.this, msg, AppUpdater.BANNER_ERROR);
                     });
                 }
                 return;
@@ -2191,7 +2192,7 @@ public class FloatLogo extends Service {
                             }
                         }, 280L);
                     }
-                    Toast.makeText(FloatLogo.this, "New version ready to play!", Toast.LENGTH_LONG).show();
+                    AppUpdater.showOverlayBanner(FloatLogo.this, "New version ready to play!", AppUpdater.BANNER_SUCCESS);
                 });
             }
         }).start();

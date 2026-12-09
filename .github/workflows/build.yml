@@ -119,12 +119,18 @@ jobs:
           ver_code = int(os.environ["VER_CODE"] or "1")
           ver_name = os.environ["VER_NAME"] or "1.6.0"
           commit_msg = (os.environ.get("COMMIT_MSG") or "Latest Cryonex update").splitlines()[0].strip()
+          notes_path = "release_notes.txt"
+          changelog = ""
+          if os.path.isfile(notes_path):
+              changelog = open(notes_path, encoding="utf-8").read().strip()
+          if not changelog:
+              changelog = commit_msg
           manifest = {
               "tag": tag,
               "versionCode": ver_code,
               "versionName": ver_name,
               "apkUrl": f"https://github.com/choppe2002/cryonex-app/releases/download/{tag}/Cryonex.apk",
-              "changelog": commit_msg,
+              "changelog": changelog,
               "updatedAt": int(time.time()),
           }
           with open("update.json", "w", encoding="utf-8") as f:

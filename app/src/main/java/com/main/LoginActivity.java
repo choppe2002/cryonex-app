@@ -172,7 +172,7 @@ public class LoginActivity extends AppCompatActivity {
 
         if (btnForgotHint != null) {
             btnForgotHint.setOnClickListener(v -> {
-                Toast.makeText(this, "Contact @CryonexPubg on Telegram for password or license recovery.", Toast.LENGTH_LONG).show();
+                AppUpdater.showBanner(this, "Contact @CryonexPubg on Telegram for password or license recovery.", AppUpdater.BANNER_INFO);
                 openTelegramChannel();
             });
         }
@@ -184,7 +184,7 @@ public class LoginActivity extends AppCompatActivity {
         if (btnBuyKey != null) {
             attachPressScale(btnBuyKey);
             btnBuyKey.setOnClickListener(v -> {
-                Toast.makeText(this, "Plans: 1D / 3D / 7D / 30D via @CryonexPubg", Toast.LENGTH_SHORT).show();
+                AppUpdater.showBanner(this, "Plans: 1D / 3D / 7D / 30D via @CryonexPubg", AppUpdater.BANNER_INFO);
                 openTelegramChannel();
             });
         }
@@ -200,7 +200,7 @@ public class LoginActivity extends AppCompatActivity {
                 setMode(false);
                 etEmail.setText(detectedHintEmail);
                 etPassword.requestFocus();
-                Toast.makeText(this, "Filled your device email. Enter password to Sign In.", Toast.LENGTH_SHORT).show();
+                AppUpdater.showBanner(this, "Filled your device email. Enter password to Sign In.", AppUpdater.BANNER_INFO);
             }
         });
 
@@ -211,7 +211,7 @@ public class LoginActivity extends AppCompatActivity {
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm != null && !em.isEmpty()) {
                 cm.setPrimaryClip(ClipData.newPlainText("Cryonex Email", em));
-                Toast.makeText(this, "Copied email: " + em, Toast.LENGTH_SHORT).show();
+                AppUpdater.showBanner(this, "Copied email: " + em, AppUpdater.BANNER_SUCCESS);
             }
         });
 
@@ -242,7 +242,7 @@ public class LoginActivity extends AppCompatActivity {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(SplashActivity.safeTelegramUrl())));
         } catch (Exception e) {
-            Toast.makeText(this, "Telegram: https://t.me/CryonexPubg", Toast.LENGTH_LONG).show();
+            AppUpdater.showBanner(this, "Telegram: https://t.me/CryonexPubg", AppUpdater.BANNER_INFO);
         }
     }
 
@@ -526,7 +526,7 @@ public class LoginActivity extends AppCompatActivity {
                     btnAuthSubmit.setText("Verify & Create Account  →");
                     etOtpCode.requestFocus();
                     startResendCooldown();
-                    Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
+                    AppUpdater.showBanner(this, res.message, AppUpdater.BANNER_SUCCESS);
                 } else if (res.expired || res.banned || res.trialAlreadyUsed) {
                     showExpiredCard(res);
                 } else {
@@ -546,7 +546,7 @@ public class LoginActivity extends AppCompatActivity {
                 setBusy(false);
                 if (res.ok && AuthManager.isAuthorized()) {
                     persistRememberedEmail(email);
-                    Toast.makeText(this, res.message, Toast.LENGTH_SHORT).show();
+                    AppUpdater.showBanner(this, res.message, AppUpdater.BANNER_SUCCESS);
                     proceedToDashboard();
                 } else if (res.expired || res.banned || res.trialAlreadyUsed) {
                     if (res.trialActiveHint && !res.hintMessage.isEmpty()) {
@@ -595,7 +595,7 @@ public class LoginActivity extends AppCompatActivity {
                 setBusy(false);
                 if (res.ok && AuthManager.isAuthorized()) {
                     persistRememberedEmail(email);
-                    Toast.makeText(this, res.message, Toast.LENGTH_SHORT).show();
+                    AppUpdater.showBanner(this, res.message, AppUpdater.BANNER_SUCCESS);
                     proceedToDashboard();
                 } else if (res.expired || res.banned || res.trialAlreadyUsed) {
                     showExpiredCard(res);

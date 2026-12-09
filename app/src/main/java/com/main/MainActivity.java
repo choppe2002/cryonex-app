@@ -304,7 +304,7 @@ public class MainActivity extends AppCompatActivity {
                     refreshUnifiedShieldCard();
                 }
             }, 600L);
-            Toast.makeText(this, "All Cryonex services stopped, shield OFF & logs cleaned", Toast.LENGTH_SHORT).show();
+            AppUpdater.showBanner(this, "All Cryonex services stopped, shield OFF & logs cleaned", AppUpdater.BANNER_INFO);
         });
 
         btnUpdateDaemon.setOnClickListener(v -> downloadDaemonFromServer());
@@ -314,7 +314,7 @@ public class MainActivity extends AppCompatActivity {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(SplashActivity.safeTelegramUrl())));
             } catch (Exception e) {
-                Toast.makeText(this, "Telegram: https://t.me/CryonexPubg", Toast.LENGTH_LONG).show();
+                AppUpdater.showBanner(this, "Telegram: https://t.me/CryonexPubg", AppUpdater.BANNER_INFO);
             }
         });
 
@@ -406,7 +406,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showLockedToast(String featureName) {
-        Toast.makeText(this, featureName + " is locked by Admin (under maintenance).", Toast.LENGTH_SHORT).show();
+        AppUpdater.showBanner(this, featureName + " is locked by Admin (under maintenance).", AppUpdater.BANNER_ERROR);
     }
 
     private boolean isPackageInstalled(String pkg) {
@@ -425,10 +425,10 @@ public class MainActivity extends AppCompatActivity {
         updateGameButtonsUi();
         refreshSelectedGameInfo();
         if (!RootShieldToolkit.hasOffsetsForGame(this, gameId)) {
-            Toast.makeText(this,
+            AppUpdater.showBanner(this,
                     "PUBG " + CryonexConfig.getGameLabel(gameId)
                             + " selected — scan offsets in the floating menu inside the game.",
-                    Toast.LENGTH_LONG).show();
+                    AppUpdater.BANNER_INFO);
         }
     }
 
@@ -597,7 +597,7 @@ public class MainActivity extends AppCompatActivity {
             Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                     Uri.parse("package:" + getPackageName()));
             startActivity(intent);
-            Toast.makeText(this, "Grant overlay permission and tap Start again", Toast.LENGTH_SHORT).show();
+            AppUpdater.showBanner(this, "Grant overlay permission and tap Start again", AppUpdater.BANNER_INFO);
             return;
         }
 
@@ -619,7 +619,7 @@ public class MainActivity extends AppCompatActivity {
         String cachedVer = prefs.getString("daemonVersion", "");
         File daemonFile = new File(getFilesDir(), assetName);
         if (!getExpectedDaemonBuildStamp().equals(cachedVer) || !daemonFile.exists() || daemonFile.length() < 1024) {
-            Toast.makeText(this, "Remote engine (" + assetName + " v" + BuildConfig.VERSION_NAME + ") not synced! Tap SYNC ENGINE first.", Toast.LENGTH_LONG).show();
+            AppUpdater.showBanner(this, "Remote engine (" + assetName + " v" + BuildConfig.VERSION_NAME + ") not synced! Tap SYNC ENGINE first.", AppUpdater.BANNER_ERROR);
             return;
         }
         //noinspection ResultOfMethodCallIgnored
@@ -660,9 +660,9 @@ public class MainActivity extends AppCompatActivity {
         startFloatServices(false);
         refreshUnifiedShieldCard();
 
-        Toast.makeText(this,
+        AppUpdater.showBanner(this,
                 "Cryonex V" + BuildConfig.VERSION_NAME + " started (" + gameLabel + ")",
-                Toast.LENGTH_SHORT).show();
+                AppUpdater.BANNER_SUCCESS);
     }
 
     private void applyRootIptablesFirewallAsync(boolean continueLaunch) {
@@ -673,9 +673,9 @@ public class MainActivity extends AppCompatActivity {
                 if (isFinishing() || isDestroyed()) return;
                 refreshUnifiedShieldCard();
                 if (!res.ok) {
-                    Toast.makeText(this, "iptables: " + res.message, Toast.LENGTH_SHORT).show();
+                    AppUpdater.showBanner(this, "iptables: " + res.message, AppUpdater.BANNER_ERROR);
                 } else if (!continueLaunch) {
-                    Toast.makeText(this, res.message, Toast.LENGTH_SHORT).show();
+                    AppUpdater.showBanner(this, res.message, AppUpdater.BANNER_SUCCESS);
                 }
                 if (continueLaunch) {
                     completeLaunchCryonex();
@@ -848,7 +848,7 @@ public class MainActivity extends AppCompatActivity {
                     FirewallRuleStore.resetDefaults(this);
                     reloadFirewallIfRunning();
                     refreshFirewallCard();
-                    Toast.makeText(this, "Default TCP port rules restored", Toast.LENGTH_SHORT).show();
+                    AppUpdater.showBanner(this, "Default TCP port rules restored", AppUpdater.BANNER_SUCCESS);
                 })
                 .setNegativeButton("Close", null)
                 .show();
@@ -901,7 +901,7 @@ public class MainActivity extends AppCompatActivity {
                         reloadFirewallIfRunning();
                         refreshUnifiedShieldCard();
                     } catch (Exception e) {
-                        Toast.makeText(this, "Enter a valid port (0-65535)", Toast.LENGTH_SHORT).show();
+                        AppUpdater.showBanner(this, "Enter a valid port (0-65535)", AppUpdater.BANNER_ERROR);
                     }
                 })
                 .setNegativeButton("Cancel", null)
@@ -971,7 +971,7 @@ public class MainActivity extends AppCompatActivity {
                     if (val.isEmpty()) return;
                     if (rbIp.isChecked()) {
                         if (!ShieldRulesStore.isValidIpOrCidr(val)) {
-                            Toast.makeText(this, "Enter a valid IPv4/IPv6 or CIDR (e.g. 1.2.3.4/24)", Toast.LENGTH_SHORT).show();
+                            AppUpdater.showBanner(this, "Enter a valid IPv4/IPv6 or CIDR (e.g. 1.2.3.4/24)", AppUpdater.BANNER_ERROR);
                             return;
                         }
                         ShieldRulesStore.addBlockedIp(this, val);
@@ -1006,12 +1006,12 @@ public class MainActivity extends AppCompatActivity {
                     FloatLogo.applyCapturePrivacy(hide);
                     Overlay.applyCapturePrivacy(hide);
                     FloatAimbot.applyCapturePrivacy(hide);
-                    Toast.makeText(this, "Privacy setting " + (hide ? "ON" : "OFF") + " (applied)", Toast.LENGTH_SHORT).show();
+                    AppUpdater.showBanner(this, "Privacy setting " + (hide ? "ON" : "OFF") + " (applied)", AppUpdater.BANNER_SUCCESS);
                 })
                 .setNeutralButton("Reset L3/L6 Defaults", (d, w) -> {
                     ShieldRulesStore.resetDefaults(this);
                     reloadFirewallIfRunning();
-                    Toast.makeText(this, "Default L3/L6/L7 rules restored", Toast.LENGTH_SHORT).show();
+                    AppUpdater.showBanner(this, "Default L3/L6/L7 rules restored", AppUpdater.BANNER_SUCCESS);
                 })
                 .setNegativeButton("Cancel", null)
                 .show();
@@ -1283,7 +1283,7 @@ public class MainActivity extends AppCompatActivity {
                     btnUpdateDaemon.setText("SYNC ENGINE");
                     txtDaemon.setText("Remote (" + tag + ")");
                     txtDaemon.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
-                    Toast.makeText(this, "Synced " + assetName + " (" + tag + " / v" + BuildConfig.VERSION_NAME + ")!", Toast.LENGTH_SHORT).show();
+                    AppUpdater.showBanner(this, "Synced " + assetName + " (" + tag + " / v" + BuildConfig.VERSION_NAME + ")!", AppUpdater.BANNER_SUCCESS);
                 });
             } catch (Exception e) {
                 String rawErr = e.getMessage() != null ? e.getMessage() : "Network error";
@@ -1295,7 +1295,7 @@ public class MainActivity extends AppCompatActivity {
                     btnUpdateDaemon.setText("SYNC ENGINE");
                     txtDaemon.setText("Not Synced");
                     txtDaemon.setTextColor(ContextCompat.getColor(this, R.color.cx_err));
-                    Toast.makeText(this, hint, Toast.LENGTH_LONG).show();
+                    AppUpdater.showBanner(this, hint, AppUpdater.BANNER_ERROR);
                 });
             }
         }).start();
