@@ -398,6 +398,13 @@ public class FloatAimbot extends Service {
     }
 
     @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        RootShieldToolkit.shutdownShieldAndCleanLogs(getApplicationContext(), true);
+        stopSelf();
+        super.onTaskRemoved(rootIntent);
+    }
+
+    @Override
     public void onDestroy() {
         super.onDestroy();
         isRunning = false;

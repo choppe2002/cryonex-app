@@ -47,7 +47,7 @@ jobs:
                    app/src/main/jniLibs/x86 \
                    app/src/main/jniLibs/x86_64
 
-          # 1. Compile stripped Unix-socket daemons for all 4 ABIs (remote release + jniLibs copy for Non-Root SELinux exec)
+          # 1. Compile stripped Unix-socket daemons for all 4 ABIs (remote GitHub Release binaries)
           "$NDK_BIN/aarch64-linux-android29-clang++" -O2 -s -DNDEBUG -fvisibility=hidden -std=c++20 -static-libstdc++ -fPIE -pie \
             -o dist-daemons/sock64 daemon/Main.cpp
 
@@ -60,11 +60,6 @@ jobs:
           "$NDK_BIN/x86_64-linux-android29-clang++" -O2 -s -DNDEBUG -fvisibility=hidden -std=c++20 -static-libstdc++ -fPIE -pie \
             -o dist-daemons/sock_x86_64 daemon/Main.cpp
 
-          cp dist-daemons/sock64      app/src/main/jniLibs/arm64-v8a/libsock64.so
-          cp dist-daemons/sock        app/src/main/jniLibs/armeabi-v7a/libsock.so
-          cp dist-daemons/sock_x86    app/src/main/jniLibs/x86/libsock.so
-          cp dist-daemons/sock_x86_64 app/src/main/jniLibs/x86_64/libsock64.so
-
           # 2. Compile stripped libcryonex.so JNI native bridge for all 4 ABIs
           "$NDK_BIN/aarch64-linux-android29-clang++" -O2 -s -DNDEBUG -std=c++20 -shared -fPIC -static-libstdc++ -llog \
             -o app/src/main/jniLibs/arm64-v8a/libcryonex.so jni/cryonex_jni.cpp
@@ -75,28 +70,7 @@ jobs:
           "$NDK_BIN/x86_64-linux-android29-clang++" -O2 -s -DNDEBUG -std=c++20 -shared -fPIC -static-libstdc++ -llog \
             -o app/src/main/jniLibs/x86_64/libcryonex.so jni/cryonex_jni.cpp
 
-          # 3. Compile standalone Root-mode Layer-7 Lua Packet Shield (libcx_shield.so) for ARM64 & ARMv7
-          XDL_SRCS="Bcore/src/main/cpp/xdl/xdl.c Bcore/src/main/cpp/xdl/xdl_iterate.c Bcore/src/main/cpp/xdl/xdl_linker.c Bcore/src/main/cpp/xdl/xdl_lzma.c Bcore/src/main/cpp/xdl/xdl_util.c"
-          mkdir -p /tmp/xdl_arm64 /tmp/xdl_arm32
-          for src in $XDL_SRCS; do
-            obj="/tmp/xdl_arm64/$(basename "$src" .c).o"
-            "$NDK_BIN/aarch64-linux-android29-clang" -O2 -fPIC -fvisibility=hidden -IBcore/src/main/cpp -c "$src" -o "$obj"
-          done
-          "$NDK_BIN/aarch64-linux-android29-clang++" -O2 -s -DNDEBUG -std=c++17 -fvisibility=hidden -shared -fPIC -static-libstdc++ \
-            -IBcore/src/main/cpp daemon/PacketShieldRoot.cpp /tmp/xdl_arm64/*.o Bcore/src/main/cpp/Dobby/arm64-v8a/libdobby.a \
-            -llog -lz -Wl,--gc-sections,-z,max-page-size=16384 \
-            -o app/src/main/jniLibs/arm64-v8a/libcx_shield.so
-
-          for src in $XDL_SRCS; do
-            obj="/tmp/xdl_arm32/$(basename "$src" .c).o"
-            "$NDK_BIN/armv7a-linux-androideabi29-clang" -O2 -fPIC -fvisibility=hidden -IBcore/src/main/cpp -c "$src" -o "$obj"
-          done
-          "$NDK_BIN/armv7a-linux-androideabi29-clang++" -O2 -s -DNDEBUG -std=c++17 -fvisibility=hidden -shared -fPIC -static-libstdc++ \
-            -IBcore/src/main/cpp daemon/PacketShieldRoot.cpp /tmp/xdl_arm32/*.o Bcore/src/main/cpp/Dobby/armeabi-v7a/libdobby.a \
-            -llog -lz -Wl,--gc-sections,-z,max-page-size=16384 \
-            -o app/src/main/jniLibs/armeabi-v7a/libcx_shield.so
-
-          ls -lh dist-daemons/sock* app/src/main/jniLibs/*/libcryonex.so app/src/main/jniLibs/*/libcx_shield.so
+          ls -lh dist-daemons/sock* app/src/main/jniLibs/*/libcryonex.so
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4

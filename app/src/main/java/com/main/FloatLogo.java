@@ -5,12 +5,12 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.net.VpnService;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -33,6 +33,10 @@ import android.widget.Toast;
 import com.cryonex.app.R;
 import com.esp.ESPView;
 
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.InputStreamReader;
+import java.util.List;
 import java.util.Locale;
 
 public class FloatLogo extends Service {
@@ -72,10 +76,18 @@ public class FloatLogo extends Service {
     private TextView txtFloatShieldBadge;
     private TextView txtFloatShieldCounts;
     private TextView txtFloatShieldLog;
+    private TextView txtFloatPanelTitle;
+    private LinearLayout shieldPanelHost;
+    private Button btnFloatOffsets;
+    private TextView txtFloatOffsetStatus;
+    private LinearLayout cardFloatMissingOffsets;
+    private TextView txtMissingOffsetsTitle;
+    private TextView txtMissingOffsetsDesc;
+    private Button btnBannerScanOffsets;
+    private volatile boolean offsetScanRunning = false;
     private Switch swFloatShield;
     private Switch swFloatCapturePrivacy;
     private Switch swFloatDotQuic;
-    private Switch swFloatIpv6Guard;
     private Switch swFloatAutoArm;
     private Switch swFloatAutoClean;
     private Runnable refreshShieldProfileSeg;
@@ -641,6 +653,12 @@ public class FloatLogo extends Service {
                 final String gPkg = VirtualSpaceManager.resolveInstalledPackage(this, CryonexConfig.gameVersion);
                 new Thread(() -> RootIptablesFirewall.reattachOrRefresh(FloatLogo.this, gPkg), "cx-fw-reattach").start();
             }
+            if (!RootShieldToolkit.hasOffsetsForGame(this, CryonexConfig.gameVersion)) {
+                Toast.makeText(this,
+                        "No offsets for PUBG " + CryonexConfig.getGameLabel(CryonexConfig.gameVersion)
+                                + " — open menu & scan offsets first!",
+                        Toast.LENGTH_LONG).show();
+            }
         } catch (Throwable t) {
             Toast.makeText(this, "FloatLogo error: " + t.getMessage(), Toast.LENGTH_LONG).show();
             stopSelf();
@@ -802,6 +820,50 @@ public class FloatLogo extends Service {
         divider.setBackgroundColor(Color.parseColor("#2A38BDF8"));
         divider.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
         menuWindow.addView(divider);
+
+        // Missing Offsets Prompt Banner (shown automatically for game versions without offsets)
+        cardFloatMissingOffsets = new LinearLayout(this);
+        cardFloatMissingOffsets.setOrientation(LinearLayout.HORIZONTAL);
+        cardFloatMissingOffsets.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable missBg = new GradientDrawable();
+        missBg.setColor(Color.parseColor("#FF241A0B"));
+        missBg.setStroke(dp(1), Color.parseColor("#FFFACC15"));
+        missBg.setCornerRadius(dp(9));
+        cardFloatMissingOffsets.setBackground(missBg);
+        cardFloatMissingOffsets.setPadding(dp(9), dp(7), dp(9), dp(7));
+        LinearLayout.LayoutParams missLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        missLp.setMargins(dp(8), dp(6), dp(8), dp(2));
+        cardFloatMissingOffsets.setLayoutParams(missLp);
+        cardFloatMissingOffsets.setVisibility(View.GONE);
+
+        LinearLayout missTextCol = new LinearLayout(this);
+        missTextCol.setOrientation(LinearLayout.VERTICAL);
+        missTextCol.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        txtMissingOffsetsTitle = new TextView(this);
+        txtMissingOffsetsTitle.setText("⚠ SCAN OFFSETS FIRST");
+        txtMissingOffsetsTitle.setTextColor(Color.parseColor("#FFFACC15"));
+        txtMissingOffsetsTitle.setTextSize(10f);
+        txtMissingOffsetsTitle.setTypeface(null, Typeface.BOLD);
+        missTextCol.addView(txtMissingOffsetsTitle);
+
+        txtMissingOffsetsDesc = new TextView(this);
+        txtMissingOffsetsDesc.setText("No offsets loaded for this version. Enter Lobby / Training Ground and tap Scan (auto-uploads to GitHub).");
+        txtMissingOffsetsDesc.setTextColor(Color.parseColor("#FFE2E8F0"));
+        txtMissingOffsetsDesc.setTextSize(9f);
+        missTextCol.addView(txtMissingOffsetsDesc);
+        cardFloatMissingOffsets.addView(missTextCol);
+
+        btnBannerScanOffsets = makeActionBtn("SCAN", "#FFFACC15", "#FF080A10");
+        LinearLayout.LayoutParams bsoLp = new LinearLayout.LayoutParams(dp(64), dp(30));
+        bsoLp.leftMargin = dp(8);
+        btnBannerScanOffsets.setLayoutParams(bsoLp);
+        btnBannerScanOffsets.setTextSize(9.5f);
+        btnBannerScanOffsets.setPadding(0, 0, 0, 0);
+        btnBannerScanOffsets.setOnClickListener(v -> runFloatOffsetSync());
+        cardFloatMissingOffsets.addView(btnBannerScanOffsets);
+        menuWindow.addView(cardFloatMissingOffsets);
 
         // Body: Left Sidebar + Right Scrollable Content
         LinearLayout body = new LinearLayout(this);
@@ -1227,6 +1289,17 @@ public class FloatLogo extends Service {
         });
         tabs[6].addView(btnOverlayToggle);
 
+        btnFloatOffsets = makeActionBtn("⚡ SYNC OFFSETS (LIVE SCAN)", "#FF102A24", "#FF4ADE80");
+        btnFloatOffsets.setOnClickListener(v -> runFloatOffsetSync());
+        tabs[6].addView(btnFloatOffsets);
+
+        txtFloatOffsetStatus = new TextView(this);
+        txtFloatOffsetStatus.setText("Tap in Lobby or Training Ground to auto-sync new game version offsets.");
+        txtFloatOffsetStatus.setTextColor(Color.parseColor("#FF94A3B8"));
+        txtFloatOffsetStatus.setTextSize(9.5f);
+        txtFloatOffsetStatus.setPadding(dp(2), dp(4), dp(2), dp(4));
+        tabs[6].addView(txtFloatOffsetStatus);
+
         addHeader(tabs[6], "Quick Presets");
         LinearLayout presetRow = new LinearLayout(this);
         presetRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1277,16 +1350,15 @@ public class FloatLogo extends Service {
         btnReset.setLayoutParams(rLp);
         btnReset.setOnClickListener(v -> {
             CryonexConfig.reset(this);
-            rebuildUiAfterConfigChange("Settings reset to V1.6 defaults");
+            rebuildUiAfterConfigChange("Settings reset to V1.7 defaults");
         });
 
         Button btnExit = makeActionBtn("EXIT ALL", "#FF2A1419", "#FFF87171");
         btnExit.setLayoutParams(new LinearLayout.LayoutParams(0, dp(36), 1f));
         btnExit.setOnClickListener(v -> {
-            getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
-                    .edit().putBoolean("overlayShouldRun", false).apply();
             stopService(new Intent(this, FloatAimbot.class));
             stopService(new Intent(this, Overlay.class));
+            RootShieldToolkit.shutdownShieldAndCleanLogs(getApplicationContext(), false);
             stopSelf();
         });
 
@@ -1294,8 +1366,8 @@ public class FloatLogo extends Service {
         footer.addView(btnExit);
         tabs[6].addView(footer);
 
-        // --- TAB 7: CRYONEX SHIELD (UNIFIED MULTI-LAYER PROTECTION) ---
-        addHeader(tabs[7], "Cryonex Shield");
+        // --- TAB 7: CRYONEX SHIELD (ROOT KERNEL MULTI-LAYER PROTECTION) ---
+        addHeader(tabs[7], "Cryonex Shield (Root Kernel)");
 
         LinearLayout shieldCard = new LinearLayout(this);
         shieldCard.setOrientation(LinearLayout.VERTICAL);
@@ -1314,7 +1386,7 @@ public class FloatLogo extends Service {
         shieldCard.addView(txtFloatShieldBadge);
 
         txtFloatShieldCounts = new TextView(this);
-        txtFloatShieldCounts.setText("Blocked: 0  (Ports: 0 • Lua: 0)");
+        txtFloatShieldCounts.setText("Blocked: 0  (Kernel L3-L7)");
         txtFloatShieldCounts.setTextColor(Color.parseColor("#FFF8FAFC"));
         txtFloatShieldCounts.setTextSize(12f);
         txtFloatShieldCounts.setTypeface(null, Typeface.BOLD);
@@ -1324,62 +1396,34 @@ public class FloatLogo extends Service {
         shieldCard.addView(txtFloatShieldCounts, fclp);
         tabs[7].addView(shieldCard);
 
-        boolean shieldInitOn = CryonexConfig.firewallEnabled || CryonexConfig.packetShieldEnabled;
+        boolean shieldInitOn = CryonexConfig.firewallEnabled;
         swFloatShield = addToggle(tabs[7], "Cryonex Shield (Master ON/OFF)", shieldInitOn, isChecked -> {
             if (syncingFloatShield) return;
             CryonexConfig.firewallEnabled = isChecked;
             CryonexConfig.packetShieldEnabled = isChecked;
             save();
-            PacketShieldStore.syncNativeConfig(this, isChecked);
-            final boolean isRoot = (CryonexConfig.execMode == CryonexConfig.MODE_ROOT);
             final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, CryonexConfig.gameVersion);
-            if (isRoot) {
-                new Thread(() -> {
-                    final String toastMsg;
-                    if (isChecked) {
-                        RootIptablesFirewall.ApplyResult fwRes = RootIptablesFirewall.apply(this, gamePkg);
-                        boolean luaOk = RootPacketShield.arm(this, gamePkg);
-                        if (fwRes != null && fwRes.ok) {
-                            toastMsg = luaOk ? "Cryonex Shield ON (Root)" : "Cryonex Shield ON (Root Firewall)";
-                        } else {
-                            toastMsg = (fwRes != null && fwRes.message != null)
-                                    ? fwRes.message : "Root Shield failed";
-                        }
-                    } else {
-                        RootIptablesFirewall.clear();
-                        RootPacketShield.disarm(gamePkg);
-                        toastMsg = "Cryonex Shield OFF";
-                    }
-                    if (rootLayout != null) {
-                        rootLayout.post(() -> {
-                            refreshFloatShieldTab();
-                            Toast.makeText(FloatLogo.this, toastMsg, Toast.LENGTH_SHORT).show();
-                        });
-                    }
-                }).start();
-            } else {
+            new Thread(() -> {
+                final String toastMsg;
                 if (isChecked) {
-                    if (VpnService.prepare(this) == null) {
-                        Intent fi = new Intent(this, CryonexFirewallService.class);
-                        fi.setAction(CryonexFirewallService.ACTION_START);
-                        fi.putExtra(CryonexFirewallService.EXTRA_INCLUDE_SELF, true);
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(fi);
-                        else startService(fi);
-                        Toast.makeText(this, "Cryonex Shield ON (VPN + Lua)", Toast.LENGTH_SHORT).show();
-                    } else {
-                        Toast.makeText(this, "Grant VPN permission once in Cryonex dashboard", Toast.LENGTH_SHORT).show();
-                    }
+                    RootIptablesFirewall.ApplyResult fwRes = RootIptablesFirewall.apply(this, gamePkg);
+                    toastMsg = (fwRes != null && fwRes.ok)
+                            ? "Cryonex Shield ON (Root Kernel)"
+                            : ((fwRes != null && fwRes.message != null) ? fwRes.message : "Root Shield failed");
                 } else {
-                    Intent fi = new Intent(this, CryonexFirewallService.class);
-                    fi.setAction(CryonexFirewallService.ACTION_STOP);
-                    startService(fi);
-                    Toast.makeText(this, "Cryonex Shield OFF", Toast.LENGTH_SHORT).show();
+                    RootIptablesFirewall.clear();
+                    toastMsg = "Cryonex Shield OFF";
                 }
-                if (rootLayout != null) rootLayout.postDelayed(this::refreshFloatShieldTab, 250L);
-            }
+                if (rootLayout != null) {
+                    rootLayout.post(() -> {
+                        refreshFloatShieldTab();
+                        Toast.makeText(FloatLogo.this, toastMsg, Toast.LENGTH_SHORT).show();
+                    });
+                }
+            }).start();
         });
 
-        swFloatCapturePrivacy = addToggle(tabs[7], "Hide Overlay From Recording", CryonexConfig.hideFromCapture, c -> {
+        swFloatCapturePrivacy = addToggle(tabs[7], "Hide From Recording (Extra GPU)", CryonexConfig.hideFromCapture, c -> {
             if (syncingFloatShield) return;
             CryonexConfig.hideFromCapture = c;
             save();
@@ -1391,19 +1435,11 @@ public class FloatLogo extends Service {
 
         Runnable reloadActiveShield = () -> {
             if (!CryonexConfig.firewallEnabled) return;
-            final boolean isRootMode = (CryonexConfig.execMode == CryonexConfig.MODE_ROOT);
             final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, CryonexConfig.gameVersion);
-            if (isRootMode) {
-                new Thread(() -> {
-                    RootIptablesFirewall.apply(this, gamePkg);
-                    if (rootLayout != null) rootLayout.post(this::refreshFloatShieldTab);
-                }).start();
-            } else if (CryonexFirewallService.isRunning) {
-                Intent fi = new Intent(this, CryonexFirewallService.class);
-                fi.setAction(CryonexFirewallService.ACTION_RELOAD_RULES);
-                startService(fi);
-                if (rootLayout != null) rootLayout.postDelayed(this::refreshFloatShieldTab, 250L);
-            }
+            new Thread(() -> {
+                RootIptablesFirewall.apply(this, gamePkg);
+                if (rootLayout != null) rootLayout.post(this::refreshFloatShieldTab);
+            }).start();
         };
 
         addHeader(tabs[7], "Shield Profile & Guards");
@@ -1430,15 +1466,6 @@ public class FloatLogo extends Service {
             reloadActiveShield.run();
         });
 
-        swFloatIpv6Guard = addToggle(tabs[7], "IPv6 Leak Guard (VPN)", CryonexConfig.shieldBlockIpv6Leak, c -> {
-            if (syncingFloatShield) return;
-            CryonexConfig.shieldBlockIpv6Leak = c;
-            CryonexConfig.shieldProfile = CryonexConfig.SHIELD_PROFILE_CUSTOM;
-            save();
-            if (refreshShieldProfileSeg != null) refreshShieldProfileSeg.run();
-            reloadActiveShield.run();
-        });
-
         swFloatAutoArm = addToggle(tabs[7], "Auto-Arm Shield On Launch", CryonexConfig.shieldAutoArm, c -> {
             if (syncingFloatShield) return;
             CryonexConfig.shieldAutoArm = c;
@@ -1451,18 +1478,50 @@ public class FloatLogo extends Service {
             save();
         });
 
-        addHeader(tabs[7], "Blocked Activity Log");
-        txtFloatShieldLog = new TextView(this);
-        txtFloatShieldLog.setText("No blocked activity recorded yet.");
-        txtFloatShieldLog.setTextColor(Color.parseColor("#FF94A3B8"));
-        txtFloatShieldLog.setTextSize(10f);
+        addHeader(tabs[7], "Shield Tools");
+        LinearLayout shieldToolsRow = new LinearLayout(this);
+        shieldToolsRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams strLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        strLp.bottomMargin = dp(6);
+        shieldToolsRow.setLayoutParams(strLp);
+
+        TextView chipSockets = makePresetChip("SOCKETS");
+        chipSockets.setOnClickListener(v -> showFloatLiveSockets());
+        TextView chipHealth = makePresetChip("HEALTH");
+        chipHealth.setOnClickListener(v -> showFloatEnvHealth());
+        TextView chipOffsets = makePresetChip("OFFSETS");
+        chipOffsets.setTextColor(Color.parseColor("#FF4ADE80"));
+        chipOffsets.setOnClickListener(v -> runFloatOffsetSync());
+        shieldToolsRow.addView(chipSockets);
+        shieldToolsRow.addView(chipHealth);
+        shieldToolsRow.addView(chipOffsets);
+        tabs[7].addView(shieldToolsRow);
+
+        txtFloatPanelTitle = new TextView(this);
+        txtFloatPanelTitle.setText("BLOCKED ACTIVITY LOG");
+        txtFloatPanelTitle.setTextColor(Color.parseColor("#FF38BDF8"));
+        txtFloatPanelTitle.setTextSize(9.5f);
+        txtFloatPanelTitle.setTypeface(null, Typeface.BOLD);
+        txtFloatPanelTitle.setLetterSpacing(0.10f);
+        txtFloatPanelTitle.setPadding(0, dp(4), 0, dp(4));
+        tabs[7].addView(txtFloatPanelTitle);
+
+        shieldPanelHost = new LinearLayout(this);
+        shieldPanelHost.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable logBg = new GradientDrawable();
         logBg.setColor(Color.parseColor("#FF0A0F1C"));
         logBg.setStroke(dp(1), Color.parseColor("#FF1E2B44"));
         logBg.setCornerRadius(dp(8));
-        txtFloatShieldLog.setBackground(logBg);
-        txtFloatShieldLog.setPadding(dp(9), dp(8), dp(9), dp(8));
-        tabs[7].addView(txtFloatShieldLog);
+        shieldPanelHost.setBackground(logBg);
+        shieldPanelHost.setPadding(dp(9), dp(8), dp(9), dp(8));
+
+        txtFloatShieldLog = new TextView(this);
+        txtFloatShieldLog.setText("No blocked activity recorded yet.");
+        txtFloatShieldLog.setTextColor(Color.parseColor("#FF94A3B8"));
+        txtFloatShieldLog.setTextSize(10f);
+        shieldPanelHost.addView(txtFloatShieldLog);
+        tabs[7].addView(shieldPanelHost);
 
         Button btnRefShield = makeActionBtn("↻ REFRESH SHIELD STATS", "#FF162238", "#FF38BDF8");
         btnRefShield.setOnClickListener(v -> refreshFloatShieldTab());
@@ -1625,6 +1684,9 @@ public class FloatLogo extends Service {
                 if (st == 0) {
                     txtLiveState.setText("● LIVE");
                     txtLiveState.setTextColor(Color.parseColor("#FF4ADE80"));
+                } else if (st == 1) {
+                    txtLiveState.setText("● SCAN OFFSETS");
+                    txtLiveState.setTextColor(Color.parseColor("#FFFACC15"));
                 } else if (st == 5) {
                     txtLiveState.setText("● NO PERM");
                     txtLiveState.setTextColor(Color.parseColor("#FFF87171"));
@@ -1640,6 +1702,7 @@ public class FloatLogo extends Service {
                 txtLiveState.setTextColor(Color.parseColor("#FF64748B"));
             }
         }
+        refreshOffsetBannerState();
         if (btnQuickFight != null) {
             GradientDrawable bg = new GradientDrawable();
             bg.setCornerRadius(dp(6));
@@ -1713,74 +1776,398 @@ public class FloatLogo extends Service {
         });
     }
 
-    private void refreshFloatShieldTab() {
-        if (txtFloatShieldBadge == null || txtFloatShieldCounts == null || txtFloatShieldLog == null) return;
-        final boolean isRoot = (CryonexConfig.execMode == CryonexConfig.MODE_ROOT);
-        final boolean shieldOn = CryonexConfig.firewallEnabled || CryonexConfig.packetShieldEnabled;
+    private void showFloatLiveSockets() {
+        if (shieldPanelHost == null || txtFloatPanelTitle == null) return;
+        final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, CryonexConfig.gameVersion);
+        txtFloatPanelTitle.setText("LIVE SOCKETS (" + CryonexConfig.getGameLabel(CryonexConfig.gameVersion) + ")");
+        shieldPanelHost.removeAllViews();
+        TextView loading = new TextView(this);
+        loading.setText("Reading live game connections...");
+        loading.setTextColor(Color.parseColor("#FF38BDF8"));
+        loading.setTextSize(10f);
+        shieldPanelHost.addView(loading);
 
         new Thread(() -> {
-            if (isRoot && shieldOn) {
+            final List<RootShieldToolkit.SocketEntry> list = RootShieldToolkit.readLiveSockets(gamePkg);
+            if (rootLayout == null) return;
+            rootLayout.post(() -> {
+                if (shieldPanelHost == null) return;
+                shieldPanelHost.removeAllViews();
+                if (list.isEmpty()) {
+                    TextView empty = new TextView(this);
+                    empty.setText("No active remote sockets found for " + gamePkg + ".\nOpen the game first and tap SOCKETS again.");
+                    empty.setTextColor(Color.parseColor("#FF94A3B8"));
+                    empty.setTextSize(10f);
+                    shieldPanelHost.addView(empty);
+                    return;
+                }
+                int lim = Math.min(list.size(), 14);
+                for (int i = 0; i < lim; i++) {
+                    final RootShieldToolkit.SocketEntry se = list.get(i);
+                    LinearLayout row = new LinearLayout(this);
+                    row.setOrientation(LinearLayout.VERTICAL);
+                    row.setPadding(0, dp(4), 0, dp(5));
+
+                    TextView tv = new TextView(this);
+                    tv.setText(se.formatDisplay());
+                    tv.setTextColor(Color.parseColor("#FFE2E8F0"));
+                    tv.setTextSize(9.5f);
+                    tv.setTypeface(Typeface.MONOSPACE);
+                    row.addView(tv);
+
+                    LinearLayout actions = new LinearLayout(this);
+                    actions.setOrientation(LinearLayout.HORIZONTAL);
+                    LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                    actLp.topMargin = dp(3);
+                    actions.setLayoutParams(actLp);
+
+                    TextView btnBlkPort = makeMiniTag("BLOCK :" + se.remotePort, "#26EF4444", "#FFF87171");
+                    btnBlkPort.setOnClickListener(v -> {
+                        String proto = se.proto.toLowerCase(Locale.US).startsWith("udp") ? "udp" : "tcp";
+                        FirewallRuleStore.addRule(this, new FirewallRuleStore.PortRule(proto, se.remotePort, false, false, true));
+                        new Thread(() -> {
+                            if (RootIptablesFirewall.isRunning.get()) RootIptablesFirewall.apply(this, gamePkg);
+                            if (rootLayout != null) {
+                                rootLayout.post(() -> {
+                                    Toast.makeText(this, "Blocked " + proto.toUpperCase(Locale.US) + " :" + se.remotePort, Toast.LENGTH_SHORT).show();
+                                    refreshFloatShieldTab();
+                                });
+                            }
+                        }).start();
+                    });
+
+                    TextView btnBlkIp = makeMiniTag("BLOCK IP", "#26F59E0B", "#FFFBBF24");
+                    btnBlkIp.setOnClickListener(v -> {
+                        ShieldRulesStore.addBlockedIp(this, se.remoteIp);
+                        new Thread(() -> {
+                            if (RootIptablesFirewall.isRunning.get()) RootIptablesFirewall.apply(this, gamePkg);
+                            if (rootLayout != null) {
+                                rootLayout.post(() -> {
+                                    Toast.makeText(this, "Blocked IP " + se.remoteIp, Toast.LENGTH_SHORT).show();
+                                    refreshFloatShieldTab();
+                                });
+                            }
+                        }).start();
+                    });
+
+                    actions.addView(btnBlkPort);
+                    actions.addView(btnBlkIp);
+                    row.addView(actions);
+                    shieldPanelHost.addView(row);
+
+                    if (i < lim - 1) {
+                        View sep = new View(this);
+                        sep.setBackgroundColor(Color.parseColor("#1A38BDF8"));
+                        sep.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+                        shieldPanelHost.addView(sep);
+                    }
+                }
+            });
+        }).start();
+    }
+
+    private void showFloatEnvHealth() {
+        if (shieldPanelHost == null || txtFloatPanelTitle == null) return;
+        final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, CryonexConfig.gameVersion);
+        txtFloatPanelTitle.setText("SYSTEM HEALTH (" + CryonexConfig.getGameLabel(CryonexConfig.gameVersion) + ")");
+        shieldPanelHost.removeAllViews();
+        TextView loading = new TextView(this);
+        loading.setText("Running root environment health check...");
+        loading.setTextColor(Color.parseColor("#FF38BDF8"));
+        loading.setTextSize(10f);
+        shieldPanelHost.addView(loading);
+
+        new Thread(() -> {
+            final List<RootShieldToolkit.HealthRow> rows =
+                    RootShieldToolkit.runStructuredHealthCheck(this, gamePkg, true);
+            if (rootLayout == null) return;
+            rootLayout.post(() -> {
+                if (shieldPanelHost == null) return;
+                shieldPanelHost.removeAllViews();
+                for (int i = 0; i < rows.size(); i++) {
+                    RootShieldToolkit.HealthRow hr = rows.get(i);
+                    LinearLayout row = new LinearLayout(this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(0, dp(4), 0, dp(4));
+
+                    TextView lbl = new TextView(this);
+                    lbl.setText(hr.label);
+                    lbl.setTextColor(Color.parseColor("#FFCBD5E1"));
+                    lbl.setTextSize(10f);
+                    lbl.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                    String bgHex = (hr.level == 1) ? "#224ADE80" : (hr.level == 2 ? "#22F59E0B" : "#2264748B");
+                    String fgHex = (hr.level == 1) ? "#FF4ADE80" : (hr.level == 2 ? "#FFFBBF24" : "#FF94A3B8");
+                    TextView val = makeMiniTag(hr.value, bgHex, fgHex);
+
+                    row.addView(lbl);
+                    row.addView(val);
+                    shieldPanelHost.addView(row);
+
+                    if (i < rows.size() - 1) {
+                        View sep = new View(this);
+                        sep.setBackgroundColor(Color.parseColor("#1438BDF8"));
+                        sep.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+                        shieldPanelHost.addView(sep);
+                    }
+                }
+
+                Button btnCleanTmp = makeActionBtn("CLEAN /data/local/tmp", "#FF1E2538", "#FFFBBF24");
+                btnCleanTmp.setOnClickListener(v -> new Thread(() -> {
+                    final String msg = RootShieldToolkit.cleanTempArtifacts();
+                    if (rootLayout != null) {
+                        rootLayout.post(() -> {
+                            Toast.makeText(FloatLogo.this, msg, Toast.LENGTH_SHORT).show();
+                            showFloatEnvHealth();
+                        });
+                    }
+                }).start());
+                shieldPanelHost.addView(btnCleanTmp);
+            });
+        }).start();
+    }
+
+    private TextView makeMiniTag(String text, String bgHex, String textHex) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(Color.parseColor(textHex));
+        tv.setTextSize(9f);
+        tv.setTypeface(null, Typeface.BOLD);
+        tv.setPadding(dp(7), dp(3), dp(7), dp(3));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor(bgHex));
+        bg.setCornerRadius(dp(5));
+        tv.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = dp(6);
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+    private void runFloatOffsetSync() {
+        if (offsetScanRunning) {
+            Toast.makeText(this, "Offset sync already running...", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String defaultBin = LoaderActivity.getDaemonNameForAbi();
+        String savedPath = getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
+                .getString("daemonPath", MainActivity.daemonPath);
+        File bin = (savedPath != null && !savedPath.isEmpty()) ? new File(savedPath) : new File(getFilesDir(), defaultBin);
+        if (!bin.exists() || bin.length() < 1024) {
+            bin = new File(getFilesDir(), defaultBin);
+        }
+        if (!bin.exists() || bin.length() < 1024) {
+            Toast.makeText(this, "Engine binary not synced — tap SYNC ENGINE in Cryonex app.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        final String binPath = bin.getAbsolutePath();
+        final int gameId = CryonexConfig.gameVersion;
+        final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, gameId);
+        offsetScanRunning = true;
+
+        if (txtFloatOffsetStatus != null) {
+            txtFloatOffsetStatus.setText("⏳ Scanning live game (" + CryonexConfig.getGameLabel(gameId) + ")...");
+            txtFloatOffsetStatus.setTextColor(Color.parseColor("#FF38BDF8"));
+        }
+        if (btnFloatOffsets != null) {
+            btnFloatOffsets.setEnabled(false);
+            btnFloatOffsets.setText("⏳ SCANNING OFFSETS...");
+        }
+        if (btnBannerScanOffsets != null) {
+            btnBannerScanOffsets.setEnabled(false);
+            btnBannerScanOffsets.setText("...");
+        }
+        if (txtFloatPanelTitle != null && shieldPanelHost != null && currentTab == 7) {
+            txtFloatPanelTitle.setText("OFFSET SYNC (" + CryonexConfig.getGameLabel(gameId) + ")");
+            shieldPanelHost.removeAllViews();
+            TextView tv = new TextView(this);
+            tv.setText("Checking live game version, please wait...");
+            tv.setTextColor(Color.parseColor("#FF38BDF8"));
+            tv.setTextSize(10f);
+            shieldPanelHost.addView(tv);
+        }
+        Toast.makeText(this, "Checking game offsets, please wait...", Toast.LENGTH_SHORT).show();
+
+        new Thread(() -> {
+            StringBuilder sb = new StringBuilder();
+            Process p = null;
+            try {
+                String cmd = "'" + binPath.replace("'", "'\"'\"'") + "' --dump-offsets --game "
+                        + gameId + " --pkg '" + gamePkg.replace("'", "'\"'\"'") + "' 2>&1";
+                p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line).append('\n');
+                }
+                p.waitFor();
+            } catch (Throwable ignored) {
+            } finally {
+                if (p != null) {
+                    try { p.destroy(); } catch (Throwable ignored) {}
+                }
+            }
+
+            final String report = sb.toString();
+            StringBuilder rvaLines = new StringBuilder();
+            String parsedPkg = gamePkg;
+            String parsedGe = "", parsedGo = "", parsedGn = "";
+            for (String line : report.split("\n")) {
+                String t = line.trim();
+                if (t.startsWith("rva_lua_")) {
+                    if (rvaLines.length() > 0) rvaLines.append('\n');
+                    rvaLines.append(t);
+                } else if (t.startsWith("CX_OFFSET_PKG=")) {
+                    parsedPkg = t.substring("CX_OFFSET_PKG=".length()).trim();
+                } else if (t.startsWith("CX_OFFSET_GENGINE=")) {
+                    parsedGe = t.substring("CX_OFFSET_GENGINE=".length()).trim();
+                } else if (t.startsWith("CX_OFFSET_GOBJECTS=")) {
+                    parsedGo = t.substring("CX_OFFSET_GOBJECTS=".length()).trim();
+                } else if (t.startsWith("CX_OFFSET_GNAMES=")) {
+                    parsedGn = t.substring("CX_OFFSET_GNAMES=".length()).trim();
+                }
+            }
+
+            final boolean dumpOk = !parsedGe.isEmpty() && !"0x00000000".equalsIgnoreCase(parsedGe)
+                    && !parsedGo.isEmpty() && !"0x00000000".equalsIgnoreCase(parsedGo)
+                    && !parsedGn.isEmpty() && !"0x00000000".equalsIgnoreCase(parsedGn);
+
+            if (!dumpOk) {
+                offsetScanRunning = false;
+                if (rootLayout != null) {
+                    rootLayout.post(() -> {
+                        if (btnFloatOffsets != null) {
+                            btnFloatOffsets.setEnabled(true);
+                            btnFloatOffsets.setText("⚡ SYNC OFFSETS (LIVE SCAN)");
+                        }
+                        if (btnBannerScanOffsets != null) {
+                            btnBannerScanOffsets.setEnabled(true);
+                            btnBannerScanOffsets.setText("SCAN");
+                        }
+                        refreshOffsetBannerState();
+                        String msg = "Game not detected — enter Lobby or Training Ground and retry.";
+                        if (txtFloatOffsetStatus != null) {
+                            txtFloatOffsetStatus.setText("✕ " + msg);
+                            txtFloatOffsetStatus.setTextColor(Color.parseColor("#FFF87171"));
+                        }
+                        if (shieldPanelHost != null && currentTab == 7) {
+                            shieldPanelHost.removeAllViews();
+                            TextView tv = new TextView(this);
+                            tv.setText(msg);
+                            tv.setTextColor(Color.parseColor("#FFF87171"));
+                            tv.setTextSize(10f);
+                            shieldPanelHost.addView(tv);
+                        }
+                        Toast.makeText(FloatLogo.this, msg, Toast.LENGTH_LONG).show();
+                    });
+                }
+                return;
+            }
+
+            String pkgVer = "unknown";
+            try {
+                PackageInfo pi = getPackageManager().getPackageInfo(parsedPkg, 0);
+                if (pi != null && pi.versionName != null) pkgVer = pi.versionName;
+            } catch (Throwable ignored) {}
+            final String abi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0)
+                    ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
+
+            if (rootLayout != null) {
+                rootLayout.post(() -> {
+                    if (txtFloatOffsetStatus != null) {
+                        txtFloatOffsetStatus.setText("⏳ New version ready to play, syncing...");
+                    }
+                    if (btnFloatOffsets != null) {
+                        btnFloatOffsets.setText("⏳ SYNCING CLOUD...");
+                    }
+                });
+            }
+
+            AuthManager.submitOffsetsToGitHub(this, parsedPkg, pkgVer, abi, parsedGe, parsedGo, parsedGn,
+                    rvaLines.toString(), report);
+            getSharedPreferences("cryonex_prefs", MODE_PRIVATE).edit()
+                    .putBoolean("offsets_scanned_" + parsedPkg, true)
+                    .putBoolean("offsets_scanned_" + gamePkg, true)
+                    .apply();
+            offsetScanRunning = false;
+
+            if (rootLayout != null) {
+                rootLayout.post(() -> {
+                    if (btnFloatOffsets != null) {
+                        btnFloatOffsets.setEnabled(true);
+                        btnFloatOffsets.setText("⚡ SYNC OFFSETS (LIVE SCAN)");
+                    }
+                    if (btnBannerScanOffsets != null) {
+                        btnBannerScanOffsets.setEnabled(true);
+                        btnBannerScanOffsets.setText("SCAN");
+                    }
+                    if (cardFloatMissingOffsets != null) {
+                        cardFloatMissingOffsets.setVisibility(View.GONE);
+                    }
+                    if (txtFloatOffsetStatus != null) {
+                        txtFloatOffsetStatus.setText("✓ New version ready to play! (Uploaded to GitHub)");
+                        txtFloatOffsetStatus.setTextColor(Color.parseColor("#FF4ADE80"));
+                    }
+                    if (shieldPanelHost != null && currentTab == 7) {
+                        shieldPanelHost.removeAllViews();
+                        TextView tv = new TextView(this);
+                        tv.setText("✓ New version ready to play!");
+                        tv.setTextColor(Color.parseColor("#FF4ADE80"));
+                        tv.setTextSize(10.5f);
+                        tv.setTypeface(null, Typeface.BOLD);
+                        shieldPanelHost.addView(tv);
+                    }
+                    boolean shouldReviveOverlay = Overlay.isRunning || getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
+                            .getBoolean("overlayShouldRun", false);
+                    if (shouldReviveOverlay) {
+                        stopService(new Intent(FloatLogo.this, Overlay.class));
+                        rootLayout.postDelayed(() -> {
+                            if (!isRunning) return;
+                            Intent ov = new Intent(FloatLogo.this, Overlay.class);
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                startForegroundService(ov);
+                            } else {
+                                startService(ov);
+                            }
+                            refreshOverlayToggleBtn();
+                            refreshHeaderBadges();
+                            if (rootLayout != null) {
+                                rootLayout.postDelayed(() -> {
+                                    if (isRunning) refreshHeaderBadges();
+                                }, 900L);
+                            }
+                        }, 280L);
+                    }
+                    Toast.makeText(FloatLogo.this, "New version ready to play!", Toast.LENGTH_LONG).show();
+                });
+            }
+        }).start();
+    }
+
+    private void refreshFloatShieldTab() {
+        if (txtFloatShieldBadge == null || txtFloatShieldCounts == null || txtFloatShieldLog == null) return;
+        final boolean shieldOn = CryonexConfig.firewallEnabled;
+
+        new Thread(() -> {
+            if (shieldOn) {
                 String gPkg = VirtualSpaceManager.resolveInstalledPackage(this, CryonexConfig.gameVersion);
                 RootIptablesFirewall.reattachOrRefresh(this, gPkg);
             }
-            final PacketShieldStore.LiveStats luaSt = isRoot
-                    ? RootPacketShield.readLiveStats()
-                    : PacketShieldStore.readLiveStats(this);
-            final long l4Blk = isRoot ? RootIptablesFirewall.blockedPackets.get() : CryonexFirewallService.blockedPackets.get();
-            final long l4Alw = isRoot ? RootIptablesFirewall.allowedPackets.get() : CryonexFirewallService.allowedPackets.get();
-            final long totalBlk = l4Blk + luaSt.blocked;
-            final boolean l4Active = isRoot ? RootIptablesFirewall.isRunning.get() : CryonexFirewallService.isRunning;
-            final boolean luaArmed = isRoot && RootPacketShield.isArmed.get();
-
-            final java.util.List<String> portHits = isRoot
-                    ? RootIptablesFirewall.getBlockedSummary()
-                    : CryonexFirewallService.getBlockedPortSummary();
-
-            String luaLabel;
-            if ("HOOKED_NETUTIL".equals(luaSt.status)) {
-                luaLabel = "HOOKED (Active)";
-            } else if ("ZERO_INJECT".equals(luaSt.status)) {
-                luaLabel = "Zero-Injection (VPN L3-L7)";
-            } else if ("HOOKED_VM".equals(luaSt.status)) {
-                luaLabel = "VM Attached";
-            } else if ("WAITING_LIB".equals(luaSt.status)) {
-                luaLabel = "Watching Game";
-            } else if ("SYMBOLS_STRIPPED".equals(luaSt.status)) {
-                luaLabel = "Need RVA (Tap OFFSETS)";
-            } else if (shieldOn) {
-                if (isRoot) {
-                    luaLabel = luaArmed
-                            ? "ARMED (Restart game to attach)"
-                            : (RootPacketShield.lastNote != null && !RootPacketShield.lastNote.isEmpty()
-                                ? RootPacketShield.lastNote : "READY");
-                } else {
-                    luaLabel = "READY (Virtual Space)";
-                }
-            } else {
-                luaLabel = "OFF";
-            }
+            final long l4Blk = RootIptablesFirewall.blockedPackets.get();
+            final long l4Alw = RootIptablesFirewall.allowedPackets.get();
+            final boolean l4Active = RootIptablesFirewall.isRunning.get();
+            final List<String> portHits = RootIptablesFirewall.getBlockedSummary();
 
             StringBuilder sb = new StringBuilder();
-            if (isRoot) {
-                sb.append("Mode: Root (Kernel L3-L7 + Hosts)\n");
-                sb.append("Engine: External Safe (Zero-Injection) | Allowed: ").append(l4Alw).append('\n');
-            } else {
-                sb.append("Mode: Non-Root (VPN + Lua)\n");
-                sb.append("Lua Filter: ").append(luaLabel).append(" | Allowed: ").append(l4Alw + luaSt.allowed).append('\n');
-            }
+            sb.append("Mode: Root (Kernel L3-L7 + Hosts)\n");
+            sb.append("Engine: External Safe (Zero-Injection) | Allowed: ").append(l4Alw).append('\n');
             if (!portHits.isEmpty()) {
                 sb.append("\nNetwork Blocked:\n");
-                int lim = Math.min(portHits.size(), 8);
+                int lim = Math.min(portHits.size(), 12);
                 for (int i = 0; i < lim; i++) sb.append("• ").append(portHits.get(i)).append('\n');
-            }
-            if (!luaSt.blockedItems.isEmpty()) {
-                sb.append("\nLua Blocked:\n");
-                int lim = Math.min(luaSt.blockedItems.size(), 8);
-                for (int i = 0; i < lim; i++) sb.append("• ").append(luaSt.blockedItems.get(i)).append('\n');
-            } else if (luaSt.blocked > 0 && luaSt.lastBlocked != null && !"none".equals(luaSt.lastBlocked)) {
-                sb.append("\nLua Blocked: ").append(luaSt.lastBlocked).append(" (").append(luaSt.blocked).append(")\n");
-            }
-            if (portHits.isEmpty() && luaSt.blocked == 0) {
+            } else {
                 sb.append("No blocked hits recorded yet.");
             }
             final String logTxt = sb.toString().trim();
@@ -1799,9 +2186,6 @@ public class FloatLogo extends Service {
                         if (swFloatDotQuic != null && swFloatDotQuic.isChecked() != CryonexConfig.shieldBlockDotQuic) {
                             swFloatDotQuic.setChecked(CryonexConfig.shieldBlockDotQuic);
                         }
-                        if (swFloatIpv6Guard != null && swFloatIpv6Guard.isChecked() != CryonexConfig.shieldBlockIpv6Leak) {
-                            swFloatIpv6Guard.setChecked(CryonexConfig.shieldBlockIpv6Leak);
-                        }
                         if (swFloatAutoArm != null && swFloatAutoArm.isChecked() != CryonexConfig.shieldAutoArm) {
                             swFloatAutoArm.setChecked(CryonexConfig.shieldAutoArm);
                         }
@@ -1817,21 +2201,23 @@ public class FloatLogo extends Service {
                     if (!shieldOn) {
                         txtFloatShieldBadge.setText("● SHIELD OFF");
                         txtFloatShieldBadge.setTextColor(Color.parseColor("#FF64748B"));
-                    } else if (l4Active || "HOOKED_NETUTIL".equals(luaSt.status) || luaArmed) {
-                        txtFloatShieldBadge.setText(isRoot ? "● ROOT SHIELD ACTIVE" : "● SHIELD ACTIVE");
+                    } else if (l4Active) {
+                        txtFloatShieldBadge.setText("● ROOT SHIELD ACTIVE");
                         txtFloatShieldBadge.setTextColor(Color.parseColor("#FF4ADE80"));
                     } else {
                         txtFloatShieldBadge.setText("● SHIELD READY");
                         txtFloatShieldBadge.setTextColor(Color.parseColor("#FF38BDF8"));
                     }
-                    if (isRoot) {
-                        txtFloatShieldCounts.setText(String.format(Locale.US,
-                                "Blocked: %d  (Kernel L3-L7)", l4Blk));
-                    } else {
-                        txtFloatShieldCounts.setText(String.format(Locale.US,
-                                "Blocked: %d  (Ports: %d • Lua: %d)", totalBlk, l4Blk, luaSt.blocked));
+                    txtFloatShieldCounts.setText(String.format(Locale.US,
+                            "Blocked: %d  (Kernel L3-L7)", l4Blk));
+                    if (txtFloatPanelTitle != null) {
+                        txtFloatPanelTitle.setText("BLOCKED ACTIVITY LOG");
                     }
-                    txtFloatShieldLog.setText(logTxt);
+                    if (shieldPanelHost != null) {
+                        shieldPanelHost.removeAllViews();
+                        txtFloatShieldLog.setText(logTxt);
+                        shieldPanelHost.addView(txtFloatShieldLog);
+                    }
                 });
             }
         }).start();
@@ -2036,15 +2422,60 @@ public class FloatLogo extends Service {
         parent.addView(row);
     }
 
+    private void refreshOffsetBannerState() {
+        if (cardFloatMissingOffsets == null) return;
+        int st = Overlay.isRunning ? Overlay.safeConnectionStatus() : -1;
+        boolean missing = (st == 1) || !RootShieldToolkit.hasOffsetsForGame(this, CryonexConfig.gameVersion);
+        String label = CryonexConfig.getGameLabel(CryonexConfig.gameVersion);
+
+        if (missing) {
+            cardFloatMissingOffsets.setVisibility(View.VISIBLE);
+            if (txtMissingOffsetsTitle != null) {
+                txtMissingOffsetsTitle.setText("⚠ SCAN OFFSETS FIRST (" + label + ")");
+            }
+            if (txtMissingOffsetsDesc != null) {
+                txtMissingOffsetsDesc.setText("No offsets for PUBG " + label
+                        + ". Enter Lobby / Training Ground & tap SCAN (auto-uploads to GitHub).");
+            }
+            if (btnBannerScanOffsets != null) {
+                btnBannerScanOffsets.setEnabled(!offsetScanRunning);
+                btnBannerScanOffsets.setText(offsetScanRunning ? "..." : "SCAN");
+            }
+            if (btnFloatOffsets != null && !offsetScanRunning) {
+                btnFloatOffsets.setText("⚡ SCAN OFFSETS FIRST (" + label + ")");
+            }
+            if (txtFloatOffsetStatus != null && !offsetScanRunning) {
+                txtFloatOffsetStatus.setText("No offsets for PUBG " + label
+                        + ". Scan in Lobby / Training Ground first — auto-uploads to GitHub.");
+                txtFloatOffsetStatus.setTextColor(Color.parseColor("#FFFACC15"));
+            }
+        } else {
+            cardFloatMissingOffsets.setVisibility(View.GONE);
+            if (btnFloatOffsets != null && !offsetScanRunning) {
+                btnFloatOffsets.setText("⚡ SYNC OFFSETS (LIVE SCAN)");
+            }
+        }
+    }
+
     private void toggleMenu() {
         menuOpen = !menuOpen;
         if (menuOpen) {
             refreshOverlayToggleBtn();
             refreshHeaderBadges();
+            refreshOffsetBannerState();
             refreshTouchStatusCard(null);
             if (currentTab == 7) refreshFloatShieldTab();
         }
         menuWindow.setVisibility(menuOpen ? View.VISIBLE : View.GONE);
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        stopService(new Intent(this, FloatAimbot.class));
+        stopService(new Intent(this, Overlay.class));
+        RootShieldToolkit.shutdownShieldAndCleanLogs(getApplicationContext(), true);
+        stopSelf();
+        super.onTaskRemoved(rootIntent);
     }
 
     private int dp(int v) {

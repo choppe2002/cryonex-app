@@ -6,3 +6,5 @@ keystore.properties
 .idea/
 *.iml
 Cryonex.apk
+__pycache__/
+*.pyc

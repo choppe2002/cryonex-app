@@ -37,7 +37,7 @@ public final class ArchiveExtractor {
             conn.setInstanceFollowRedirects(true);
             conn.setConnectTimeout(4500);
             conn.setReadTimeout(12000);
-            conn.setRequestProperty("User-Agent", "CryonexApp/1.6");
+            conn.setRequestProperty("User-Agent", "CryonexApp/" + com.cryonex.app.BuildConfig.VERSION_NAME);
 
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) {

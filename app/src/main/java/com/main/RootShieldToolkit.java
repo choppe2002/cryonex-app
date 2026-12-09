@@ -21,6 +21,7 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class RootShieldToolkit {
     private static final AtomicLong LAST_OOM_GUARD_MS = new AtomicLong(0L);
+    private static final AtomicLong LAST_SHUTDOWN_MS = new AtomicLong(0L);
     private static final AtomicBoolean DOZE_WHITELIST_APPLIED = new AtomicBoolean(false);
 
     private RootShieldToolkit() {}
@@ -128,6 +129,75 @@ public final class RootShieldToolkit {
         return out.contains("CX_CLEAN_OK")
                 ? ("Cleaned local logs & crash caches for " + safe)
                 : "Log cleanup requires root access.";
+    }
+
+    /**
+     * Returns true if built-in offsets exist for gameId (Global or FLASH),
+     * or if dynamic offsets were already scanned and cached for its package.
+     */
+    public static boolean hasOffsetsForGame(Context ctx, int gameId) {
+        if (gameId == CryonexConfig.GAME_GLOBAL || gameId == CryonexConfig.GAME_FLASH) {
+            return true;
+        }
+        if (ctx == null) return false;
+        String pkg = VirtualSpaceManager.resolveInstalledPackage(ctx, gameId);
+        if (pkg == null || pkg.isEmpty()) pkg = CryonexConfig.getGamePackage(gameId);
+        boolean cached = ctx.getSharedPreferences("cryonex_prefs", Context.MODE_PRIVATE)
+                .getBoolean("offsets_scanned_" + pkg, false);
+        if (cached) return true;
+        // Also check /data/local/tmp/cryonex_offsets.cfg directly if readable
+        java.io.File cfg = new java.io.File("/data/local/tmp/cryonex_offsets.cfg");
+        if (cfg.exists() && cfg.canRead()) {
+            try (java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader(cfg))) {
+                String line;
+                String needle = "pkg=" + pkg + "|";
+                while ((line = br.readLine()) != null) {
+                    if (line.startsWith(needle)) return true;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return false;
+    }
+
+    /**
+     * Turns off Cryonex Shield (flushes kernel iptables + hosts sinkhole) and
+     * auto-cleans local game logs + temp artifacts when the app stops or closes.
+     */
+    public static void shutdownShieldAndCleanLogs(Context ctx, boolean waitBriefly) {
+        if (ctx == null) return;
+        long now = SystemClock.elapsedRealtime();
+        long prev = LAST_SHUTDOWN_MS.get();
+        if (now - prev < 2000L || !LAST_SHUTDOWN_MS.compareAndSet(prev, now)) {
+            return;
+        }
+        final Context appCtx = ctx.getApplicationContext();
+        final String pkg = VirtualSpaceManager.resolveInstalledPackage(appCtx, CryonexConfig.gameVersion);
+
+        CryonexConfig.firewallEnabled = false;
+        CryonexConfig.packetShieldEnabled = false;
+        CryonexConfig.save(appCtx);
+        try {
+            appCtx.getSharedPreferences("cryonex_prefs", Context.MODE_PRIVATE)
+                    .edit().putBoolean("overlayShouldRun", false).apply();
+        } catch (Throwable ignored) {}
+
+        Thread t = new Thread(() -> {
+            try {
+                RootIptablesFirewall.clear();
+            } catch (Throwable ignored) {}
+            try {
+                cleanAppLogs(pkg);
+            } catch (Throwable ignored) {}
+            try {
+                cleanTempArtifacts();
+            } catch (Throwable ignored) {}
+        }, "cx-shield-shutdown");
+        t.start();
+        if (waitBriefly) {
+            try {
+                t.join(1400L);
+            } catch (InterruptedException ignored) {}
+        }
     }
 
     /**
@@ -250,22 +320,6 @@ public final class RootShieldToolkit {
     public static List<HealthRow> runStructuredHealthCheck(Context ctx, String targetPkg, boolean isRootMode) {
         List<HealthRow> rows = new ArrayList<>();
         String safe = sanitizePkg(targetPkg);
-
-        if (!isRootMode) {
-            rows.add(new HealthRow("Protection Mode", "NON-ROOT", 1));
-            rows.add(new HealthRow("VPN Firewall (L3/L4/L6/L7)",
-                    CryonexFirewallService.isRunning ? "ACTIVE" : "READY",
-                    CryonexFirewallService.isRunning ? 1 : 0));
-            PacketShieldStore.LiveStats st = PacketShieldStore.readLiveStats(ctx);
-            boolean hooked = "HOOKED_NETUTIL".equals(st.status);
-            rows.add(new HealthRow("Lua Packet Shield",
-                    hooked ? "HOOKED" : (CryonexConfig.packetShieldEnabled ? "ARMED" : "OFF"),
-                    hooked ? 1 : (CryonexConfig.packetShieldEnabled ? 1 : 0)));
-            rows.add(new HealthRow("Capture Privacy (FLAG_SECURE)",
-                    CryonexConfig.hideFromCapture ? "ON" : "OFF",
-                    CryonexConfig.hideFromCapture ? 1 : 2));
-            return rows;
-        }
 
         String script =
                 "echo SELINUX=$(getenforce 2>/dev/null || echo unknown); " +

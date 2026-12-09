@@ -209,7 +209,7 @@ public final class RootIptablesFirewall {
 
         // Layer 6 (TLS SNI on TCP/443) & Layer 7 (exact wire-format DNS QNAME on UDP/53) via xt_string
         if (blockedDomains != null && !blockedDomains.isEmpty()) {
-            int maxDomains = Math.min(blockedDomains.size(), 24);
+            int maxDomains = Math.min(blockedDomains.size(), 32);
             for (int i = 0; i < maxDomains; i++) {
                 String dom = sanitizeShellToken(blockedDomains.get(i));
                 if (dom.isEmpty() || dom.length() < 4) continue;
@@ -284,7 +284,8 @@ public final class RootIptablesFirewall {
     }
 
     public static ApplyResult apply(Context ctx, String targetPkg) {
-        return applyInternal(ctx, targetPkg, false);
+        boolean sameRunning = isRunning.get() && targetPkg != null && targetPkg.equals(activePackage);
+        return applyInternal(ctx, targetPkg, sameRunning);
     }
 
     private static ApplyResult applyInternal(Context ctx, String targetPkg, boolean preserveCounters) {

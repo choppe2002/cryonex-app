@@ -190,10 +190,10 @@ DEFAULT_APP_CONFIG = {
     "arch_32": False,
     "game_global": True,
     "game_flash": True,
-    "game_kr": False,
-    "game_bgmi": False,
-    "game_vn": False,
-    "game_tw": False,
+    "game_kr": True,
+    "game_bgmi": True,
+    "game_vn": True,
+    "game_tw": True,
 }
 
 SHIELD_RULES_SETTING_KEY = "shield_rules_json"

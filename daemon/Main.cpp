@@ -11,6 +11,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <sched.h>
 #include <signal.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
@@ -1498,6 +1499,15 @@ int main(int argc, char** argv) {
     }
 
     nice(10);
+    // On 8-core big.LITTLE SoCs, pin daemon & background scanner to LITTLE efficiency cores (0..3)
+    // so BIG/Prime cores (4..7) stay 100% dedicated to the game's UEGameThread & RHIThread.
+    long nCpus = sysconf(_SC_NPROCESSORS_CONF);
+    if (nCpus >= 8) {
+        cpu_set_t mask;
+        CPU_ZERO(&mask);
+        for (int c = 0; c < 4; ++c) CPU_SET(c, &mask);
+        sched_setaffinity(0, sizeof(mask), &mask);
+    }
     signal(SIGPIPE, SIG_IGN);
     signal(SIGTERM, HandleSignal);
     signal(SIGINT, HandleSignal);
@@ -2043,16 +2053,11 @@ int main(int argc, char** argv) {
 
                 uint8_t curIsBot = isNew ? 0 : existing->second.isBot;
                 if (isNew || refreshMeta) {
-                    uint8_t isAI = 0;
-                    uint8_t ensureFlags[4]{};
-                    bool okAi = Memory::Read(pid, actor + Offsets::bIsAI, isAI);
-                    bool okEns = ReadBytes(pid, actor + Offsets::bEnsure, ensureFlags, sizeof(ensureFlags));
-                    if (okAi || okEns) {
-                        bool bot = ((isAI & 1) != 0)
-                                || ((ensureFlags[0] & 1) != 0)
-                                || ((ensureFlags[1] & 1) != 0)
-                                || ((ensureFlags[2] & 1) != 0)
-                                || ((ensureFlags[3] & 1) != 0);
+                    // Exact AUAECharacter AI bools (v4.7.0 dump): 0x0A50=bIsAI, 0x0A51=bIsMLAI, 0x0A52=bIsAIWithPet.
+                    // Do NOT use bEnsure/bRepEnsure (0x0A69..0x0A6C) — those can be 1 on real human players in v4.7.0!
+                    uint8_t aiFlags[3]{};
+                    if (ReadBytes(pid, actor + Offsets::bIsAI, aiFlags, sizeof(aiFlags))) {
+                        bool bot = (aiFlags[0] == 1) || (aiFlags[1] == 1) || (aiFlags[2] == 1);
                         curIsBot = bot ? 1 : 0;
                     }
                 }

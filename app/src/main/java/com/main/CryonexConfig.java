@@ -128,13 +128,13 @@ public final class CryonexConfig {
     public static volatile int gameVersion = GAME_GLOBAL;
     public static volatile boolean firewallEnabled = true;
     public static volatile boolean packetShieldEnabled = true;
-    public static volatile boolean hideFromCapture = true;
+    public static volatile boolean hideFromCapture = false;
     public static volatile boolean virtualSpaceAutoLaunch = true;
     public static volatile int shieldProfile = SHIELD_PROFILE_BALANCED;
     public static volatile boolean shieldBlockDotQuic = false;
     public static volatile boolean shieldBlockIpv6Leak = false;
     public static volatile boolean shieldAutoArm = true;
-    public static volatile boolean shieldAutoCleanOnStop = false;
+    public static volatile boolean shieldAutoCleanOnStop = true;
     public static volatile int remoteShieldRulesVersion = 0;
 
     // 7. UI Settings
@@ -277,13 +277,20 @@ public final class CryonexConfig {
         targetFps = p.getInt("targetFps", 60);
         antiFlickerHold = p.getBoolean("antiFlickerHold", true);
         smoothTracking = p.getBoolean("smoothTracking", true);
-        execMode = p.getInt("execMode", MODE_ROOT);
-        if (execMode != MODE_ROOT && execMode != MODE_VM) execMode = MODE_ROOT;
+        execMode = MODE_ROOT;
         gameVersion = p.getInt("gameVersion", GAME_GLOBAL);
         if (gameVersion < GAME_GLOBAL || gameVersion > GAME_TW) gameVersion = GAME_GLOBAL;
         firewallEnabled = p.getBoolean("firewallEnabled", true);
         packetShieldEnabled = p.getBoolean("packetShieldEnabled", true);
-        hideFromCapture = p.getBoolean("hideFromCapture", true);
+        if (!p.getBoolean("hideFromCaptureMigratedV29", false)) {
+            hideFromCapture = false;
+            p.edit()
+                    .putBoolean("hideFromCapture", false)
+                    .putBoolean("hideFromCaptureMigratedV29", true)
+                    .apply();
+        } else {
+            hideFromCapture = p.getBoolean("hideFromCapture", false);
+        }
         virtualSpaceAutoLaunch = p.getBoolean("virtualSpaceAutoLaunch", true);
         shieldProfile = p.getInt("shieldProfile", SHIELD_PROFILE_BALANCED);
         if (shieldProfile < SHIELD_PROFILE_BALANCED || shieldProfile > SHIELD_PROFILE_CUSTOM) {
@@ -292,7 +299,7 @@ public final class CryonexConfig {
         shieldBlockDotQuic = p.getBoolean("shieldBlockDotQuic", shieldProfile == SHIELD_PROFILE_STRICT);
         shieldBlockIpv6Leak = p.getBoolean("shieldBlockIpv6Leak", shieldProfile == SHIELD_PROFILE_STRICT);
         shieldAutoArm = p.getBoolean("shieldAutoArm", true);
-        shieldAutoCleanOnStop = p.getBoolean("shieldAutoCleanOnStop", shieldProfile == SHIELD_PROFILE_STRICT);
+        shieldAutoCleanOnStop = p.getBoolean("shieldAutoCleanOnStop", true);
         remoteShieldRulesVersion = p.getInt("remoteShieldRulesVersion", 0);
 
         showHudTop = p.getBoolean("showHudTop", true);

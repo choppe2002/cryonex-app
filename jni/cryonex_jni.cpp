@@ -16,6 +16,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 
 #include "../daemon/Protocol.h"
 #include "auth_crypto.h"
@@ -81,6 +82,34 @@ Proto::TouchTelemetry gTouchTel{};
 std::mutex gLifecycleMutex;
 std::mutex gSockNameMutex;
 std::string gSocketName{Proto::UNIX_SOCKET_NAME};
+std::atomic<uint64_t> gFrameSeq{0};
+
+// Interned jstring cache (UI thread only during DrawESP) — eliminates thousands of per-second NewStringUTF allocations
+std::unordered_map<std::string, jstring> gStringCache;
+static constexpr size_t MAX_CACHED_JSTRINGS = 256;
+
+jstring GetInternedJString(JNIEnv* env, const char* s) {
+    if (!s) s = "";
+    std::string key(s);
+    auto it = gStringCache.find(key);
+    if (it != gStringCache.end()) return it->second;
+    jstring local = env->NewStringUTF(s);
+    if (!local) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return nullptr;
+    }
+    if (gStringCache.size() >= MAX_CACHED_JSTRINGS) {
+        for (auto& kv : gStringCache) {
+            if (kv.second) env->DeleteGlobalRef(kv.second);
+        }
+        gStringCache.clear();
+    }
+    jstring glob = static_cast<jstring>(env->NewGlobalRef(local));
+    env->DeleteLocalRef(local);
+    if (!glob) return nullptr;
+    gStringCache.emplace(std::move(key), glob);
+    return glob;
+}
 
 // Native cryptographic session state (HMAC-SHA256 verified + monotonic clock deadline)
 std::mutex gAuthMutex;
@@ -323,11 +352,13 @@ void ReceiverLoop() {
                 cur.grenadeCount = tmp.grenadeCount;
                 memcpy(cur.grenades, tmp.grenades, sizeof(tmp.grenades));
                 cur.frameFlags = tmp.frameFlags;
+                gFrameSeq.fetch_add(1u, std::memory_order_release);
             } else {
                 emptyHold = 0;
                 gReadIdx = writeIdx;
                 gHasFrame.store(true);
                 gConnStatus.store(static_cast<int>(tmp.status));
+                gFrameSeq.fetch_add(1u, std::memory_order_release);
             }
         }
 
@@ -335,6 +366,7 @@ void ReceiverLoop() {
         if (oldFd >= 0) close(oldFd);
         gHasFrame.store(false);
         gConnStatus.store(-1);
+        gFrameSeq.fetch_add(1u, std::memory_order_release);
         {
             std::lock_guard<std::mutex> tlk(gTouchTelMutex);
             gTouchTel = Proto::TouchTelemetry{};
@@ -482,10 +514,9 @@ void DrawESP(JNIEnv* env, jobject espView, jobject canvas) {
                     gy = screenH * 0.16f + static_cast<float>(i) * 28.0f;
                 }
                 SanitizeString(gr.label, sizeof(gr.label), safeBuf1, sizeof(safeBuf1), "GRENADE");
-                jstring jlbl = env->NewStringUTF(safeBuf1);
+                jstring jlbl = GetInternedJString(env, safeBuf1);
                 if (jlbl) {
                     env->CallVoidMethod(espView, gJni.drawGrenade, canvas, jlbl, gr.dist, gx, gy);
-                    env->DeleteLocalRef(jlbl);
                 }
                 if (env->ExceptionCheck()) env->ExceptionClear();
             }
@@ -503,12 +534,11 @@ void DrawESP(JNIEnv* env, jobject espView, jobject canvas) {
                 const auto& v = pkt.vehicles[i];
                 if (!std::isfinite(v.x) || !std::isfinite(v.y)) continue;
                 SanitizeString(v.label, sizeof(v.label), safeBuf1, sizeof(safeBuf1), "Vehicle");
-                jstring jlbl = env->NewStringUTF(safeBuf1);
+                jstring jlbl = GetInternedJString(env, safeBuf1);
                 if (jlbl) {
                     env->CallVoidMethod(espView, gJni.drawVehicle, canvas, jlbl,
                                         v.dist, v.x, v.y, v.hp, v.fuel,
                                         static_cast<jint>(v.passengers), static_cast<jint>(v.maxSeats));
-                    env->DeleteLocalRef(jlbl);
                 }
                 if (env->ExceptionCheck()) env->ExceptionClear();
             }
@@ -525,12 +555,11 @@ void DrawESP(JNIEnv* env, jobject espView, jobject canvas) {
                 const auto& it = pkt.items[i];
                 if (!std::isfinite(it.x) || !std::isfinite(it.y)) continue;
                 SanitizeString(it.label, sizeof(it.label), safeBuf1, sizeof(safeBuf1), "Item");
-                jstring jlbl = env->NewStringUTF(safeBuf1);
+                jstring jlbl = GetInternedJString(env, safeBuf1);
                 if (jlbl) {
                     env->CallVoidMethod(espView, gJni.drawItem, canvas, jlbl,
                                         static_cast<jint>(it.itemId), static_cast<jint>(it.category),
                                         it.dist, it.x, it.y);
-                    env->DeleteLocalRef(jlbl);
                 }
                 if (env->ExceptionCheck()) env->ExceptionClear();
             }
@@ -577,8 +606,8 @@ void DrawESP(JNIEnv* env, jobject espView, jobject canvas) {
             uint16_t packedMask = static_cast<uint16_t>(rawBones | (p.boneMask & Proto::BONE_MASK_LOCKED));
             SanitizeString(p.name, sizeof(p.name), safeBuf1, sizeof(safeBuf1), "");
             SanitizeString(p.weapon, sizeof(p.weapon), safeBuf2, sizeof(safeBuf2), "");
-            jstring jName = env->NewStringUTF(safeBuf1);
-            jstring jWpn = env->NewStringUTF(safeBuf2);
+            jstring jName = GetInternedJString(env, safeBuf1);
+            jstring jWpn = GetInternedJString(env, safeBuf2);
             if (jName && jWpn) {
                 env->CallVoidMethod(
                     espView, gJni.drawPlayer, canvas,
@@ -596,8 +625,6 @@ void DrawESP(JNIEnv* env, jobject espView, jobject canvas) {
                     std::isfinite(p.leadY) ? p.leadY : 0.0f,
                     rx, ry);
             }
-            if (jName) env->DeleteLocalRef(jName);
-            if (jWpn) env->DeleteLocalRef(jWpn);
             if (env->ExceptionCheck()) env->ExceptionClear();
         }
         env->PopLocalFrame(nullptr);
@@ -652,6 +679,11 @@ Java_com_main_Overlay_getReady(JNIEnv*, jclass, jint /*typeofgame*/) {
 JNIEXPORT jint JNICALL
 Java_com_main_Overlay_getConnectionStatus(JNIEnv*, jclass) {
     return static_cast<jint>(gConnStatus.load());
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_main_Overlay_getFrameSeq(JNIEnv*, jclass) {
+    return static_cast<jlong>(gFrameSeq.load(std::memory_order_acquire));
 }
 
 JNIEXPORT void JNICALL
@@ -872,7 +904,7 @@ Java_com_main_SplashActivity_versionCheckURL(JNIEnv* env, jclass) {
 
 JNIEXPORT jstring JNICALL
 Java_com_main_SplashActivity_downloadlink(JNIEnv* env, jclass) {
-    return env->NewStringUTF("https://github.com/choppe2002/cryonex-app/releases/tag/v1.6");
+    return env->NewStringUTF("https://github.com/choppe2002/cryonex-app/releases/tag/v1.7");
 }
 
 JNIEXPORT jstring JNICALL

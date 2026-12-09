@@ -271,19 +271,19 @@
         </div>
         <div class="ctrl-row">
           <div><div class="ctrl-name">KR</div><div class="ctrl-sub mono">com.pubg.krmobile</div></div>
-          <button class="lock-btn locked" id="cfg_game_kr" onclick="toggleAppConfig('game_kr')">LOCKED</button>
+          <button class="lock-btn unlocked" id="cfg_game_kr" onclick="toggleAppConfig('game_kr')">UNLOCKED</button>
         </div>
         <div class="ctrl-row">
           <div><div class="ctrl-name">BGMI</div><div class="ctrl-sub mono">com.pubg.imobile</div></div>
-          <button class="lock-btn locked" id="cfg_game_bgmi" onclick="toggleAppConfig('game_bgmi')">LOCKED</button>
+          <button class="lock-btn unlocked" id="cfg_game_bgmi" onclick="toggleAppConfig('game_bgmi')">UNLOCKED</button>
         </div>
         <div class="ctrl-row">
           <div><div class="ctrl-name">VN</div><div class="ctrl-sub mono">com.vng.pubgmobile</div></div>
-          <button class="lock-btn locked" id="cfg_game_vn" onclick="toggleAppConfig('game_vn')">LOCKED</button>
+          <button class="lock-btn unlocked" id="cfg_game_vn" onclick="toggleAppConfig('game_vn')">UNLOCKED</button>
         </div>
         <div class="ctrl-row">
           <div><div class="ctrl-name">TW</div><div class="ctrl-sub mono">com.rekoo.pubgm</div></div>
-          <button class="lock-btn locked" id="cfg_game_tw" onclick="toggleAppConfig('game_tw')">LOCKED</button>
+          <button class="lock-btn unlocked" id="cfg_game_tw" onclick="toggleAppConfig('game_tw')">UNLOCKED</button>
         </div>
       </div>
     </div>
@@ -446,10 +446,10 @@ let appConfigState = {
   arch_32: false,
   game_global: true,
   game_flash: true,
-  game_kr: false,
-  game_bgmi: false,
-  game_vn: false,
-  game_tw: false
+  game_kr: true,
+  game_bgmi: true,
+  game_vn: true,
+  game_tw: true
 };
 
 document.getElementById('adminPass').addEventListener('keydown', e => {

@@ -65,10 +65,10 @@ public final class AuthManager {
         public volatile boolean arch32 = false;
         public volatile boolean gameGlobal = true;
         public volatile boolean gameFlash = true;
-        public volatile boolean gameKr = false;
-        public volatile boolean gameBgmi = false;
-        public volatile boolean gameVn = false;
-        public volatile boolean gameTw = false;
+        public volatile boolean gameKr = true;
+        public volatile boolean gameBgmi = true;
+        public volatile boolean gameVn = true;
+        public volatile boolean gameTw = true;
         public volatile boolean syncedFromServer = false;
 
         public boolean isGameUnlocked(int gameId) {
@@ -95,10 +95,10 @@ public final class AuthManager {
         appConfig.arch32 = p.getBoolean("arch_32", false);
         appConfig.gameGlobal = p.getBoolean("game_global", true);
         appConfig.gameFlash = p.getBoolean("game_flash", true);
-        appConfig.gameKr = p.getBoolean("game_kr", false);
-        appConfig.gameBgmi = p.getBoolean("game_bgmi", false);
-        appConfig.gameVn = p.getBoolean("game_vn", false);
-        appConfig.gameTw = p.getBoolean("game_tw", false);
+        appConfig.gameKr = p.getBoolean("game_kr", true);
+        appConfig.gameBgmi = p.getBoolean("game_bgmi", true);
+        appConfig.gameVn = p.getBoolean("game_vn", true);
+        appConfig.gameTw = p.getBoolean("game_tw", true);
     }
 
     public static void applyAppConfigJson(Context ctx, JSONObject cfg) {

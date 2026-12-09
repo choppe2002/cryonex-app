@@ -1,18 +1,31 @@
 package com.main;
 
+import android.animation.AnimatorSet;
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Outline;
 import android.net.Uri;
-import android.net.VpnService;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.provider.Settings;
 import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewOutlineProvider;
+import android.view.animation.AccelerateDecelerateInterpolator;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -38,20 +51,13 @@ import java.util.Locale;
 public class MainActivity extends AppCompatActivity {
     public static final String PUBG_GLOBAL_PKG = "com.tencent.ig";
     public static String daemonPath = "";
-    private static final int REQ_VPN_CONSENT = 4108;
 
     private boolean hasRoot = false;
     private boolean hasSelectedGame = false;
-    private int selectedMode = CryonexConfig.MODE_ROOT; // 0=Root, 1=VM/Non-Root
     private int selectedGame = CryonexConfig.GAME_GLOBAL;
     private boolean selected64 = true;
     private boolean suppressRadioCallbacks = false;
-    private boolean pendingLaunchAfterVpn = false;
-    private int pendingLaunchMode = CryonexConfig.MODE_ROOT;
 
-    private RadioGroup radioMode;
-    private RadioButton rbRootMode;
-    private RadioButton rbNonRootMode;
     private RadioGroup radioArch;
     private RadioButton rb64;
     private RadioButton rb32;
@@ -70,7 +76,6 @@ public class MainActivity extends AppCompatActivity {
     private Button btnLiveSockets;
     private Button btnEnvHealth;
     private Button btnCleanLogs;
-    private TextView btnDumpOffsets;
     private TextView txtRoot;
     private TextView txtPubgLabel;
     private TextView txtPubg;
@@ -83,6 +88,8 @@ public class MainActivity extends AppCompatActivity {
     private TextView txtAccountRemaining;
     private Button btnStart;
     private Button btnUpdateDaemon;
+    private boolean syncingShieldSwitch = false;
+    private AnimatorSet mainLogoPulseAnim = null;
 
     private String getExpectedDaemonBuildStamp() {
         return BuildConfig.RELEASE_TAG + "_b" + BuildConfig.VERSION_CODE;
@@ -111,11 +118,28 @@ public class MainActivity extends AppCompatActivity {
 
         TextView txtMainTitle = findViewById(R.id.txtMainTitle);
         if (txtMainTitle != null) {
-            txtMainTitle.setText("CRYONEX V" + BuildConfig.VERSION_NAME);
+            String left = "CRYONEX ";
+            String right = "V" + BuildConfig.VERSION_NAME;
+            SpannableString ss = new SpannableString(left + right);
+            ss.setSpan(new ForegroundColorSpan(Color.parseColor("#FFF8FAFC")),
+                    0, left.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            ss.setSpan(new ForegroundColorSpan(Color.parseColor("#FFF43F5E")),
+                    left.length(), left.length() + right.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            txtMainTitle.setText(ss);
+        }
+        ImageView imgMainLogo = findViewById(R.id.imgMainLogo);
+        if (imgMainLogo != null) {
+            imgMainLogo.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setOval(0, 0, view.getWidth(), view.getHeight());
+                }
+            });
+            imgMainLogo.setClipToOutline(true);
         }
         TextView txtEngineLabel = findViewById(R.id.txtEngineLabel);
         if (txtEngineLabel != null) {
-            txtEngineLabel.setText("Engine Binary (v" + BuildConfig.VERSION_NAME + ")");
+            txtEngineLabel.setText("Engine");
         }
 
         txtRoot = findViewById(R.id.txtRootStatus);
@@ -129,9 +153,6 @@ public class MainActivity extends AppCompatActivity {
         txtAccountPlan = findViewById(R.id.txtAccountPlan);
         txtAccountRemaining = findViewById(R.id.txtAccountRemaining);
         TextView btnLogout = findViewById(R.id.btnLogout);
-        radioMode = findViewById(R.id.radioMode);
-        rbRootMode = findViewById(R.id.rbRootMode);
-        rbNonRootMode = findViewById(R.id.rbNonRootMode);
         radioArch = findViewById(R.id.radioArch);
         rb64 = findViewById(R.id.rb64);
         rb32 = findViewById(R.id.rb32);
@@ -156,9 +177,6 @@ public class MainActivity extends AppCompatActivity {
         Button btnCheckUpdate = findViewById(R.id.btnCheckUpdate);
         Button btnTelegram = findViewById(R.id.btnTelegram);
         btnCheckUpdate.setText("CHECK FOR UPDATES (v" + BuildConfig.VERSION_NAME + ")");
-        TextView btnNonRootGuide = findViewById(R.id.btnNonRootGuide);
-        TextView btnSpaceLog = findViewById(R.id.btnSpaceLog);
-        btnDumpOffsets = findViewById(R.id.btnDumpOffsets);
 
         refreshAccountCard();
 
@@ -166,15 +184,8 @@ public class MainActivity extends AppCompatActivity {
             stopService(new Intent(this, FloatLogo.class));
             stopService(new Intent(this, FloatAimbot.class));
             stopService(new Intent(this, Overlay.class));
-            stopFirewallService();
-            VirtualSpaceManager.stopAllVirtualGames();
-            PacketShieldStore.clearLiveStats(this);
-            final String curPkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
             LiveTelemetry.sendOfflineAsync(this);
-            new Thread(() -> {
-                RootIptablesFirewall.clear();
-                RootPacketShield.disarm(curPkg);
-            }).start();
+            RootShieldToolkit.shutdownShieldAndCleanLogs(getApplicationContext(), false);
             AuthManager.logout(this);
             Intent i = new Intent(this, LoginActivity.class);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
@@ -197,14 +208,7 @@ public class MainActivity extends AppCompatActivity {
         txtDaemon.setTextColor(ContextCompat.getColor(this,
                 "Not Synced".equals(daemonSrc) ? R.color.cx_err : R.color.cx_ok));
 
-        selectedMode = CryonexConfig.execMode;
-        if (selectedMode != CryonexConfig.MODE_ROOT && selectedMode != CryonexConfig.MODE_VM) {
-            selectedMode = CryonexConfig.MODE_ROOT;
-        }
-        if (selectedMode == CryonexConfig.MODE_ROOT && prefs.getBoolean("nonRootMode", false)) {
-            selectedMode = CryonexConfig.MODE_VM;
-        }
-
+        CryonexConfig.execMode = CryonexConfig.MODE_ROOT;
         selectedGame = CryonexConfig.gameVersion;
         if (selectedGame < CryonexConfig.GAME_GLOBAL || selectedGame > CryonexConfig.GAME_TW) {
             selectedGame = CryonexConfig.GAME_GLOBAL;
@@ -217,8 +221,7 @@ public class MainActivity extends AppCompatActivity {
                     CryonexConfig.GAME_VN, CryonexConfig.GAME_TW
             };
             for (int gid : priority) {
-                if (AuthManager.appConfig.isGameUnlocked(gid)
-                        && isPackageInstalled(VirtualSpaceManager.resolveInstalledPackage(this, gid))) {
+                if (isPackageInstalled(VirtualSpaceManager.resolveInstalledPackage(this, gid))) {
                     selectedGame = gid;
                     CryonexConfig.gameVersion = selectedGame;
                     CryonexConfig.save(this);
@@ -230,30 +233,6 @@ public class MainActivity extends AppCompatActivity {
         String primaryAbi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0)
                 ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
         selected64 = primaryAbi.contains("64");
-
-        radioMode.setOnCheckedChangeListener((group, checkedId) -> {
-            if (suppressRadioCallbacks) return;
-            int requested = (checkedId == R.id.rbNonRootMode)
-                    ? CryonexConfig.MODE_VM : CryonexConfig.MODE_ROOT;
-            boolean unlocked = (requested == CryonexConfig.MODE_ROOT)
-                    ? AuthManager.appConfig.modeRoot : AuthManager.appConfig.modeNonRoot;
-            if (!unlocked) {
-                showLockedToast(requested == CryonexConfig.MODE_ROOT ? "Root Mode" : "Non-Root Mode");
-                suppressRadioCallbacks = true;
-                rbRootMode.setChecked(selectedMode == CryonexConfig.MODE_ROOT);
-                rbNonRootMode.setChecked(selectedMode == CryonexConfig.MODE_VM);
-                suppressRadioCallbacks = false;
-                return;
-            }
-            selectedMode = requested;
-            if (selectedMode == CryonexConfig.MODE_VM) {
-                new Thread(() -> CryonexApplication.ensureVirtualEngineReady(getApplicationContext()), "cx-bcore-init").start();
-            }
-            CryonexConfig.execMode = selectedMode;
-            CryonexConfig.save(this);
-            prefs.edit().putBoolean("nonRootMode", selectedMode == CryonexConfig.MODE_VM).apply();
-            applyModeUi(selectedMode, selectedMode == CryonexConfig.MODE_ROOT);
-        });
 
         radioArch.setOnCheckedChangeListener((group, checkedId) -> {
             if (suppressRadioCallbacks) return;
@@ -277,35 +256,21 @@ public class MainActivity extends AppCompatActivity {
         btnGameVn.setOnClickListener(v -> onGameVersionClicked(CryonexConfig.GAME_VN));
         btnGameTw.setOnClickListener(v -> onGameVersionClicked(CryonexConfig.GAME_TW));
 
-        btnSpaceLog.setOnClickListener(v -> showSpaceLogcatDialog());
-        if (btnDumpOffsets != null) {
-            btnDumpOffsets.setOnClickListener(v -> runOffsetDumperAsync());
-        }
-
-        boolean shieldOn = CryonexConfig.firewallEnabled || CryonexConfig.packetShieldEnabled;
+        boolean shieldOn = CryonexConfig.firewallEnabled;
         CryonexConfig.firewallEnabled = shieldOn;
         CryonexConfig.packetShieldEnabled = shieldOn;
-        PacketShieldStore.syncNativeConfig(this, shieldOn);
+        syncingShieldSwitch = true;
         swCryonexShield.setChecked(shieldOn);
+        syncingShieldSwitch = false;
         swCryonexShield.setOnCheckedChangeListener((btn, isChecked) -> {
+            if (syncingShieldSwitch) return;
             CryonexConfig.firewallEnabled = isChecked;
             CryonexConfig.packetShieldEnabled = isChecked;
             CryonexConfig.save(this);
-            syncPacketShieldConfigAll(isChecked, true);
-            if (selectedMode == CryonexConfig.MODE_ROOT) {
-                if (isChecked) {
-                    if (CryonexFirewallService.isRunning) stopFirewallService();
-                    applyRootIptablesFirewallAsync(false);
-                } else {
-                    clearRootIptablesFirewallAsync();
-                }
+            if (isChecked) {
+                applyRootIptablesFirewallAsync(false);
             } else {
-                if (isChecked) {
-                    requestStartFirewall(false, selectedMode);
-                } else {
-                    stopFirewallService();
-                    refreshUnifiedShieldCard();
-                }
+                clearRootIptablesFirewallAsync();
             }
         });
         rowShieldBlocked.setOnClickListener(v -> showShieldBlockedDialog());
@@ -313,42 +278,26 @@ public class MainActivity extends AppCompatActivity {
         if (btnEnvHealth != null) btnEnvHealth.setOnClickListener(v -> showEnvHealthDialog());
         if (btnCleanLogs != null) btnCleanLogs.setOnClickListener(v -> runCleanLogsAsync());
 
-        btnNonRootGuide.setOnClickListener(v -> showNonRootGuideDialog());
-
         applyRemoteLockControls();
         refreshSelectedGameInfo();
-        refreshFirewallCard();
-        refreshPacketShieldCard();
+        refreshUnifiedShieldCard();
 
-        btnStart.setOnClickListener(v -> launchCryonex(selectedMode));
+        btnStart.setOnClickListener(v -> launchCryonex());
+        attachPressScale(btnStart);
 
         btnStop.setOnClickListener(v -> {
-            getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
-                    .edit().putBoolean("overlayShouldRun", false).apply();
             stopService(new Intent(this, FloatLogo.class));
             stopService(new Intent(this, FloatAimbot.class));
             stopService(new Intent(this, Overlay.class));
-            stopFirewallService();
-            VirtualSpaceManager.stopAllVirtualGames();
-            PacketShieldStore.clearLiveStats(this);
-            final String curPkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
-            final boolean autoClean = CryonexConfig.shieldAutoCleanOnStop && (selectedMode == CryonexConfig.MODE_ROOT);
-            new Thread(() -> {
-                RootIptablesFirewall.clear();
-                RootPacketShield.disarm(curPkg);
-                if (autoClean) {
-                    RootShieldToolkit.cleanAppLogs(curPkg);
-                }
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    refreshFirewallCard();
-                    refreshPacketShieldCard();
-                });
-            }).start();
+            RootShieldToolkit.shutdownShieldAndCleanLogs(getApplicationContext(), false);
             refreshServiceBadge();
-            refreshFirewallCard();
-            refreshPacketShieldCard();
-            Toast.makeText(this, "All Cryonex services, firewall & shield stopped", Toast.LENGTH_SHORT).show();
+            refreshUnifiedShieldCard();
+            btnStop.postDelayed(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    refreshUnifiedShieldCard();
+                }
+            }, 600L);
+            Toast.makeText(this, "All Cryonex services stopped, shield OFF & logs cleaned", Toast.LENGTH_SHORT).show();
         });
 
         btnUpdateDaemon.setOnClickListener(v -> downloadDaemonFromServer());
@@ -367,6 +316,53 @@ public class MainActivity extends AppCompatActivity {
         LiveTelemetry.pingNow(this);
         refreshRemoteConfigAsync();
         AppUpdater.checkForUpdate(this, true);
+        startDashboardAnimations();
+    }
+
+    private void attachPressScale(View target) {
+        if (target == null) return;
+        target.setOnTouchListener((v, event) -> {
+            if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                v.animate().scaleX(0.97f).scaleY(0.97f).setDuration(90L).start();
+            } else if (event.getAction() == MotionEvent.ACTION_UP || event.getAction() == MotionEvent.ACTION_CANCEL) {
+                v.animate().scaleX(1.0f).scaleY(1.0f).setDuration(120L).start();
+            }
+            return false;
+        });
+    }
+
+    private void startDashboardAnimations() {
+        FrameLayout halo = findViewById(R.id.mainLogoHaloWrap);
+        if (halo != null) {
+            ObjectAnimator sx = ObjectAnimator.ofFloat(halo, "scaleX", 1f, 1.05f);
+            ObjectAnimator sy = ObjectAnimator.ofFloat(halo, "scaleY", 1f, 1.05f);
+            sx.setDuration(2400L);
+            sy.setDuration(2400L);
+            sx.setRepeatCount(ValueAnimator.INFINITE);
+            sy.setRepeatCount(ValueAnimator.INFINITE);
+            sx.setRepeatMode(ValueAnimator.REVERSE);
+            sy.setRepeatMode(ValueAnimator.REVERSE);
+            mainLogoPulseAnim = new AnimatorSet();
+            mainLogoPulseAnim.playTogether(sx, sy);
+            mainLogoPulseAnim.setInterpolator(new AccelerateDecelerateInterpolator());
+            mainLogoPulseAnim.start();
+        }
+        LinearLayout content = findViewById(R.id.mainContentRoot);
+        if (content != null) {
+            int n = content.getChildCount();
+            for (int i = 0; i < n; i++) {
+                View child = content.getChildAt(i);
+                child.setAlpha(0f);
+                child.setTranslationY(24f);
+                child.animate()
+                        .alpha(1f)
+                        .translationY(0f)
+                        .setStartDelay(i * 45L)
+                        .setDuration(360L)
+                        .setInterpolator(new DecelerateInterpolator(1.4f))
+                        .start();
+            }
+        }
     }
 
     @Override
@@ -390,21 +386,16 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_VPN_CONSENT) {
-            if (resultCode == RESULT_OK) {
-                startFirewallServiceNow();
-                if (pendingLaunchAfterVpn) {
-                    pendingLaunchAfterVpn = false;
-                    completeLaunchCryonex(pendingLaunchMode);
-                }
-            } else {
-                pendingLaunchAfterVpn = false;
-                Toast.makeText(this, "VPN Firewall permission denied", Toast.LENGTH_SHORT).show();
-                refreshFirewallCard();
-            }
+    protected void onDestroy() {
+        if (mainLogoPulseAnim != null) {
+            mainLogoPulseAnim.cancel();
+            mainLogoPulseAnim = null;
         }
+        if (!isChangingConfigurations() && !FloatLogo.isRunning && !Overlay.isRunning
+                && (CryonexConfig.firewallEnabled || RootIptablesFirewall.isRunning.get())) {
+            RootShieldToolkit.shutdownShieldAndCleanLogs(getApplicationContext(), RootIptablesFirewall.isRunning.get());
+        }
+        super.onDestroy();
     }
 
     private void showLockedToast(String featureName) {
@@ -421,15 +412,17 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void onGameVersionClicked(int gameId) {
-        if (!AuthManager.appConfig.isGameUnlocked(gameId)) {
-            showLockedToast("PUBG " + CryonexConfig.getGameLabel(gameId));
-            return;
-        }
         selectedGame = gameId;
         CryonexConfig.gameVersion = gameId;
         CryonexConfig.save(this);
         updateGameButtonsUi();
         refreshSelectedGameInfo();
+        if (!RootShieldToolkit.hasOffsetsForGame(this, gameId)) {
+            Toast.makeText(this,
+                    "PUBG " + CryonexConfig.getGameLabel(gameId)
+                            + " selected — scan offsets in the floating menu inside the game.",
+                    Toast.LENGTH_LONG).show();
+        }
     }
 
     private void refreshRemoteConfigAsync() {
@@ -448,24 +441,10 @@ public class MainActivity extends AppCompatActivity {
     private void applyRemoteLockControls() {
         AuthManager.AppConfig cfg = AuthManager.appConfig;
 
-        // 1. Execution Modes
-        rbRootMode.setText(cfg.modeRoot ? "Root" : "Root 🔒");
-        rbRootMode.setAlpha(cfg.modeRoot ? 1.0f : 0.45f);
-        rbNonRootMode.setText(cfg.modeNonRoot ? "Non-Root" : "Non-Root 🔒");
-        rbNonRootMode.setAlpha(cfg.modeNonRoot ? 1.0f : 0.45f);
-
-        if (selectedMode == CryonexConfig.MODE_ROOT && !cfg.modeRoot && cfg.modeNonRoot) {
-            selectedMode = CryonexConfig.MODE_VM;
-        } else if (selectedMode == CryonexConfig.MODE_VM && !cfg.modeNonRoot && cfg.modeRoot) {
-            selectedMode = CryonexConfig.MODE_ROOT;
-        }
-        CryonexConfig.execMode = selectedMode;
+        CryonexConfig.execMode = CryonexConfig.MODE_ROOT;
         CryonexConfig.save(this);
-        getSharedPreferences("cryonex_prefs", MODE_PRIVATE).edit()
-                .putBoolean("nonRootMode", selectedMode == CryonexConfig.MODE_VM)
-                .apply();
 
-        // 2. Architecture
+        // 1. Architecture
         rb64.setText(cfg.arch64 ? "64-Bit (arm64 / x86_64)" : "64-Bit 🔒");
         rb64.setAlpha(cfg.arch64 ? 1.0f : 0.45f);
         rb32.setText(cfg.arch32 ? "32-Bit (armv7 / x86)" : "32-Bit 🔒");
@@ -478,66 +457,40 @@ public class MainActivity extends AppCompatActivity {
         }
 
         suppressRadioCallbacks = true;
-        rbRootMode.setChecked(selectedMode == CryonexConfig.MODE_ROOT);
-        rbNonRootMode.setChecked(selectedMode == CryonexConfig.MODE_VM);
         rb64.setChecked(selected64);
         rb32.setChecked(!selected64);
         suppressRadioCallbacks = false;
 
-        applyModeUi(selectedMode, false);
-
-        // 3. Game Versions (auto-switch away if current selection got locked by admin)
-        if (!cfg.isGameUnlocked(selectedGame)) {
-            int[] fallbackOrder = {
-                    CryonexConfig.GAME_GLOBAL,
-                    CryonexConfig.GAME_FLASH,
-                    CryonexConfig.GAME_KR,
-                    CryonexConfig.GAME_BGMI,
-                    CryonexConfig.GAME_VN,
-                    CryonexConfig.GAME_TW
-            };
-            for (int gid : fallbackOrder) {
-                if (cfg.isGameUnlocked(gid)) {
-                    selectedGame = gid;
-                    CryonexConfig.gameVersion = gid;
-                    CryonexConfig.save(this);
-                    break;
-                }
-            }
-        }
+        applyRootModeUi(false);
         updateGameButtonsUi();
     }
 
-    private void styleGameButton(Button btn, int gameId, String baseLabel, boolean unlocked) {
-        boolean isSelected = (selectedGame == gameId) && unlocked;
-        btn.setText(unlocked ? baseLabel : (baseLabel + " 🔒"));
-        btn.setAlpha(unlocked ? 1.0f : 0.45f);
+    private void styleGameButton(Button btn, int gameId, String baseLabel) {
+        boolean isSelected = (selectedGame == gameId);
+        btn.setText(baseLabel);
+        btn.setAlpha(1.0f);
         if (isSelected) {
             btn.setBackgroundResource(R.drawable.btn_primary);
-            btn.setTextColor(ContextCompat.getColor(this, R.color.cx_bg));
-        } else if (unlocked) {
-            btn.setBackgroundResource(R.drawable.btn_outline_cyan);
-            btn.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
+            btn.setTextColor(ContextCompat.getColor(this, R.color.cx_white));
         } else {
             btn.setBackgroundResource(R.drawable.btn_outline_cyan);
-            btn.setTextColor(ContextCompat.getColor(this, R.color.cx_muted));
+            btn.setTextColor(ContextCompat.getColor(this, R.color.cx_silver));
         }
     }
 
     private void updateGameButtonsUi() {
-        AuthManager.AppConfig cfg = AuthManager.appConfig;
-        styleGameButton(btnGameGlobal, CryonexConfig.GAME_GLOBAL, "GLOBAL", cfg.gameGlobal);
-        styleGameButton(btnGameFlash, CryonexConfig.GAME_FLASH, "FLASH", cfg.gameFlash);
-        styleGameButton(btnGameKr, CryonexConfig.GAME_KR, "KR", cfg.gameKr);
-        styleGameButton(btnGameBgmi, CryonexConfig.GAME_BGMI, "BGMI", cfg.gameBgmi);
-        styleGameButton(btnGameVn, CryonexConfig.GAME_VN, "VN", cfg.gameVn);
-        styleGameButton(btnGameTw, CryonexConfig.GAME_TW, "TW", cfg.gameTw);
+        styleGameButton(btnGameGlobal, CryonexConfig.GAME_GLOBAL, "GLOBAL");
+        styleGameButton(btnGameFlash, CryonexConfig.GAME_FLASH, "FLASH");
+        styleGameButton(btnGameKr, CryonexConfig.GAME_KR, "KR");
+        styleGameButton(btnGameBgmi, CryonexConfig.GAME_BGMI, "BGMI");
+        styleGameButton(btnGameVn, CryonexConfig.GAME_VN, "VN");
+        styleGameButton(btnGameTw, CryonexConfig.GAME_TW, "TW");
     }
 
     private void refreshSelectedGameInfo() {
         String label = CryonexConfig.getGameLabel(selectedGame);
         String pkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
-        txtPubgLabel.setText("Target Client (" + label + ")");
+        txtPubgLabel.setText("PUBG Version");
 
         String primaryAbi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0)
                 ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
@@ -546,7 +499,7 @@ public class MainActivity extends AppCompatActivity {
             PackageInfo info = getPackageManager().getPackageInfo(pkg, 0);
             hasSelectedGame = true;
             String ver = info.versionName != null ? info.versionName : "Installed";
-            txtPubg.setText("v" + ver);
+            txtPubg.setText(label + " • v" + ver);
             txtPubg.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
 
             String nativeDir = info.applicationInfo.nativeLibraryDir;
@@ -565,7 +518,7 @@ public class MainActivity extends AppCompatActivity {
             }
         } catch (PackageManager.NameNotFoundException e) {
             hasSelectedGame = false;
-            txtPubg.setText("Not Installed");
+            txtPubg.setText(label + " • Not Installed");
             txtPubg.setTextColor(ContextCompat.getColor(this, R.color.cx_warn));
             txtAbi.setText(primaryAbi);
         }
@@ -611,17 +564,13 @@ public class MainActivity extends AppCompatActivity {
         return selected64 ? "sock64" : "sock";
     }
 
-    private void launchCryonex(int mode) {
+    private void launchCryonex() {
         if (!enforceAuthOrRedirect()) return;
 
         // Enforce server-controlled Admin locks before launching
         AuthManager.AppConfig cfg = AuthManager.appConfig;
-        if (mode == CryonexConfig.MODE_ROOT && !cfg.modeRoot) {
+        if (!cfg.modeRoot) {
             showLockedToast("Root Mode");
-            return;
-        }
-        if (mode == CryonexConfig.MODE_VM && !cfg.modeNonRoot) {
-            showLockedToast("Non-Root Mode");
             return;
         }
         if (selected64 && !cfg.arch64) {
@@ -630,10 +579,6 @@ public class MainActivity extends AppCompatActivity {
         }
         if (!selected64 && !cfg.arch32) {
             showLockedToast("32-Bit Engine");
-            return;
-        }
-        if (!cfg.isGameUnlocked(selectedGame)) {
-            showLockedToast("PUBG " + CryonexConfig.getGameLabel(selectedGame));
             return;
         }
 
@@ -645,37 +590,10 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
 
-        if (mode == CryonexConfig.MODE_VM && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-                && !Environment.isExternalStorageManager()) {
-            new AlertDialog.Builder(this)
-                    .setTitle("All Files Access Required (OBB/PAK)")
-                    .setMessage("Non-Root Virtual Space needs 'All files access' permission so PUBG Mobile can read its OBB & PAK files without crashing.\n\nEnable Cryonex on the next screen, then tap LAUNCH PUBG again.")
-                    .setPositiveButton("Grant Permission", (d, w) -> {
-                        try {
-                            Intent i = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                    Uri.parse("package:" + getPackageName()));
-                            startActivity(i);
-                        } catch (Throwable t) {
-                            try {
-                                startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
-                            } catch (Throwable ignored) {}
-                        }
-                    })
-                    .setNegativeButton("Continue Anyway", (d, w) -> continueLaunchAfterPermissions(mode))
-                    .show();
-            return;
-        }
-
-        continueLaunchAfterPermissions(mode);
-    }
-
-    private void continueLaunchAfterPermissions(int mode) {
-
         refreshSelectedGameInfo();
         String gameLabel = CryonexConfig.getGameLabel(selectedGame);
         String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
-        boolean inVirtual = VirtualSpaceManager.isVirtualInstalled(gamePkg);
-        if (!hasSelectedGame && !inVirtual) {
+        if (!hasSelectedGame) {
             new AlertDialog.Builder(this)
                     .setTitle("Target Client Not Installed")
                     .setMessage("PUBG Mobile " + gameLabel + " (" + gamePkg + ") was not detected on this device.\n\n" +
@@ -697,7 +615,7 @@ public class MainActivity extends AppCompatActivity {
         daemonFile.setExecutable(true, false);
 
         daemonPath = daemonFile.getAbsolutePath();
-        if (mode == CryonexConfig.MODE_ROOT && !hasRoot) {
+        if (!hasRoot) {
             showRootDialog();
             return;
         }
@@ -706,189 +624,34 @@ public class MainActivity extends AppCompatActivity {
             CryonexConfig.firewallEnabled = true;
             CryonexConfig.packetShieldEnabled = true;
             CryonexConfig.save(this);
-            refreshFirewallCard();
-            refreshPacketShieldCard();
+            refreshUnifiedShieldCard();
         }
 
         if (CryonexConfig.firewallEnabled) {
-            if (mode == CryonexConfig.MODE_ROOT) {
-                if (CryonexFirewallService.isRunning) {
-                    stopFirewallService();
-                }
-                applyRootIptablesFirewallAsync(true);
-                return;
-            }
-            if (!CryonexFirewallService.isRunning) {
-                Intent vpnIntent = VpnService.prepare(this);
-                if (vpnIntent != null) {
-                    pendingLaunchAfterVpn = true;
-                    pendingLaunchMode = mode;
-                    startActivityForResult(vpnIntent, REQ_VPN_CONSENT);
-                    return;
-                }
-                startFirewallServiceNow();
-            }
+            applyRootIptablesFirewallAsync(true);
+            return;
         }
-        completeLaunchCryonex(mode);
+        completeLaunchCryonex();
     }
 
-    private void completeLaunchCryonex(int mode) {
+    private void completeLaunchCryonex() {
         String gameLabel = CryonexConfig.getGameLabel(selectedGame);
-        String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
         SharedPreferences prefs = getSharedPreferences("cryonex_prefs", MODE_PRIVATE);
 
-        CryonexConfig.execMode = mode;
+        CryonexConfig.execMode = CryonexConfig.MODE_ROOT;
         CryonexConfig.gameVersion = selectedGame;
         CryonexConfig.save(this);
         prefs.edit()
                 .putString("daemonPath", daemonPath)
-                .putBoolean("nonRootMode", mode == CryonexConfig.MODE_VM)
+                .putBoolean("nonRootMode", false)
                 .apply();
 
-        PacketShieldStore.syncNativeConfig(this, CryonexConfig.packetShieldEnabled);
-        if (mode == CryonexConfig.MODE_VM) {
-            PacketShieldStore.clearLiveStats(this);
-        } else {
-            new Thread(() -> {
-                if (CryonexConfig.packetShieldEnabled) {
-                    RootPacketShield.arm(this, gamePkg);
-                } else {
-                    RootPacketShield.disarm(gamePkg);
-                }
-                runOnUiThread(() -> {
-                    if (!isFinishing() && !isDestroyed()) refreshPacketShieldCard();
-                });
-            }).start();
-        }
+        startFloatServices(false);
+        refreshUnifiedShieldCard();
 
-        startFloatServices(mode == CryonexConfig.MODE_VM);
-        refreshFirewallCard();
-        refreshPacketShieldCard();
-
-        if (mode == CryonexConfig.MODE_VM) {
-            launchPackageInVirtualSpaceAsync(gamePkg);
-        } else {
-            Toast.makeText(this,
-                    "Cryonex V" + BuildConfig.VERSION_NAME + " started (" + gameLabel + ")",
-                    Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    private void showSpaceLogcatDialog() {
-        new Thread(() -> {
-            StringBuilder sb = new StringBuilder();
-            String savedCrash = VirtualSpaceManager.readLastCrashLog(this);
-            if (!savedCrash.isEmpty()) {
-                sb.append("=== SAVED CRASH ===\n").append(savedCrash).append("\n\n");
-            }
-            sb.append("=== CRASH BUFFER ===\n");
-            try {
-                Process pc = Runtime.getRuntime().exec(new String[]{"logcat", "-b", "crash", "-d", "-t", "50"});
-                try (java.io.BufferedReader br = new java.io.BufferedReader(
-                        new java.io.InputStreamReader(pc.getInputStream()))) {
-                    String line;
-                    while ((line = br.readLine()) != null) {
-                        sb.append(line).append('\n');
-                    }
-                }
-                pc.destroy();
-            } catch (Throwable ignored) {}
-            sb.append("\n=== LIVE LOGCAT TAIL (LAST 120 LINES) ===\n");
-            try {
-                Process p = Runtime.getRuntime().exec(new String[]{"logcat", "-d", "-t", "500"});
-                java.util.ArrayDeque<String> tail = new java.util.ArrayDeque<>(140);
-                try (java.io.BufferedReader br = new java.io.BufferedReader(
-                        new java.io.InputStreamReader(p.getInputStream()))) {
-                    String line;
-                    while ((line = br.readLine()) != null) {
-                        if (line.contains("W Bundle") || line.contains("avc:  denied")) continue;
-                        if (line.contains("D NativeCore: set addIORule") || line.contains("D NativeCore: AccessFlag")) continue;
-                        if (tail.size() >= 120) tail.removeFirst();
-                        tail.addLast(line);
-                    }
-                }
-                p.destroy();
-                for (String l : tail) {
-                    sb.append(l).append('\n');
-                }
-            } catch (Throwable t) {
-                sb.append("logcat error: ").append(t.getMessage());
-            }
-            final String fullLog = sb.toString();
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                showVirtualCrashDialog(fullLog);
-            });
-        }).start();
-    }
-
-    private void showVirtualCrashDialog(String crashLog) {
-        new AlertDialog.Builder(this)
-                .setTitle("Non-Root Virtual Space Diagnostic Log")
-                .setMessage(crashLog.length() > 3500 ? crashLog.substring(0, 3500) + "\n..." : crashLog)
-                .setPositiveButton("Copy Log", (d, w) -> {
-                    android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                    if (cm != null) {
-                        cm.setPrimaryClip(android.content.ClipData.newPlainText("cryonex_vspace_log", crashLog));
-                        Toast.makeText(this, "Diagnostic log copied!", Toast.LENGTH_SHORT).show();
-                    }
-                })
-                .setNeutralButton("Clear", (d, w) -> {
-                    VirtualSpaceManager.clearLastCrashLog(this);
-                    Toast.makeText(this, "Saved crash log cleared", Toast.LENGTH_SHORT).show();
-                })
-                .setNegativeButton("Close", null)
-                .show();
-    }
-
-    private void launchPackageInVirtualSpaceAsync(String pkg) {
-        btnStart.setEnabled(false);
-        btnStart.setText("LAUNCHING PUBG...");
-        new Thread(() -> {
-            VirtualSpaceManager.ActionResult res = VirtualSpaceManager.launchInVirtualSpace(this, pkg);
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                btnStart.setEnabled(true);
-                btnStart.setText(selectedMode == CryonexConfig.MODE_VM
-                        ? "LAUNCH PUBG"
-                        : ("START CRYONEX V" + BuildConfig.VERSION_NAME));
-                Toast.makeText(this, res.message, Toast.LENGTH_SHORT).show();
-            });
-        }).start();
-    }
-
-    private void requestStartFirewall(boolean continueLaunch, int mode) {
-        Intent vpnIntent = VpnService.prepare(this);
-        if (vpnIntent != null) {
-            pendingLaunchAfterVpn = continueLaunch;
-            pendingLaunchMode = mode;
-            startActivityForResult(vpnIntent, REQ_VPN_CONSENT);
-        } else {
-            startFirewallServiceNow();
-            if (continueLaunch) {
-                completeLaunchCryonex(mode);
-            }
-        }
-    }
-
-    private void startFirewallServiceNow() {
-        Intent i = new Intent(this, CryonexFirewallService.class);
-        i.setAction(CryonexFirewallService.ACTION_START);
-        i.putExtra(CryonexFirewallService.EXTRA_INCLUDE_SELF, selectedMode == CryonexConfig.MODE_VM);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(i);
-        } else {
-            startService(i);
-        }
-        if (txtShieldBadge != null) {
-            txtShieldBadge.postDelayed(this::refreshUnifiedShieldCard, 250L);
-        }
-    }
-
-    private void stopFirewallService() {
-        Intent i = new Intent(this, CryonexFirewallService.class);
-        i.setAction(CryonexFirewallService.ACTION_STOP);
-        startService(i);
+        Toast.makeText(this,
+                "Cryonex V" + BuildConfig.VERSION_NAME + " started (" + gameLabel + ")",
+                Toast.LENGTH_SHORT).show();
     }
 
     private void applyRootIptablesFirewallAsync(boolean continueLaunch) {
@@ -897,14 +660,14 @@ public class MainActivity extends AppCompatActivity {
             RootIptablesFirewall.ApplyResult res = RootIptablesFirewall.apply(this, gamePkg);
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
-                refreshFirewallCard();
+                refreshUnifiedShieldCard();
                 if (!res.ok) {
                     Toast.makeText(this, "iptables: " + res.message, Toast.LENGTH_SHORT).show();
                 } else if (!continueLaunch) {
                     Toast.makeText(this, res.message, Toast.LENGTH_SHORT).show();
                 }
                 if (continueLaunch) {
-                    completeLaunchCryonex(CryonexConfig.MODE_ROOT);
+                    completeLaunchCryonex();
                 }
             });
         }).start();
@@ -915,7 +678,7 @@ public class MainActivity extends AppCompatActivity {
             RootIptablesFirewall.clear();
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
-                refreshFirewallCard();
+                refreshUnifiedShieldCard();
             });
         }).start();
     }
@@ -931,31 +694,22 @@ public class MainActivity extends AppCompatActivity {
     private void refreshUnifiedShieldCard() {
         if (txtShieldBadge == null || txtShieldTotalBlocked == null || txtShieldSubStatus == null) return;
 
-        boolean shieldOn = CryonexConfig.firewallEnabled || CryonexConfig.packetShieldEnabled;
-        boolean isRoot = (selectedMode == CryonexConfig.MODE_ROOT);
+        boolean shieldOn = CryonexConfig.firewallEnabled;
+        if (swCryonexShield != null && swCryonexShield.isChecked() != shieldOn) {
+            syncingShieldSwitch = true;
+            swCryonexShield.setChecked(shieldOn);
+            syncingShieldSwitch = false;
+        }
 
         if (txtShieldModeInfo != null) {
-            txtShieldModeInfo.setText(isRoot
-                    ? "Root Protection • Automatic Multi-Layer Shield"
-                    : "Non-Root Protection • Automatic Multi-Layer Shield");
+            txtShieldModeInfo.setText("Root Protection • Automatic Kernel L3-L7 Shield");
         }
 
-        PacketShieldStore.LiveStats luaSt = isRoot
-                ? RootPacketShield.readLiveStats()
-                : PacketShieldStore.readLiveStats(this);
+        long l4Blocked = RootIptablesFirewall.blockedPackets.get();
+        long l4Allowed = RootIptablesFirewall.allowedPackets.get();
 
-        long l4Blocked = isRoot ? RootIptablesFirewall.blockedPackets.get() : CryonexFirewallService.blockedPackets.get();
-        long l4Allowed = isRoot ? RootIptablesFirewall.allowedPackets.get() : CryonexFirewallService.allowedPackets.get();
-        long l7Blocked = luaSt.blocked;
-        long totalBlocked = l4Blocked + l7Blocked;
-
-        if (isRoot) {
-            txtShieldTotalBlocked.setText(String.format(Locale.US,
-                    "Blocked: %d  (Kernel L3-L7)", l4Blocked));
-        } else {
-            txtShieldTotalBlocked.setText(String.format(Locale.US,
-                    "Blocked: %d  (Ports: %d • Lua: %d)", totalBlocked, l4Blocked, l7Blocked));
-        }
+        txtShieldTotalBlocked.setText(String.format(Locale.US,
+                "Blocked: %d  (Kernel L3-L7)", l4Blocked));
 
         if (!shieldOn) {
             txtShieldBadge.setText("● OFF");
@@ -964,128 +718,56 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
 
-        boolean l4Active = isRoot ? RootIptablesFirewall.isRunning.get() : CryonexFirewallService.isRunning;
-        boolean l7Hooked = "HOOKED_NETUTIL".equals(luaSt.status);
-
-        if (l4Active || l7Hooked) {
-            txtShieldBadge.setText(isRoot ? "● ROOT ACTIVE" : "● SHIELD ACTIVE");
-            txtShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
-        } else if ("SYMBOLS_STRIPPED".equals(luaSt.status)) {
-            txtShieldBadge.setText("● NEED RVA");
-            txtShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_warn));
-        } else if (isRoot && RootPacketShield.isArmed.get()) {
-            txtShieldBadge.setText("● ROOT ARMED");
+        boolean l4Active = RootIptablesFirewall.isRunning.get();
+        if (l4Active) {
+            txtShieldBadge.setText("● ROOT ACTIVE");
             txtShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
         } else {
             txtShieldBadge.setText("● READY");
             txtShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
         }
 
-        String luaLabel;
-        if ("HOOKED_NETUTIL".equals(luaSt.status)) {
-            luaLabel = "Lua: HOOKED";
-        } else if ("ZERO_INJECT".equals(luaSt.status)) {
-            luaLabel = "VPN L3-L7 (Zero-Injection)";
-        } else if ("HOOKED_VM".equals(luaSt.status)) {
-            luaLabel = "Lua: VM Attached";
-        } else if ("WAITING_LIB".equals(luaSt.status)) {
-            luaLabel = "Lua: Watching";
-        } else if ("SYMBOLS_STRIPPED".equals(luaSt.status)) {
-            luaLabel = "Lua: Need RVA";
-        } else if (isRoot && RootPacketShield.isArmed.get()) {
-            luaLabel = "Lua: Armed";
-        } else {
-            luaLabel = "Lua: Ready";
-        }
-
-        if (isRoot) {
-            txtShieldSubStatus.setText("Kernel L3-L7 (Zero-Injection) • Allowed: " + l4Allowed + " • Tap to inspect");
-        } else {
-            String lastInfo = (luaSt.lastBlocked != null && !luaSt.lastBlocked.isEmpty() && !"none".equals(luaSt.lastBlocked))
-                    ? (" • Last: " + luaSt.lastBlocked)
-                    : (" • Allowed: " + (l4Allowed + luaSt.allowed));
-            txtShieldSubStatus.setText(luaLabel + lastInfo + " • Tap to inspect");
-        }
+        txtShieldSubStatus.setText("Kernel L3-L7 (Zero-Injection) • Allowed: " + l4Allowed + " • Tap to inspect");
 
         // Async refresh/reattach kernel iptables counters in Root mode (survives process restart)
-        if (isRoot && shieldOn) {
-            final String gPkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
-            new Thread(() -> {
-                boolean active = RootIptablesFirewall.reattachOrRefresh(this, gPkg);
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed() || selectedMode != CryonexConfig.MODE_ROOT) return;
-                    long pBlk = RootIptablesFirewall.blockedPackets.get();
-                    long pAlw = RootIptablesFirewall.allowedPackets.get();
-                    txtShieldTotalBlocked.setText(String.format(Locale.US,
-                            "Blocked: %d  (Kernel L3-L7)", pBlk));
-                    if (active) {
-                        txtShieldBadge.setText("● ROOT ACTIVE");
-                        txtShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
-                    }
-                    txtShieldSubStatus.setText("Kernel L3-L7 (Zero-Injection) • Allowed: " + pAlw + " • Tap to inspect");
-                });
-            }).start();
-        }
+        final String gPkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
+        new Thread(() -> {
+            boolean active = RootIptablesFirewall.reattachOrRefresh(this, gPkg);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                long pBlk = RootIptablesFirewall.blockedPackets.get();
+                long pAlw = RootIptablesFirewall.allowedPackets.get();
+                txtShieldTotalBlocked.setText(String.format(Locale.US,
+                        "Blocked: %d  (Kernel L3-L7)", pBlk));
+                if (active) {
+                    txtShieldBadge.setText("● ROOT ACTIVE");
+                    txtShieldBadge.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
+                }
+                txtShieldSubStatus.setText("Kernel L3-L7 (Zero-Injection) • Allowed: " + pAlw + " • Tap to inspect");
+            });
+        }).start();
     }
 
     private void showShieldBlockedDialog() {
-        final boolean isRoot = (selectedMode == CryonexConfig.MODE_ROOT);
         new Thread(() -> {
-            if (isRoot && RootIptablesFirewall.isRunning.get()) {
+            if (RootIptablesFirewall.isRunning.get()) {
                 RootIptablesFirewall.refreshStats();
             }
-            PacketShieldStore.LiveStats luaSt = isRoot
-                    ? RootPacketShield.readLiveStats()
-                    : PacketShieldStore.readLiveStats(this);
-
-            long l4Blocked = isRoot ? RootIptablesFirewall.blockedPackets.get() : CryonexFirewallService.blockedPackets.get();
-            long l4Allowed = isRoot ? RootIptablesFirewall.allowedPackets.get() : CryonexFirewallService.allowedPackets.get();
-            long totalBlocked = l4Blocked + luaSt.blocked;
+            long l4Blocked = RootIptablesFirewall.blockedPackets.get();
+            long l4Allowed = RootIptablesFirewall.allowedPackets.get();
 
             StringBuilder sb = new StringBuilder();
-            if (isRoot) {
-                sb.append("Mode: Root (Kernel L3-L7 + Hosts — External Safe)\n");
-                sb.append("Total Blocked: ").append(l4Blocked).append('\n').append('\n');
-            } else {
-                sb.append("Mode: Non-Root (VPN Firewall + Bcore Lua)\n");
-                sb.append("Total Blocked: ").append(totalBlocked)
-                  .append("  (Ports: ").append(l4Blocked)
-                  .append(" | Lua: ").append(luaSt.blocked).append(")\n\n");
-            }
+            sb.append("Mode: Root (Kernel L3-L7 + Hosts — External Safe)\n");
+            sb.append("Total Blocked: ").append(l4Blocked).append('\n').append('\n');
 
             sb.append("=== NETWORK BLOCKED (L3/L4/L6/L7) ===\n");
-            List<String> portHits = isRoot
-                    ? RootIptablesFirewall.getBlockedSummary()
-                    : CryonexFirewallService.getBlockedPortSummary();
+            List<String> portHits = RootIptablesFirewall.getBlockedSummary();
             if (portHits.isEmpty()) {
                 sb.append("No blocked network hits recorded yet.\n");
             } else {
                 for (String line : portHits) sb.append("• ").append(line).append('\n');
             }
-            if (!isRoot) {
-                List<String> recent = CryonexFirewallService.getRecentBlockedEvents();
-                if (!recent.isEmpty()) {
-                    sb.append("\nRecent Blocked Connections:\n");
-                    int lim = Math.min(recent.size(), 15);
-                    for (int i = 0; i < lim; i++) sb.append("  ").append(recent.get(i)).append('\n');
-                }
-            }
-            sb.append("Allowed Packets: ").append(l4Allowed).append("\n\n");
-
-            if (!isRoot) {
-                sb.append("=== BLOCKED LUA PACKETS (LAYER-7) ===\n");
-                sb.append("Status: ").append(luaSt.status).append(" (").append(luaSt.module).append(")\n");
-                if (luaSt.blockedItems.isEmpty()) {
-                    if (luaSt.blocked > 0 && luaSt.lastBlocked != null && !"none".equals(luaSt.lastBlocked)) {
-                        sb.append("• ").append(luaSt.lastBlocked).append(" (").append(luaSt.blocked).append(" blocked)\n");
-                    } else {
-                        sb.append("No blocked Lua NetUtil packets recorded yet.\n");
-                    }
-                } else {
-                    for (String item : luaSt.blockedItems) sb.append("• ").append(item).append('\n');
-                }
-                sb.append("Allowed Lua Packets: ").append(luaSt.allowed).append('\n');
-            }
+            sb.append("Allowed Packets: ").append(l4Allowed).append('\n');
 
             final String msg = sb.toString();
             runOnUiThread(() -> {
@@ -1093,7 +775,7 @@ public class MainActivity extends AppCompatActivity {
                 refreshUnifiedShieldCard();
                 AppUpdater.showStyledBlockedActivityDialog(
                         this,
-                        totalBlocked,
+                        l4Blocked,
                         msg,
                         this::showShieldBlockedDialog,
                         () -> {
@@ -1325,8 +1007,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showLiveSocketsDialog() {
-        if (!hasRoot && selectedMode != CryonexConfig.MODE_ROOT) {
-            AppUpdater.showBanner(this, "Live Socket Monitor requires Root mode", AppUpdater.BANNER_INFO);
+        if (!hasRoot) {
+            AppUpdater.showBanner(this, "Root access required for Live Sockets", AppUpdater.BANNER_INFO);
             return;
         }
         final String pkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
@@ -1375,10 +1057,9 @@ public class MainActivity extends AppCompatActivity {
     private void showEnvHealthDialog() {
         final String pkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
         final String label = CryonexConfig.getGameLabel(selectedGame);
-        final boolean isRoot = (selectedMode == CryonexConfig.MODE_ROOT);
         new Thread(() -> {
             final List<RootShieldToolkit.HealthRow> rows =
-                    RootShieldToolkit.runStructuredHealthCheck(this, pkg, isRoot);
+                    RootShieldToolkit.runStructuredHealthCheck(this, pkg, true);
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 AppUpdater.showStyledHealthDialog(
@@ -1386,7 +1067,7 @@ public class MainActivity extends AppCompatActivity {
                         label,
                         rows,
                         this::runCleanLogsAsync,
-                        isRoot ? this::runCleanTempAsync : null);
+                        this::runCleanTempAsync);
             });
         }).start();
     }
@@ -1420,296 +1101,6 @@ public class MainActivity extends AppCompatActivity {
         if (RootIptablesFirewall.isRunning.get()) {
             applyRootIptablesFirewallAsync(false);
         }
-        if (CryonexFirewallService.isRunning) {
-            Intent i = new Intent(this, CryonexFirewallService.class);
-            i.setAction(CryonexFirewallService.ACTION_RELOAD_RULES);
-            startService(i);
-        }
-    }
-
-    private void syncPacketShieldConfigAll(boolean enabled, boolean applyWrapToggle) {
-        PacketShieldStore.syncNativeConfig(this, enabled);
-        if (selectedMode == CryonexConfig.MODE_ROOT) {
-            final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
-            new Thread(() -> {
-                if (enabled) {
-                    if (applyWrapToggle) {
-                        RootPacketShield.arm(this, gamePkg);
-                    } else {
-                        RootPacketShield.syncRootConfig(this, true);
-                    }
-                } else {
-                    RootPacketShield.syncRootConfig(this, false);
-                    if (applyWrapToggle) {
-                        RootPacketShield.disarm(gamePkg);
-                    }
-                }
-                runOnUiThread(() -> {
-                    if (!isFinishing() && !isDestroyed()) refreshUnifiedShieldCard();
-                });
-            }).start();
-        }
-    }
-
-    private void showPacketShieldRulesDialog() {
-        final List<String> rules = PacketShieldStore.loadRules(this);
-        final String[] items = new String[rules.size()];
-        for (int i = 0; i < rules.size(); i++) {
-            items[i] = "BLOCK  " + rules.get(i);
-        }
-        String modeTag = PacketShieldStore.isExactMatch(this) ? "EXACT" : "CONTAINS";
-        new AlertDialog.Builder(this)
-                .setTitle("Layer-7 Lua Packet Rules (" + modeTag + ")")
-                .setItems(items, (d, which) -> new AlertDialog.Builder(this)
-                        .setTitle("Remove Packet Rule?")
-                        .setMessage("Remove blocked packet pattern '" + rules.get(which) + "'?")
-                        .setPositiveButton("Delete", (d2, w2) -> {
-                            PacketShieldStore.removeRuleAt(this, which);
-                            syncPacketShieldConfigAll(CryonexConfig.packetShieldEnabled, false);
-                            refreshPacketShieldCard();
-                        })
-                        .setNegativeButton("Cancel", null)
-                        .show())
-                .setPositiveButton("Add Packet", (d, w) -> showAddPacketRuleDialog())
-                .setNeutralButton("Options / RVA", (d, w) -> showPacketShieldOptionsDialog())
-                .setNegativeButton("Close", null)
-                .show();
-    }
-
-    private void showAddPacketRuleDialog() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        int pad = Math.round(18 * getResources().getDisplayMetrics().density);
-        box.setPadding(pad, pad / 2, pad, 0);
-
-        EditText etName = new EditText(this);
-        etName.setHint("Packet name (e.g. TssSdkReport)");
-        etName.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        box.addView(etName);
-
-        new AlertDialog.Builder(this)
-                .setTitle("Block Lua NetUtil Packet")
-                .setView(box)
-                .setPositiveButton("Save", (d, w) -> {
-                    String name = etName.getText().toString().trim();
-                    if (name.isEmpty()) {
-                        Toast.makeText(this, "Enter a non-empty packet name", Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    PacketShieldStore.addRule(this, name);
-                    syncPacketShieldConfigAll(CryonexConfig.packetShieldEnabled, false);
-                    refreshPacketShieldCard();
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    private void showPacketShieldOptionsDialog() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        int pad = Math.round(18 * getResources().getDisplayMetrics().density);
-        box.setPadding(pad, pad / 2, pad, 0);
-
-        final Switch swExact = new Switch(this);
-        swExact.setText("Exact packet-name match (off = substring)");
-        swExact.setChecked(PacketShieldStore.isExactMatch(this));
-        box.addView(swExact);
-
-        TextView tvHint = new TextView(this);
-        tvHint.setText("\nOptional RVA overrides (for stripped libUE4.so):\n"
-                + "rva_lua_loadbufferx=0x...\n"
-                + "rva_lua_pcallk=0x...\n"
-                + "rva_lua_pushcclosure=0x...\n"
-                + "rva_lua_tolstring=0x...");
-        tvHint.setTextSize(11f);
-        box.addView(tvHint);
-
-        final EditText etRva = new EditText(this);
-        etRva.setHint("key=0xOFFSET (one per line, optional)");
-        etRva.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        etRva.setMinLines(3);
-        etRva.setMaxLines(8);
-        etRva.setText(PacketShieldStore.getRvaOverrides(this));
-        box.addView(etRva);
-
-        new AlertDialog.Builder(this)
-                .setTitle("Lua Packet Shield Options")
-                .setView(box)
-                .setPositiveButton("Save", (d, w) -> {
-                    PacketShieldStore.setExactMatch(this, swExact.isChecked());
-                    PacketShieldStore.setRvaOverrides(this, etRva.getText().toString());
-                    syncPacketShieldConfigAll(CryonexConfig.packetShieldEnabled, false);
-                    refreshPacketShieldCard();
-                    Toast.makeText(this, "Packet Shield config synced", Toast.LENGTH_SHORT).show();
-                })
-                .setNeutralButton("Reset Defaults", (d, w) -> {
-                    PacketShieldStore.resetDefaults(this);
-                    PacketShieldStore.setExactMatch(this, false);
-                    PacketShieldStore.setRvaOverrides(this, "");
-                    syncPacketShieldConfigAll(CryonexConfig.packetShieldEnabled, false);
-                    refreshPacketShieldCard();
-                    Toast.makeText(this, "Default Layer-7 packet rules restored", Toast.LENGTH_SHORT).show();
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    private void runOffsetDumperAsync() {
-        if (selectedMode == CryonexConfig.MODE_ROOT && !hasRoot) {
-            showRootDialog();
-            return;
-        }
-        final String assetName = resolveDaemonAssetName();
-        File candidate = new File(getFilesDir(), assetName);
-        if (!candidate.exists() || candidate.length() < 1024) {
-            String nativeDir = getApplicationInfo().nativeLibraryDir;
-            if (nativeDir != null) {
-                File f64 = new File(nativeDir, selected64 ? "libsock64.so" : "libsock.so");
-                if (f64.exists()) candidate = f64;
-            }
-        }
-        if (!candidate.exists()) {
-            Toast.makeText(this, "Engine binary not found — tap SYNC ENGINE first.", Toast.LENGTH_LONG).show();
-            return;
-        }
-        final String binPath = candidate.getAbsolutePath();
-        final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
-        final int gameId = selectedGame;
-        final boolean useRoot = (selectedMode == CryonexConfig.MODE_ROOT) || hasRoot;
-
-        // Sleek Cyber-Dark animated progress modal (matching Cryonex OTA updater style)
-        final AppUpdater.StyledProgressHandle prog = AppUpdater.showStyledProgressDialog(
-                this,
-                "Cryonex Game Sync",
-                CryonexConfig.getGameLabel(selectedGame),
-                "Checking game version, please wait...",
-                false,
-                null);
-
-        new Thread(() -> {
-            StringBuilder sb = new StringBuilder();
-            Process p = null;
-            try {
-                if (useRoot) {
-                    String cmd = "'" + binPath.replace("'", "'\"'\"'") + "' --dump-offsets --game "
-                            + gameId + " --pkg '" + gamePkg.replace("'", "'\"'\"'") + "' 2>&1";
-                    p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
-                } else {
-                    p = Runtime.getRuntime().exec(new String[]{
-                            binPath, "--dump-offsets", "--game", String.valueOf(gameId), "--pkg", gamePkg
-                    });
-                }
-                try (java.io.BufferedReader br = new java.io.BufferedReader(
-                        new java.io.InputStreamReader(p.getInputStream()))) {
-                    String line;
-                    while ((line = br.readLine()) != null) {
-                        sb.append(line).append('\n');
-                    }
-                }
-                p.waitFor();
-            } catch (Throwable ignored) {
-            } finally {
-                if (p != null) {
-                    try { p.destroy(); } catch (Throwable ignored) {}
-                }
-            }
-
-            final String report = sb.toString();
-            StringBuilder rvaLines = new StringBuilder();
-            String parsedPkg = gamePkg;
-            String parsedGe = "", parsedGo = "", parsedGn = "";
-            for (String line : report.split("\n")) {
-                String t = line.trim();
-                if (t.startsWith("rva_lua_")) {
-                    if (rvaLines.length() > 0) rvaLines.append('\n');
-                    rvaLines.append(t);
-                } else if (t.startsWith("CX_OFFSET_PKG=")) {
-                    parsedPkg = t.substring("CX_OFFSET_PKG=".length()).trim();
-                } else if (t.startsWith("CX_OFFSET_GENGINE=")) {
-                    parsedGe = t.substring("CX_OFFSET_GENGINE=".length()).trim();
-                } else if (t.startsWith("CX_OFFSET_GOBJECTS=")) {
-                    parsedGo = t.substring("CX_OFFSET_GOBJECTS=".length()).trim();
-                } else if (t.startsWith("CX_OFFSET_GNAMES=")) {
-                    parsedGn = t.substring("CX_OFFSET_GNAMES=".length()).trim();
-                }
-            }
-
-            final boolean dumpOk = !parsedGe.isEmpty() && !"0x00000000".equalsIgnoreCase(parsedGe)
-                    && !parsedGo.isEmpty() && !"0x00000000".equalsIgnoreCase(parsedGo)
-                    && !parsedGn.isEmpty() && !"0x00000000".equalsIgnoreCase(parsedGn);
-
-            if (!dumpOk) {
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    prog.dismissSafe();
-                    AppUpdater.showStyledMessageDialog(
-                            this,
-                            "Game Not Detected",
-                            "Launch the game first (Lobby or Training Ground) and try again.",
-                            false);
-                });
-                return;
-            }
-
-            final String detectedRvas = rvaLines.toString();
-            if (!detectedRvas.isEmpty()) {
-                PacketShieldStore.setRvaOverrides(this, detectedRvas);
-                syncPacketShieldConfigAll(CryonexConfig.packetShieldEnabled, false);
-            }
-
-            String pkgVer = "unknown";
-            try {
-                PackageInfo pi = getPackageManager().getPackageInfo(parsedPkg, 0);
-                if (pi != null && pi.versionName != null) pkgVer = pi.versionName;
-            } catch (Throwable ignored) {}
-            final String fPkg = parsedPkg;
-            final String fVer = pkgVer;
-            final String fAbi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0)
-                    ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
-            final String fGe = parsedGe;
-            final String fGo = parsedGo;
-            final String fGn = parsedGn;
-
-            // Show "New version ready to play, please wait..." with animated glowing progress bar while uploading
-            final java.util.concurrent.atomic.AtomicBoolean uploadDone = new java.util.concurrent.atomic.AtomicBoolean(false);
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                prog.titleView.setText("New Version Ready to Play");
-                prog.subtitleView.setText("New version ready to play, please wait...");
-                prog.setSmoothProgress(15);
-            });
-
-            Thread ticker = new Thread(() -> {
-                int pct = 15;
-                while (!uploadDone.get() && pct < 92) {
-                    try { Thread.sleep(160L); } catch (InterruptedException ignored) { break; }
-                    pct = Math.min(92, pct + 7);
-                    final int cur = pct;
-                    runOnUiThread(() -> {
-                        if (!isFinishing() && !isDestroyed() && prog.dialog.isShowing()) {
-                            prog.setSmoothProgress(cur);
-                        }
-                    });
-                }
-            });
-            ticker.start();
-
-            AuthManager.submitOffsetsToGitHub(this, fPkg, fVer, fAbi, fGe, fGo, fGn, detectedRvas, report);
-            uploadDone.set(true);
-            try { ticker.join(400L); } catch (InterruptedException ignored) {}
-
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                prog.setSmoothProgress(100);
-                prog.dismissSafe();
-                refreshUnifiedShieldCard();
-                AppUpdater.showStyledMessageDialog(
-                        this,
-                        "Ready to Play",
-                        "New version ready to play!",
-                        true);
-            });
-        }).start();
     }
 
     private void startFloatServices(boolean autoStartOverlay) {
@@ -1732,35 +1123,11 @@ public class MainActivity extends AppCompatActivity {
         txtServiceBadge.postDelayed(this::refreshServiceBadge, 200L);
     }
 
-    private void applyModeUi(int mode, boolean showPopupIfDenied) {
-        if (mode == CryonexConfig.MODE_VM) {
-            btnStart.setText("LAUNCH PUBG");
-            txtRoot.setText("Non-Root Space");
-            txtRoot.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
-            txtModeHint.setText("Launches selected PUBG client inside Cryonex Virtual Space with ESP overlay, Lua Packet Shield & TCP Firewall.");
-        } else {
-            btnStart.setText("START CRYONEX V" + BuildConfig.VERSION_NAME);
-            txtModeHint.setText("Direct Root mode (Magisk/KSU/APatch): kernel iptables firewall, LD_PRELOAD Lua Packet Shield, uinput touch & live offset dumper.");
-            refreshRootStatus(showPopupIfDenied);
-        }
-        refreshFirewallCard();
-        refreshPacketShieldCard();
-    }
-
-    private void showNonRootGuideDialog() {
-        new AlertDialog.Builder(this)
-                .setTitle("Non-Root Virtual Space & Firewall Guide")
-                .setMessage(
-                        "1. Built-in Virtual Space (ARM64 / ARMv7):\n" +
-                        "   • Select VM / Non-Root Mode.\n" +
-                        "   • Tap CLONE GAME (or LAUNCH IN SPACE) to clone your installed target client (Global, FLASH, KR, BGMI, VN, TW) into Cryonex's isolated sandbox container.\n" +
-                        "   • Toggle TCP PORT FIREWALL (VPN) to enforce pre-loaded WiFi + Mobile TCP rules (ALLOW: 17500, 430, 1999, 0 | DENY: 600, 8085, 8086, 9999, 0).\n\n" +
-                        "2. Alternative — 64-Bit Android VM (Virtual Master / VPhoneGaga):\n" +
-                        "   • If your device OEM blocks userspace containers, run Cryonex inside a 64-bit Android VM with Root Mode enabled.\n\n" +
-                        "3. Rooted PC Emulator (MuMu 12 / LDPlayer 9 / AVD):\n" +
-                        "   • Cryonex ships x86_64 binaries for direct desktop testing.")
-                .setPositiveButton("Got It", null)
-                .show();
+    private void applyRootModeUi(boolean showPopupIfDenied) {
+        btnStart.setText("START CRYONEX V" + BuildConfig.VERSION_NAME);
+        txtModeHint.setText("Direct Root mode (Magisk / KernelSU / APatch): kernel L3-L7 Shield, uinput touch & floating menu sync.");
+        refreshRootStatus(showPopupIfDenied);
+        refreshUnifiedShieldCard();
     }
 
     private void downloadDaemonFromServer() {
@@ -1814,7 +1181,7 @@ public class MainActivity extends AppCompatActivity {
         new Thread(() -> {
             boolean granted = checkRoot();
             runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed() || selectedMode != CryonexConfig.MODE_ROOT) return;
+                if (isFinishing() || isDestroyed()) return;
                 hasRoot = granted;
                 if (hasRoot) {
                     txtRoot.setText("ROOT GRANTED");
@@ -1832,12 +1199,10 @@ public class MainActivity extends AppCompatActivity {
 
     private void showRootDialog() {
         new AlertDialog.Builder(this)
-                .setTitle("Root Access Required for Root Mode")
-                .setMessage("Root Mode requires su permission (Magisk, KernelSU, APatch, or rooted emulator).\n\n" +
-                        "No root? Tap 'Non-Root Guide' for stable Android VM options.")
+                .setTitle("Root Access Required")
+                .setMessage("Cryonex requires root (su) permission via Magisk, KernelSU, APatch, or a rooted emulator.")
                 .setCancelable(true)
                 .setPositiveButton("Retry Root", (d, w) -> refreshRootStatus(true))
-                .setNeutralButton("Non-Root Guide", (d, w) -> showNonRootGuideDialog())
                 .setNegativeButton("Cancel", null)
                 .show();
     }

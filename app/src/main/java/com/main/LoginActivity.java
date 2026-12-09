@@ -1,14 +1,32 @@
 package com.main;
 
+import android.animation.AnimatorSet;
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.Outline;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.CountDownTimer;
+import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewOutlineProvider;
+import android.view.animation.AccelerateDecelerateInterpolator;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
+import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -25,10 +43,13 @@ public class LoginActivity extends AppCompatActivity {
     private boolean isRegisterMode = false;
     private boolean otpSent = false;
     private boolean serverOtpRequired = true;
+    private boolean passwordVisible = false;
 
     private LinearLayout cardAuthForm;
     private LinearLayout cardExpired;
     private LinearLayout layoutOtpSection;
+    private LinearLayout boxEmailInput;
+    private LinearLayout boxPasswordInput;
     private TextView tabSignIn;
     private TextView tabRegister;
     private TextView txtDeviceHintBanner;
@@ -38,6 +59,8 @@ public class LoginActivity extends AppCompatActivity {
     private EditText etEmail;
     private EditText etPassword;
     private EditText etOtpCode;
+    private ImageView btnTogglePassword;
+    private CheckBox cbRememberEmail;
     private TextView txtAuthError;
     private AppCompatButton btnAuthSubmit;
     private AppCompatButton btnResendOtp;
@@ -51,6 +74,8 @@ public class LoginActivity extends AppCompatActivity {
     private String detectedHintEmail = "";
     private String detectedHintMessage = "";
     private CountDownTimer resendTimer = null;
+    private ObjectAnimator dotPulseAnim = null;
+    private AnimatorSet logoPulseAnim = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -59,12 +84,32 @@ public class LoginActivity extends AppCompatActivity {
 
         TextView txtLoginTitle = findViewById(R.id.txtLoginTitle);
         if (txtLoginTitle != null) {
-            txtLoginTitle.setText("CRYONEX V" + BuildConfig.VERSION_NAME);
+            String left = "CRYONEX ";
+            String right = "V" + BuildConfig.VERSION_NAME;
+            SpannableString ss = new SpannableString(left + right);
+            ss.setSpan(new ForegroundColorSpan(Color.parseColor("#FFF8FAFC")),
+                    0, left.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            ss.setSpan(new ForegroundColorSpan(Color.parseColor("#FFF43F5E")),
+                    left.length(), left.length() + right.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            txtLoginTitle.setText(ss);
+        }
+
+        ImageView imgLoginLogo = findViewById(R.id.imgLoginLogo);
+        if (imgLoginLogo != null) {
+            imgLoginLogo.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setOval(0, 0, view.getWidth(), view.getHeight());
+                }
+            });
+            imgLoginLogo.setClipToOutline(true);
         }
 
         cardAuthForm = findViewById(R.id.cardAuthForm);
         cardExpired = findViewById(R.id.cardExpired);
         layoutOtpSection = findViewById(R.id.layoutOtpSection);
+        boxEmailInput = findViewById(R.id.boxEmailInput);
+        boxPasswordInput = findViewById(R.id.boxPasswordInput);
         tabSignIn = findViewById(R.id.tabSignIn);
         tabRegister = findViewById(R.id.tabRegister);
         txtDeviceHintBanner = findViewById(R.id.txtDeviceHintBanner);
@@ -74,10 +119,16 @@ public class LoginActivity extends AppCompatActivity {
         etEmail = findViewById(R.id.etEmail);
         etPassword = findViewById(R.id.etPassword);
         etOtpCode = findViewById(R.id.etOtpCode);
+        btnTogglePassword = findViewById(R.id.btnTogglePassword);
+        cbRememberEmail = findViewById(R.id.cbRememberEmail);
+        TextView btnForgotHint = findViewById(R.id.btnForgotHint);
         txtAuthError = findViewById(R.id.txtAuthError);
         btnAuthSubmit = findViewById(R.id.btnAuthSubmit);
         btnResendOtp = findViewById(R.id.btnResendOtp);
         authProgress = findViewById(R.id.authProgress);
+
+        LinearLayout btnLoginTelegram = findViewById(R.id.btnLoginTelegram);
+        LinearLayout btnBuyKey = findViewById(R.id.btnBuyKey);
 
         txtExpiredTitle = findViewById(R.id.txtExpiredTitle);
         txtExpiredDesc = findViewById(R.id.txtExpiredDesc);
@@ -91,9 +142,51 @@ public class LoginActivity extends AppCompatActivity {
         String devId = DeviceIdHelper.getDeviceId(this);
         txtDeviceIdFoot.setText("Device ID: " + devId.substring(0, Math.min(16, devId.length())).toUpperCase());
 
-        String savedEmail = AuthManager.getSavedEmail(this);
+        SharedPreferences uiPrefs = getSharedPreferences("cryonex_prefs", MODE_PRIVATE);
+        boolean remember = uiPrefs.getBoolean("rememberEmail", true);
+        if (cbRememberEmail != null) {
+            cbRememberEmail.setChecked(remember);
+            cbRememberEmail.setOnCheckedChangeListener((b, isChecked) -> {
+                uiPrefs.edit().putBoolean("rememberEmail", isChecked).apply();
+                if (!isChecked) {
+                    uiPrefs.edit().remove("rememberedEmailText").apply();
+                }
+            });
+        }
+
+        String savedEmail = remember ? AuthManager.getSavedEmail(this) : "";
+        if (savedEmail.isEmpty() && remember) {
+            savedEmail = uiPrefs.getString("rememberedEmailText", "");
+        }
         if (!savedEmail.isEmpty()) {
             etEmail.setText(savedEmail);
+        }
+
+        if (btnTogglePassword != null) {
+            btnTogglePassword.setOnClickListener(v -> togglePasswordVisibility());
+        }
+
+        bindInputFocusHighlight(etEmail, boxEmailInput);
+        bindInputFocusHighlight(etPassword, boxPasswordInput);
+        attachPressScale(btnAuthSubmit);
+
+        if (btnForgotHint != null) {
+            btnForgotHint.setOnClickListener(v -> {
+                Toast.makeText(this, "Contact @CryonexPubg on Telegram for password or license recovery.", Toast.LENGTH_LONG).show();
+                openTelegramChannel();
+            });
+        }
+
+        if (btnLoginTelegram != null) {
+            attachPressScale(btnLoginTelegram);
+            btnLoginTelegram.setOnClickListener(v -> openTelegramChannel());
+        }
+        if (btnBuyKey != null) {
+            attachPressScale(btnBuyKey);
+            btnBuyKey.setOnClickListener(v -> {
+                Toast.makeText(this, "Plans: 1D / 3D / 7D / 30D via @CryonexPubg", Toast.LENGTH_SHORT).show();
+                openTelegramChannel();
+            });
         }
 
         tabSignIn.setOnClickListener(v -> setMode(false));
@@ -111,13 +204,7 @@ public class LoginActivity extends AppCompatActivity {
             }
         });
 
-        btnBuyTelegram.setOnClickListener(v -> {
-            try {
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(SplashActivity.safeTelegramUrl())));
-            } catch (Exception e) {
-                Toast.makeText(this, "Telegram: https://t.me/CryonexPubg", Toast.LENGTH_LONG).show();
-            }
-        });
+        btnBuyTelegram.setOnClickListener(v -> openTelegramChannel());
 
         btnCopyEmail.setOnClickListener(v -> {
             String em = !lastExpiredEmail.isEmpty() ? lastExpiredEmail : etEmail.getText().toString().trim();
@@ -139,6 +226,7 @@ public class LoginActivity extends AppCompatActivity {
         });
 
         setMode(false);
+        startIntroAnimations();
 
         // Always check device trial status in background (persists even after app uninstall/reinstall)
         checkDeviceHintInBackground();
@@ -150,10 +238,108 @@ public class LoginActivity extends AppCompatActivity {
         }
     }
 
+    private void openTelegramChannel() {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(SplashActivity.safeTelegramUrl())));
+        } catch (Exception e) {
+            Toast.makeText(this, "Telegram: https://t.me/CryonexPubg", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void togglePasswordVisibility() {
+        passwordVisible = !passwordVisible;
+        int sel = etPassword.getSelectionStart();
+        if (passwordVisible) {
+            etPassword.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+            btnTogglePassword.setImageResource(R.drawable.ic_eye_closed);
+        } else {
+            etPassword.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            btnTogglePassword.setImageResource(R.drawable.ic_eye_open);
+        }
+        if (sel >= 0) {
+            etPassword.setSelection(Math.min(sel, etPassword.getText().length()));
+        }
+    }
+
+    private void bindInputFocusHighlight(EditText editText, LinearLayout container) {
+        if (editText == null || container == null) return;
+        editText.setOnFocusChangeListener((v, hasFocus) -> {
+            container.setSelected(hasFocus);
+            container.animate()
+                    .scaleX(hasFocus ? 1.012f : 1.0f)
+                    .scaleY(hasFocus ? 1.012f : 1.0f)
+                    .setDuration(140L)
+                    .start();
+        });
+    }
+
+    private void attachPressScale(View target) {
+        if (target == null) return;
+        target.setOnTouchListener((v, event) -> {
+            if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                v.animate().scaleX(0.97f).scaleY(0.97f).setDuration(90L).start();
+            } else if (event.getAction() == MotionEvent.ACTION_UP || event.getAction() == MotionEvent.ACTION_CANCEL) {
+                v.animate().scaleX(1.0f).scaleY(1.0f).setDuration(120L).start();
+            }
+            return false;
+        });
+    }
+
+    private void startIntroAnimations() {
+        if (cardAuthForm != null) {
+            cardAuthForm.setAlpha(0f);
+            cardAuthForm.setTranslationY(40f);
+            cardAuthForm.setScaleX(0.96f);
+            cardAuthForm.setScaleY(0.96f);
+            cardAuthForm.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(520L)
+                    .setInterpolator(new DecelerateInterpolator(1.6f))
+                    .start();
+        }
+
+        View dot = findViewById(R.id.dotEncryptedPulse);
+        if (dot != null) {
+            dotPulseAnim = ObjectAnimator.ofFloat(dot, "alpha", 1f, 0.25f);
+            dotPulseAnim.setDuration(1100L);
+            dotPulseAnim.setRepeatCount(ValueAnimator.INFINITE);
+            dotPulseAnim.setRepeatMode(ValueAnimator.REVERSE);
+            dotPulseAnim.setInterpolator(new AccelerateDecelerateInterpolator());
+            dotPulseAnim.start();
+        }
+
+        FrameLayout halo = findViewById(R.id.logoHaloWrap);
+        if (halo != null) {
+            ObjectAnimator sx = ObjectAnimator.ofFloat(halo, "scaleX", 1f, 1.055f);
+            ObjectAnimator sy = ObjectAnimator.ofFloat(halo, "scaleY", 1f, 1.055f);
+            sx.setDuration(2200L);
+            sy.setDuration(2200L);
+            sx.setRepeatCount(ValueAnimator.INFINITE);
+            sy.setRepeatCount(ValueAnimator.INFINITE);
+            sx.setRepeatMode(ValueAnimator.REVERSE);
+            sy.setRepeatMode(ValueAnimator.REVERSE);
+            logoPulseAnim = new AnimatorSet();
+            logoPulseAnim.playTogether(sx, sy);
+            logoPulseAnim.setInterpolator(new AccelerateDecelerateInterpolator());
+            logoPulseAnim.start();
+        }
+    }
+
     @Override
     protected void onDestroy() {
         super.onDestroy();
         cancelResendTimer();
+        if (dotPulseAnim != null) {
+            dotPulseAnim.cancel();
+            dotPulseAnim = null;
+        }
+        if (logoPulseAnim != null) {
+            logoPulseAnim.cancel();
+            logoPulseAnim = null;
+        }
     }
 
     private void cancelResendTimer() {
@@ -189,7 +375,7 @@ public class LoginActivity extends AppCompatActivity {
         btnResendOtp.setEnabled(true);
         btnResendOtp.setText("RESEND");
         if (isRegisterMode) {
-            btnAuthSubmit.setText(serverOtpRequired ? "SEND VERIFICATION CODE" : "CREATE ACCOUNT & START 7D TRIAL");
+            btnAuthSubmit.setText(serverOtpRequired ? "Send Verification Code  →" : "Create Account & Start 7D Trial  →");
         }
     }
 
@@ -215,7 +401,7 @@ public class LoginActivity extends AppCompatActivity {
                 if (st.ok) {
                     serverOtpRequired = st.otpRequired;
                     if (isRegisterMode && !otpSent) {
-                        btnAuthSubmit.setText(serverOtpRequired ? "SEND VERIFICATION CODE" : "CREATE ACCOUNT & START 7D TRIAL");
+                        btnAuthSubmit.setText(serverOtpRequired ? "Send Verification Code  →" : "Create Account & Start 7D Trial  →");
                     }
                     if (st.trialActiveHint && !st.hintMessage.isEmpty()) {
                         applyDeviceHintBanner(st.hintEmail, st.hintMessage, true);
@@ -231,35 +417,42 @@ public class LoginActivity extends AppCompatActivity {
         resetOtpStep();
         if (register) {
             tabRegister.setBackgroundResource(R.drawable.btn_primary);
-            tabRegister.setTextColor(ContextCompat.getColor(this, R.color.cx_bg));
-            tabSignIn.setBackgroundResource(R.drawable.btn_outline_cyan);
-            tabSignIn.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
+            tabRegister.setTextColor(ContextCompat.getColor(this, R.color.cx_white));
+            tabSignIn.setBackgroundColor(Color.TRANSPARENT);
+            tabSignIn.setTextColor(ContextCompat.getColor(this, R.color.cx_muted));
             txtTrialBanner.setVisibility(View.VISIBLE);
-            btnAuthSubmit.setText(serverOtpRequired ? "SEND VERIFICATION CODE" : "CREATE ACCOUNT & START 7D TRIAL");
+            btnAuthSubmit.setText(serverOtpRequired ? "Send Verification Code  →" : "Create Account & Start 7D Trial  →");
         } else {
             tabSignIn.setBackgroundResource(R.drawable.btn_primary);
-            tabSignIn.setTextColor(ContextCompat.getColor(this, R.color.cx_bg));
-            tabRegister.setBackgroundResource(R.drawable.btn_outline_cyan);
-            tabRegister.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
+            tabSignIn.setTextColor(ContextCompat.getColor(this, R.color.cx_white));
+            tabRegister.setBackgroundColor(Color.TRANSPARENT);
+            tabRegister.setTextColor(ContextCompat.getColor(this, R.color.cx_muted));
             txtTrialBanner.setVisibility(View.GONE);
-            btnAuthSubmit.setText("SIGN IN");
+            btnAuthSubmit.setText("Unlock Access  →");
         }
     }
 
     private void setBusy(boolean busy) {
         btnAuthSubmit.setEnabled(!busy);
+        btnAuthSubmit.setAlpha(busy ? 0.72f : 1.0f);
         authProgress.setVisibility(busy ? View.VISIBLE : View.GONE);
     }
 
     private void showError(String msg) {
         txtAuthError.setText(msg);
         txtAuthError.setVisibility(View.VISIBLE);
+        txtAuthError.setAlpha(0f);
+        txtAuthError.animate().alpha(1f).setDuration(180L).start();
     }
 
     private void showExpiredCard(AuthManager.AuthResult res) {
         lastExpiredEmail = !res.email.isEmpty() ? res.email : res.hintEmail;
         cardAuthForm.setVisibility(View.GONE);
         cardExpired.setVisibility(View.VISIBLE);
+        cardExpired.setAlpha(0f);
+        cardExpired.setTranslationY(24f);
+        cardExpired.animate().alpha(1f).translationY(0f).setDuration(320L)
+                .setInterpolator(new OvershootInterpolator(0.8f)).start();
         txtExpiredEmail.setText("Account: " + lastExpiredEmail);
         if (res.banned) {
             txtExpiredTitle.setText("ACCOUNT SUSPENDED");
@@ -321,15 +514,16 @@ public class LoginActivity extends AppCompatActivity {
                         applyDeviceHintBanner(res.hintEmail, res.hintMessage, false);
                     }
                     if (!res.otpRequired) {
-                        // Server has OTP disabled -> complete registration directly
                         completeRegistration(email, pass, "");
                         return;
                     }
                     otpSent = true;
                     etEmail.setEnabled(false);
                     layoutOtpSection.setVisibility(View.VISIBLE);
+                    layoutOtpSection.setAlpha(0f);
+                    layoutOtpSection.animate().alpha(1f).setDuration(240L).start();
                     txtOtpInfo.setText("6-digit code sent to " + email + " (check Inbox / Spam)");
-                    btnAuthSubmit.setText("VERIFY & CREATE ACCOUNT");
+                    btnAuthSubmit.setText("Verify & Create Account  →");
                     etOtpCode.requestFocus();
                     startResendCooldown();
                     Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
@@ -351,6 +545,7 @@ public class LoginActivity extends AppCompatActivity {
                 if (isFinishing() || isDestroyed()) return;
                 setBusy(false);
                 if (res.ok && AuthManager.isAuthorized()) {
+                    persistRememberedEmail(email);
                     Toast.makeText(this, res.message, Toast.LENGTH_SHORT).show();
                     proceedToDashboard();
                 } else if (res.expired || res.banned || res.trialAlreadyUsed) {
@@ -391,7 +586,6 @@ public class LoginActivity extends AppCompatActivity {
             return;
         }
 
-        // Sign In flow
         setBusy(true);
         txtAuthError.setVisibility(View.GONE);
         new Thread(() -> {
@@ -400,6 +594,7 @@ public class LoginActivity extends AppCompatActivity {
                 if (isFinishing() || isDestroyed()) return;
                 setBusy(false);
                 if (res.ok && AuthManager.isAuthorized()) {
+                    persistRememberedEmail(email);
                     Toast.makeText(this, res.message, Toast.LENGTH_SHORT).show();
                     proceedToDashboard();
                 } else if (res.expired || res.banned || res.trialAlreadyUsed) {
@@ -414,8 +609,18 @@ public class LoginActivity extends AppCompatActivity {
         }).start();
     }
 
+    private void persistRememberedEmail(String email) {
+        SharedPreferences uiPrefs = getSharedPreferences("cryonex_prefs", MODE_PRIVATE);
+        if (cbRememberEmail == null || cbRememberEmail.isChecked()) {
+            uiPrefs.edit().putString("rememberedEmailText", email).apply();
+        } else {
+            uiPrefs.edit().remove("rememberedEmailText").apply();
+        }
+    }
+
     private void proceedToDashboard() {
         startActivity(new Intent(LoginActivity.this, MainActivity.class));
+        overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
         finish();
     }
 }

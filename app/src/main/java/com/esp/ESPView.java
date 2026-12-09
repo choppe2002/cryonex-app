@@ -9,6 +9,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.os.SystemClock;
+import android.view.Choreographer;
 import android.view.Display;
 import android.view.View;
 
@@ -102,8 +103,44 @@ public class ESPView extends View {
     private final Paint radarFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint radarStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF pillRect = new RectF();
-    private final Path clipPath = new Path();
     private final Path radarConePath = new Path();
+    private final float[] lineBatch = new float[64];
+    private final float viewDensity;
+
+    // Cached static Mini-Radar background bitmap (rebuilt only when size/range/accent changes)
+    private Bitmap radarBgCache = null;
+    private int cachedRadarSizePx = 0;
+    private int cachedRadarRange = -1;
+    private int cachedRadarAccent = 0;
+
+    // VSync-locked Choreographer + dirty-frame sequence pacing (eliminates off-VSync stutter & redundant GPU passes)
+    private long lastDrawnSeq = -1L;
+    private long lastDrawTimeMs = 0L;
+    private boolean vsyncScheduled = false;
+    private final Choreographer.FrameCallback vsyncCallback = new Choreographer.FrameCallback() {
+        @Override
+        public void doFrame(long frameTimeNanos) {
+            vsyncScheduled = false;
+            if (!running) return;
+            long nowMs = SystemClock.uptimeMillis();
+            int fps = CryonexConfig.targetFps;
+            long minIntervalMs = (fps <= 35) ? 31L : (fps <= 65 ? 15L : 0L);
+            long curSeq = com.main.Overlay.safeGetFrameSeq();
+            boolean dirty = (curSeq != lastDrawnSeq) || (nowMs - lastDrawTimeMs >= 250L) || (activeCalibState != 0);
+            if (dirty && (nowMs - lastDrawTimeMs >= minIntervalMs)) {
+                lastDrawnSeq = curSeq;
+                lastDrawTimeMs = nowMs;
+                invalidate();
+            }
+            postVsync();
+        }
+    };
+
+    private void postVsync() {
+        if (!running || vsyncScheduled) return;
+        vsyncScheduled = true;
+        Choreographer.getInstance().postFrameCallback(vsyncCallback);
+    }
 
     // FPS tracking
     private int mFps = 0;
@@ -151,6 +188,7 @@ public class ESPView extends View {
     public ESPView(Context context) {
         super(context);
         CryonexConfig.load(context);
+        viewDensity = getResources().getDisplayMetrics().density;
 
         boxPaint.setStyle(Paint.Style.STROKE);
         skelPaint.setStyle(Paint.Style.STROKE);
@@ -194,8 +232,33 @@ public class ESPView extends View {
         radarStrokePaint.setStrokeWidth(1.6f);
     }
 
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        running = true;
+        lastDrawnSeq = -1L;
+        lastDrawTimeMs = 0L;
+        postVsync();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        shutdown();
+        super.onDetachedFromWindow();
+    }
+
     public void shutdown() {
         running = false;
+        if (vsyncScheduled) {
+            vsyncScheduled = false;
+            try {
+                Choreographer.getInstance().removeFrameCallback(vsyncCallback);
+            } catch (Throwable ignored) {}
+        }
+        if (radarBgCache != null) {
+            if (!radarBgCache.isRecycled()) radarBgCache.recycle();
+            radarBgCache = null;
+        }
     }
 
     private void resetFrameState() {
@@ -213,15 +276,8 @@ public class ESPView extends View {
     }
 
     private void scheduleNextFrame() {
-        if (!running) return;
-        int fps = CryonexConfig.targetFps;
-        if (fps <= 35) {
-            postInvalidateDelayed(33L);
-        } else if (fps <= 65) {
-            postInvalidateDelayed(18L);
-        } else {
-            postInvalidateOnAnimation();
-        }
+        // Paced exclusively via VSync-locked Choreographer + dirty-frame sequence check.
+        postVsync();
     }
 
     private void addRadarPoint(float rx, float ry, boolean isBot, boolean isVis) {
@@ -279,16 +335,16 @@ public class ESPView extends View {
         if (CryonexConfig.showFps) {
             sb.setLength(0);
             sb.append("CX V").append(com.cryonex.app.BuildConfig.VERSION_NAME).append("  •  ").append(mFps).append(" FPS");
-            String footer = sb.toString();
+            int len = sb.length();
             hudTextPaint.setTextSize(19f);
             hudTextPaint.setColor(COL_FOOTER_TEXT);
-            float tw = hudTextPaint.measureText(footer);
+            float tw = hudTextPaint.measureText(sb, 0, len);
             float fx = Math.max(18f, w * 0.018f);
             float fy = Math.min(h - 50f, h * 0.928f);
             pillRect.set(fx, fy, fx + tw + 26f, fy + 34f);
             canvas.drawRoundRect(pillRect, 10f, 10f, hudBgPaint);
             canvas.drawRoundRect(pillRect, 10f, 10f, hudBorderPaint);
-            canvas.drawText(footer, fx + 13f, fy + 23f, hudTextPaint);
+            canvas.drawText(sb, 0, len, fx + 13f, fy + 23f, hudTextPaint);
         }
 
         if (CryonexConfig.showCrosshair) {
@@ -317,47 +373,87 @@ public class ESPView extends View {
         }
     }
 
-    private void drawMiniRadar(Canvas canvas, float w, float h) {
-        if (!CryonexConfig.showRadar) return;
-        float density = getResources().getDisplayMetrics().density;
-        float size = Math.max(88f, Math.min(168f, CryonexConfig.radarSize)) * density;
-        float r = size * 0.5f;
-        float cx = Math.max(16f * density, w * 0.022f) + r;
-        float cy = Math.max(22f * density, h * 0.065f) + r;
-        float range = Math.max(50f, CryonexConfig.radarRange);
+    private void ensureRadarBgCache(int sizePx, int rangeInt, int accentCol) {
+        if (radarBgCache != null && !radarBgCache.isRecycled()
+                && cachedRadarSizePx == sizePx
+                && cachedRadarRange == rangeInt
+                && cachedRadarAccent == accentCol) {
+            return;
+        }
+        if (radarBgCache != null && !radarBgCache.isRecycled()) {
+            radarBgCache.recycle();
+        }
+        int pad = 4;
+        int bmpDim = sizePx + pad * 2;
+        Bitmap bmp = Bitmap.createBitmap(bmpDim, bmpDim, Bitmap.Config.ARGB_8888);
+        Canvas rc = new Canvas(bmp);
+        float r = sizePx * 0.5f;
+        float cx = bmpDim * 0.5f;
+        float cy = bmpDim * 0.5f;
 
-        // Background circle
         radarFillPaint.setColor(COL_RADAR_BG);
-        canvas.drawCircle(cx, cy, r, radarFillPaint);
+        rc.drawCircle(cx, cy, r, radarFillPaint);
 
-        // FOV cone (pointing up = forward)
         radarConePath.reset();
         radarConePath.moveTo(cx, cy);
         radarConePath.lineTo(cx - r * 0.62f, cy - r * 0.78f);
         radarConePath.lineTo(cx + r * 0.62f, cy - r * 0.78f);
         radarConePath.close();
         radarFillPaint.setColor(COL_RADAR_FOV);
-        canvas.drawPath(radarConePath, radarFillPaint);
+        rc.drawPath(radarConePath, radarFillPaint);
 
-        // Concentric rings + crosshairs
         radarStrokePaint.setColor(COL_RADAR_RING);
         radarStrokePaint.setStrokeWidth(1.2f);
-        canvas.drawCircle(cx, cy, r * 0.5f, radarStrokePaint);
-        canvas.drawLine(cx - r, cy, cx + r, cy, radarStrokePaint);
-        canvas.drawLine(cx, cy - r, cx, cy + r, radarStrokePaint);
+        rc.drawCircle(cx, cy, r * 0.5f, radarStrokePaint);
+        rc.drawLine(cx - r, cy, cx + r, cy, radarStrokePaint);
+        rc.drawLine(cx, cy - r, cx, cy + r, radarStrokePaint);
 
-        radarStrokePaint.setColor(CryonexConfig.colorAccent);
+        radarStrokePaint.setColor(accentCol);
         radarStrokePaint.setStrokeWidth(1.8f);
-        canvas.drawCircle(cx, cy, r, radarStrokePaint);
+        rc.drawCircle(cx, cy, r, radarStrokePaint);
+
+        radarFillPaint.setColor(Color.WHITE);
+        rc.drawCircle(cx, cy, 4.5f, radarFillPaint);
+
+        hudTextPaint.setTextSize(13f);
+        hudTextPaint.setColor(COL_HUD_SUBTEXT);
+        sb.setLength(0);
+        sb.append(rangeInt).append('m');
+        int rLen = sb.length();
+        float tw = hudTextPaint.measureText(sb, 0, rLen);
+        rc.drawText(sb, 0, rLen, cx - tw * 0.5f, cy + r - 6f, hudTextPaint);
+
+        radarBgCache = bmp;
+        cachedRadarSizePx = sizePx;
+        cachedRadarRange = rangeInt;
+        cachedRadarAccent = accentCol;
+    }
+
+    private void drawMiniRadar(Canvas canvas, float w, float h) {
+        if (!CryonexConfig.showRadar) return;
+        float size = Math.max(88f, Math.min(168f, CryonexConfig.radarSize)) * viewDensity;
+        int sizePx = Math.max(64, Math.round(size));
+        float r = sizePx * 0.5f;
+        float cx = Math.max(16f * viewDensity, w * 0.022f) + r;
+        float cy = Math.max(22f * viewDensity, h * 0.065f) + r;
+        float range = Math.max(50f, CryonexConfig.radarRange);
+
+        ensureRadarBgCache(sizePx, Math.round(range), CryonexConfig.colorAccent);
+        if (radarBgCache != null && !radarBgCache.isRecycled()) {
+            canvas.drawBitmap(radarBgCache, cx - radarBgCache.getWidth() * 0.5f,
+                    cy - radarBgCache.getHeight() * 0.5f, iconPaint);
+        }
 
         // Plot enemies & bots in player-heading-relative space (+rx = right, +ry = forward/up)
         float maxPlotR = r - 7f;
+        float maxPlotRSq = maxPlotR * maxPlotR;
+        float invRange = maxPlotR / range;
         for (int i = 0; i < radarCount; i++) {
-            float nx = (radarRelX[i] / range) * maxPlotR;
-            float ny = -(radarRelY[i] / range) * maxPlotR;
-            float d = (float) Math.sqrt(nx * nx + ny * ny);
-            if (d > maxPlotR) {
-                float sc = maxPlotR / d;
+            float nx = radarRelX[i] * invRange;
+            float ny = -radarRelY[i] * invRange;
+            float dSq = nx * nx + ny * ny;
+            if (dSq > maxPlotRSq) {
+                float sc = maxPlotR / (float) Math.sqrt(dSq);
                 nx *= sc;
                 ny *= sc;
             }
@@ -372,19 +468,6 @@ public class ESPView extends View {
             }
             canvas.drawCircle(px, py, radarIsBot[i] ? 4.2f : 5.2f, radarFillPaint);
         }
-
-        // Local player center marker
-        radarFillPaint.setColor(Color.WHITE);
-        canvas.drawCircle(cx, cy, 4.5f, radarFillPaint);
-
-        // Range label bottom-center
-        hudTextPaint.setTextSize(13f);
-        hudTextPaint.setColor(COL_HUD_SUBTEXT);
-        sb.setLength(0);
-        sb.append(Math.round(range)).append('m');
-        String rLbl = sb.toString();
-        float tw = hudTextPaint.measureText(rLbl);
-        canvas.drawText(rLbl, cx - tw * 0.5f, cy + r - 6f, hudTextPaint);
     }
 
     private void drawGrenadeDangerBanner(Canvas canvas, float cx, float topY) {
@@ -483,14 +566,16 @@ public class ESPView extends View {
             boxPaint.setStrokeWidth(strokeW);
             if (CryonexConfig.cornerBox) {
                 float cLen = Math.min(boxW, h) * 0.28f;
-                canvas.drawLine(left, top, left + cLen, top, boxPaint);
-                canvas.drawLine(left, top, left, top + cLen, boxPaint);
-                canvas.drawLine(right, top, right - cLen, top, boxPaint);
-                canvas.drawLine(right, top, right, top + cLen, boxPaint);
-                canvas.drawLine(left, bottom, left + cLen, bottom, boxPaint);
-                canvas.drawLine(left, bottom, left, bottom - cLen, boxPaint);
-                canvas.drawLine(right, bottom, right - cLen, bottom, boxPaint);
-                canvas.drawLine(right, bottom, right, bottom - cLen, boxPaint);
+                int n = 0;
+                lineBatch[n++] = left;  lineBatch[n++] = top;    lineBatch[n++] = left + cLen;  lineBatch[n++] = top;
+                lineBatch[n++] = left;  lineBatch[n++] = top;    lineBatch[n++] = left;         lineBatch[n++] = top + cLen;
+                lineBatch[n++] = right; lineBatch[n++] = top;    lineBatch[n++] = right - cLen; lineBatch[n++] = top;
+                lineBatch[n++] = right; lineBatch[n++] = top;    lineBatch[n++] = right;        lineBatch[n++] = top + cLen;
+                lineBatch[n++] = left;  lineBatch[n++] = bottom; lineBatch[n++] = left + cLen;  lineBatch[n++] = bottom;
+                lineBatch[n++] = left;  lineBatch[n++] = bottom; lineBatch[n++] = left;         lineBatch[n++] = bottom - cLen;
+                lineBatch[n++] = right; lineBatch[n++] = bottom; lineBatch[n++] = right - cLen; lineBatch[n++] = bottom;
+                lineBatch[n++] = right; lineBatch[n++] = bottom; lineBatch[n++] = right;        lineBatch[n++] = bottom - cLen;
+                canvas.drawLines(lineBatch, 0, n, boxPaint);
             } else {
                 canvas.drawRect(left, top, right, bottom, boxPaint);
             }
@@ -504,17 +589,23 @@ public class ESPView extends View {
                 float[] by = currentDrawPlayer.boneY;
                 int mask = currentDrawPlayer.boneMask;
                 float maxSeg = Math.max(120f, h * 0.95f);
+                float maxSegSq = maxSeg * maxSeg;
+                int n = 0;
                 for (int[] link : BONE_LINKS) {
                     int a = link[0], b = link[1];
                     if ((mask & (1 << a)) != 0 && (mask & (1 << b)) != 0) {
                         float ddx = bx[a] - bx[b];
                         float ddy = by[a] - by[b];
-                        float segLen = (float) Math.sqrt(ddx * ddx + ddy * ddy);
-                        if (segLen >= 0.5f && segLen <= maxSeg) {
-                            canvas.drawLine(bx[a], by[a], bx[b], by[b], skelPaint);
+                        float segSq = ddx * ddx + ddy * ddy;
+                        if (segSq >= 0.25f && segSq <= maxSegSq) {
+                            lineBatch[n++] = bx[a];
+                            lineBatch[n++] = by[a];
+                            lineBatch[n++] = bx[b];
+                            lineBatch[n++] = by[b];
                         }
                     }
                 }
+                if (n > 0) canvas.drawLines(lineBatch, 0, n, skelPaint);
             } else {
                 float headY = top + h * 0.11f;
                 float neckY = top + h * 0.20f;
@@ -523,14 +614,16 @@ public class ESPView extends View {
                 float shW = boxW * 0.34f;
                 float hipW = boxW * 0.20f;
                 float handY = top + h * 0.48f;
-                canvas.drawLine(x, headY, x, pelvisY, skelPaint);
-                canvas.drawLine(x - shW, neckY, x + shW, neckY, skelPaint);
-                canvas.drawLine(x - shW, neckY, x - shW * 1.15f, handY, skelPaint);
-                canvas.drawLine(x + shW, neckY, x + shW * 1.15f, handY, skelPaint);
-                canvas.drawLine(x, pelvisY, x - hipW, kneeY, skelPaint);
-                canvas.drawLine(x - hipW, kneeY, x - hipW * 1.1f, bottom, skelPaint);
-                canvas.drawLine(x, pelvisY, x + hipW, kneeY, skelPaint);
-                canvas.drawLine(x + hipW, kneeY, x + hipW * 1.1f, bottom, skelPaint);
+                int n = 0;
+                lineBatch[n++] = x;       lineBatch[n++] = headY;   lineBatch[n++] = x;              lineBatch[n++] = pelvisY;
+                lineBatch[n++] = x - shW; lineBatch[n++] = neckY;   lineBatch[n++] = x + shW;        lineBatch[n++] = neckY;
+                lineBatch[n++] = x - shW; lineBatch[n++] = neckY;   lineBatch[n++] = x - shW * 1.15f; lineBatch[n++] = handY;
+                lineBatch[n++] = x + shW; lineBatch[n++] = neckY;   lineBatch[n++] = x + shW * 1.15f; lineBatch[n++] = handY;
+                lineBatch[n++] = x;       lineBatch[n++] = pelvisY; lineBatch[n++] = x - hipW;       lineBatch[n++] = kneeY;
+                lineBatch[n++] = x - hipW; lineBatch[n++] = kneeY;  lineBatch[n++] = x - hipW * 1.1f; lineBatch[n++] = bottom;
+                lineBatch[n++] = x;       lineBatch[n++] = pelvisY; lineBatch[n++] = x + hipW;       lineBatch[n++] = kneeY;
+                lineBatch[n++] = x + hipW; lineBatch[n++] = kneeY;  lineBatch[n++] = x + hipW * 1.1f; lineBatch[n++] = bottom;
+                canvas.drawLines(lineBatch, 0, n, skelPaint);
             }
         }
 
@@ -627,9 +720,9 @@ public class ESPView extends View {
                 sb.append(" • ");
             }
             sb.append(Math.round(dist)).append('m');
-            String dTxt = sb.toString();
-            float tw = textPaint.measureText(dTxt);
-            drawCrispText(canvas, dTxt, x - tw * 0.5f, bottom + textSize + 3f, textPaint);
+            int dLen = sb.length();
+            float tw = textPaint.measureText(sb, 0, dLen);
+            drawCrispText(canvas, sb, 0, dLen, x - tw * 0.5f, bottom + textSize + 3f, textPaint);
         }
     }
 
@@ -902,7 +995,7 @@ public class ESPView extends View {
             if (status == 0) {
                 leftTxt = "PLY " + realPlayers;
             } else if (status == 1) {
-                leftTxt = "CLIENT LOCKED";
+                leftTxt = "SCAN OFFSETS FIRST";
             } else if (status == 2) {
                 leftTxt = "WAITING " + CryonexConfig.getGameLabel(CryonexConfig.gameVersion).toUpperCase();
             } else if (status == 3) {
@@ -1014,11 +1107,15 @@ public class ESPView extends View {
     }
 
     private static void drawCrispText(Canvas canvas, String text, float x, float y, Paint paint) {
+        drawCrispText(canvas, text, 0, text.length(), x, y, paint);
+    }
+
+    private static void drawCrispText(Canvas canvas, CharSequence text, int start, int end, float x, float y, Paint paint) {
         int orig = paint.getColor();
         paint.setColor(Color.BLACK);
-        canvas.drawText(text, x + 1.4f, y + 1.4f, paint);
+        canvas.drawText(text, start, end, x + 1.4f, y + 1.4f, paint);
         paint.setColor(orig);
-        canvas.drawText(text, x, y, paint);
+        canvas.drawText(text, start, end, x, y, paint);
     }
 
     public void DrawVehicle(Canvas canvas, String label, float dist, float x, float y,
@@ -1076,16 +1173,16 @@ public class ESPView extends View {
             }
             sb.setLength(0);
             sb.append(label != null ? label : "Item").append(' ').append(Math.round(dist)).append('m');
-            canvas.drawText(sb.toString(), textX, y, itemPaint);
+            canvas.drawText(sb, 0, sb.length(), textX, y, itemPaint);
         } else if (icon != null) {
             float ix = x - icon.getWidth() * 0.5f;
             float iy = y - icon.getHeight() * 0.5f;
             canvas.drawBitmap(icon, ix, iy, iconPaint);
             sb.setLength(0);
             sb.append(Math.round(dist)).append('m');
-            String dTxt = sb.toString();
-            float tw = itemPaint.measureText(dTxt);
-            canvas.drawText(dTxt, x - tw * 0.5f, iy + icon.getHeight() + 13f, itemPaint);
+            int dLen = sb.length();
+            float tw = itemPaint.measureText(sb, 0, dLen);
+            canvas.drawText(sb, 0, dLen, x - tw * 0.5f, iy + icon.getHeight() + 13f, itemPaint);
         }
     }
 

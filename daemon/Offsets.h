@@ -106,10 +106,12 @@ namespace Offsets {
     inline constexpr uintptr_t PlayerName        = 0x0960; // AUAECharacter::PlayerName (FString: TArray<wchar_t>)
     inline constexpr uintptr_t TeamID            = 0x09A8; // AUAECharacter::TeamID (int32)
     inline constexpr uintptr_t bIsAI             = 0x0A50; // AUAECharacter::bIsAI (bool)
-    inline constexpr uintptr_t bEnsure           = 0x0A69; // AUAECharacter::bEnsure (bool)
-    inline constexpr uintptr_t bMEnsure          = 0x0A6A; // AUAECharacter::bMEnsure (ML/Super Bot)
-    inline constexpr uintptr_t bRepEnsure        = 0x0A6B; // AUAECharacter::bRepEnsure (Replicated Bot)
-    inline constexpr uintptr_t bRepMEnsure       = 0x0A6C; // AUAECharacter::bRepMEnsure (Replicated ML Bot)
+    inline constexpr uintptr_t bIsMLAI           = 0x0A51; // AUAECharacter::bIsMLAI (Super / ML Bot)
+    inline constexpr uintptr_t bIsAIWithPet      = 0x0A52; // AUAECharacter::bIsAIWithPet (AI Bot with Pet)
+    inline constexpr uintptr_t bEnsure           = 0x0A69; // AUAECharacter::bEnsure (spawn/ensure flag — NOT exclusive to bots in v4.7.0)
+    inline constexpr uintptr_t bMEnsure          = 0x0A6A;
+    inline constexpr uintptr_t bRepEnsure        = 0x0A6B;
+    inline constexpr uintptr_t bRepMEnsure       = 0x0A6C;
     inline constexpr uintptr_t Health            = 0x0E70; // ASTExtraCharacter::Health (float)
     inline constexpr uintptr_t HealthMax         = 0x0E74; // ASTExtraCharacter::HealthMax (float)
     inline constexpr uintptr_t bDead             = 0x0E8C; // ASTExtraCharacter::bDead (bool)

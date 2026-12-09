@@ -24,20 +24,31 @@ public final class ShieldRulesStore {
     private static final String KEY_IPS_JSON = "blocked_ips_json";
     private static final String KEY_DOMAINS_JSON = "blocked_domains_json";
     private static final String KEY_REMOTE_VER = "remote_rules_ver";
+    private static final String KEY_DEFAULTS_VER = "defaults_ver";
+    private static final int DEFAULTS_VERSION = 2;
 
     // Reverse lookup cache (IP -> Domain) populated by DNS/SNI parsers and domain->IP resolver
     private static final ConcurrentHashMap<String, String> IP_TO_DOMAIN_CACHE = new ConcurrentHashMap<>();
 
-    // Safe default telemetry / crash-upload domains (never blocks login, matchmaking, or CDN)
+    // Safe default telemetry / crash-upload / analytics domains (never blocks login, matchmaking, voice, or CDN)
     public static final String[] DEFAULT_BLOCKED_DOMAINS = {
             "android.bugly.qq.com",
+            "crash.bugly.qq.com",
             "rqd.uu.qq.com",
             "crashsight.qq.com",
             "telemetry.crashsight.qq.com",
+            "crashsight.wetest.net",
+            "crash2.gcloud.qq.com",
             "beacon.qq.com",
-            "h.trace.qq.com",
             "otheve.beacon.qq.com",
-            "othstr.beacon.qq.com"
+            "othstr.beacon.qq.com",
+            "h.trace.qq.com",
+            "c.trace.qq.com",
+            "f.trace.qq.com",
+            "v.trace.qq.com",
+            "oth.eve.mdt.qq.com",
+            "logupload.gcloud.qq.com",
+            "analytics.m.qq.com"
     };
 
     public static final class CidrRule {
@@ -114,6 +125,7 @@ public final class ShieldRulesStore {
         if (!sp.contains(KEY_DOMAINS_JSON)) {
             List<String> defs = buildDefaultDomains();
             saveBlockedDomains(ctx, defs);
+            sp.edit().putInt(KEY_DEFAULTS_VER, DEFAULTS_VERSION).apply();
             return defs;
         }
         String raw = sp.getString(KEY_DOMAINS_JSON, "[]");
@@ -125,6 +137,14 @@ public final class ShieldRulesStore {
                 if (!s.isEmpty()) out.add(s);
             }
         } catch (Exception ignored) {}
+        int curDefVer = sp.getInt(KEY_DEFAULTS_VER, 1);
+        if (curDefVer < DEFAULTS_VERSION) {
+            Set<String> merged = new LinkedHashSet<>(out);
+            for (String d : DEFAULT_BLOCKED_DOMAINS) merged.add(d);
+            out = new ArrayList<>(merged);
+            saveBlockedDomains(ctx, out);
+            sp.edit().putInt(KEY_DEFAULTS_VER, DEFAULTS_VERSION).apply();
+        }
         return out;
     }
 
@@ -265,7 +285,7 @@ public final class ShieldRulesStore {
     public static List<String> resolveDomainsToIps(List<String> domains) {
         Set<String> resolved = new LinkedHashSet<>();
         if (domains == null || domains.isEmpty()) return new ArrayList<>();
-        int limit = Math.min(domains.size(), 24);
+        int limit = Math.min(domains.size(), 32);
         for (int i = 0; i < limit; i++) {
             String dom = domains.get(i);
             if (dom == null || dom.length() < 4) continue;
@@ -375,22 +395,7 @@ public final class ShieldRulesStore {
             if (!nextRules.isEmpty()) FirewallRuleStore.saveRules(ctx, nextRules);
         }
 
-        // 4. Layer-7 Lua blocked packet names
-        JSONArray luaArr = sr.optJSONArray("lua_packets");
-        if (luaArr != null && luaArr.length() > 0) {
-            Set<String> merged = new LinkedHashSet<>();
-            if (isCustom) merged.addAll(PacketShieldStore.loadRules(ctx));
-            for (int i = 0; i < luaArr.length(); i++) {
-                String pk = luaArr.optString(i, "").trim();
-                if (!pk.isEmpty()) merged.add(pk);
-            }
-            if (!merged.isEmpty()) {
-                PacketShieldStore.saveRules(ctx, new ArrayList<>(merged));
-                PacketShieldStore.syncNativeConfig(ctx, CryonexConfig.packetShieldEnabled);
-            }
-        }
-
-        // 5. Optional forced DoT / QUIC guard
+        // 4. Optional forced DoT / QUIC guard
         if (sr.optBoolean("force_dot_quic", false) && !CryonexConfig.shieldBlockDotQuic) {
             CryonexConfig.shieldBlockDotQuic = true;
             CryonexConfig.save(ctx);

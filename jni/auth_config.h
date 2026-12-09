@@ -7,7 +7,7 @@
 
 namespace AuthConfig {
 
-inline constexpr const char* RELEASE_TAG = "v1.6";
+inline constexpr const char* RELEASE_TAG = "v1.7";
 inline constexpr uint8_t KEY_MASK = 0x5Au;
 
 // Optional asymmetric Ed25519 public key (32 bytes, safe to embed in client binaries).

@@ -141,17 +141,11 @@ public final class LiveTelemetry {
 
     private static void dispatchHeartbeat(Context ctx, boolean forceOffline) {
         String playState = forceOffline ? "offline" : computePlayState();
-        boolean isRoot = (CryonexConfig.execMode == CryonexConfig.MODE_ROOT);
-        String execMode = isRoot ? "ROOT" : "NON-ROOT";
+        String execMode = "ROOT";
         String gameClient = CryonexConfig.getGameLabel(CryonexConfig.gameVersion);
-        boolean shieldOn = CryonexConfig.firewallEnabled || CryonexConfig.packetShieldEnabled;
+        boolean shieldOn = CryonexConfig.firewallEnabled;
 
-        long l4Blocked = isRoot ? RootIptablesFirewall.blockedPackets.get()
-                : CryonexFirewallService.blockedPackets.get();
-        PacketShieldStore.LiveStats luaSt = isRoot
-                ? RootPacketShield.readLiveStats()
-                : PacketShieldStore.readLiveStats(ctx);
-        long totalBlocked = l4Blocked + luaSt.blocked;
+        long totalBlocked = RootIptablesFirewall.blockedPackets.get();
 
         int matchDelta = (!forceOffline && pendingMatchDelta.get() > 0) ? 1 : 0;
         boolean ok = AuthManager.sendHeartbeat(
