@@ -1159,7 +1159,13 @@ public class MainActivity extends AppCompatActivity {
                 if (btnResetGuest != null) btnResetGuest.setEnabled(true);
                 if (res.ok) {
                     AppUpdater.showBanner(this, "Guest account reset (" + gameLabel + ")", AppUpdater.BANNER_SUCCESS);
-                    AppUpdater.showStyledMessageDialog(this, "Guest Account Reset", res.message, true);
+                    if (res.ssaidRotated) {
+                        AppUpdater.showStyledMessageDialog(
+                                this, "Guest Account Reset", res.message, true,
+                                "REBOOT NOW", () -> new Thread(RootShieldToolkit::rebootDevice, "cx-reboot").start());
+                    } else {
+                        AppUpdater.showStyledMessageDialog(this, "Guest Account Reset", res.message, true);
+                    }
                 } else {
                     AppUpdater.showBanner(this, "Guest reset failed", AppUpdater.BANNER_ERROR);
                     AppUpdater.showStyledMessageDialog(this, "Guest Reset Failed", res.message, false);
@@ -1182,11 +1188,21 @@ public class MainActivity extends AppCompatActivity {
                 AppUpdater.showBanner(this,
                         res.ok ? "Previous guest restored" : "Guest restore failed",
                         res.ok ? AppUpdater.BANNER_SUCCESS : AppUpdater.BANNER_ERROR);
-                AppUpdater.showStyledMessageDialog(
-                        this,
-                        res.ok ? "Guest Restored" : "Restore Failed",
-                        res.message,
-                        res.ok);
+                if (res.ok && res.ssaidRotated) {
+                    AppUpdater.showStyledMessageDialog(
+                            this,
+                            "Guest Restored",
+                            res.message,
+                            true,
+                            "REBOOT NOW",
+                            () -> new Thread(RootShieldToolkit::rebootDevice, "cx-reboot").start());
+                } else {
+                    AppUpdater.showStyledMessageDialog(
+                            this,
+                            res.ok ? "Guest Restored" : "Restore Failed",
+                            res.message,
+                            res.ok);
+                }
             });
         }).start();
     }

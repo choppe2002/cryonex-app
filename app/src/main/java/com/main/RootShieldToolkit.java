@@ -536,14 +536,27 @@ public final class RootShieldToolkit {
         public final boolean ok;
         public final String newUuid;
         public final boolean hadBackup;
+        public final boolean ssaidRotated;
         public final String message;
 
         public GuestResetResult(boolean ok, String newUuid, boolean hadBackup, String message) {
+            this(ok, newUuid, hadBackup, false, message);
+        }
+
+        public GuestResetResult(boolean ok, String newUuid, boolean hadBackup, boolean ssaidRotated, String message) {
             this.ok = ok;
             this.newUuid = newUuid;
             this.hadBackup = hadBackup;
+            this.ssaidRotated = ssaidRotated;
             this.message = message;
         }
+    }
+
+    /**
+     * Cleanly reboots the device via root so Android's SettingsProvider reloads settings_ssaid.xml.
+     */
+    public static void rebootDevice() {
+        runSu("sync; svc power reboot 2>/dev/null || reboot");
     }
 
     private static String randomHex(int chars) {
@@ -584,8 +597,8 @@ public final class RootShieldToolkit {
         final String newInstall = randomHex(16);
         final String newUgId = randomHex(64);
         final String newUuid = UUID.randomUUID().toString().toLowerCase(Locale.US);
-        final String newGameDeviceId = randomHex(16);
         final String newSsaid = randomHex(16);
+        final String newGameDeviceId = newSsaid;
 
         StringBuilder script = new StringBuilder();
         script.append("PKG='").append(safe).append("'; ");
@@ -622,10 +635,11 @@ public final class RootShieldToolkit {
 
         // Clear all SDK SharedPreferences, SQLite DBs, no_backup, caches, CrashSight/WebView, internal files/ (incl. dotfiles),
         // and external TGPA/, Intermediate/, SaveGames/*, MMKV/*, LightData/*, Gamelet/*, Pandora/*, file_cnf/* while preserving Paks/, Config/, and obb/
-        script.append("rm -f \"$DATA_DIR/shared_prefs/\"*.xml 2>/dev/null || true; ");
+        script.append("rm -f \"$DATA_DIR/shared_prefs/\"*.xml \"/data/user_de/0/$PKG/shared_prefs/\"*.xml 2>/dev/null || true; ");
         script.append("rm -rf \"$DATA_DIR/databases/\"* \"$DATA_DIR/no_backup/\"* 2>/dev/null || true; ");
         script.append("rm -rf \"$DATA_DIR/cache/\"* \"$DATA_DIR/code_cache/\"* ")
               .append("\"$DATA_DIR/app_bugly/\"* \"$DATA_DIR/app_crashSight/\"* \"$DATA_DIR/app_crashrecord/\"* ")
+              .append("\"$DATA_DIR/app_flutter/\"* ")
               .append("\"$DATA_DIR/app_webview/\"* \"$DATA_DIR/app_webview_\"*/* ")
               .append("2>/dev/null || true; ");
         script.append("rm -rf \"$DATA_DIR/files/\"* \"$DATA_DIR/files/\".[!.]* \"$DATA_DIR/files/\"..?* 2>/dev/null || true; ");
@@ -635,6 +649,8 @@ public final class RootShieldToolkit {
               .append("rm -rf ")
               .append("\"$EXT_DIR/files/login-identifier.txt\" ")
               .append("\"$EXT_DIR/files/file_cnf/\"* ")
+              .append("\"$EXT_DIR/files/log/\"* ")
+              .append("\"$EXT_DIR/files/centauri_log/\"* ")
               .append("\"$EXT_DIR/files/\".[!.]* \"$EXT_DIR/files/\"..?* ")
               .append("\"$EXT_DIR/files/TGPA\" ")
               .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/Intermediate\" ")
@@ -647,6 +663,7 @@ public final class RootShieldToolkit {
               .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/LightData/\"* ")
               .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/Gamelet/\"* ")
               .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/Pandora/\"* ")
+              .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/FeatureFlags/\"* ")
               .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/RoleInfo/\"* ")
               .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/Logs/\"* ")
               .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/Crashes/\"* ")
@@ -725,14 +742,11 @@ public final class RootShieldToolkit {
                .append("New Device UUID:\n").append(newUuid);
             if (ssaidRotated) {
                 msg.append("\n\nNew SSAID:\n").append(newSsaid);
-            }
-            msg.append("\n\nOBB, Paks & Config were preserved. Open PUBG and tap Guest to create a fresh account.");
-            if (ssaidRotated) {
-                msg.append("\n\nNote: A device reboot applies the new SSAID if PUBG still reloads the old guest.");
+                msg.append("\n\nIMPORTANT: Reboot the device BEFORE opening PUBG so Android applies the new SSAID — opening PUBG before rebooting will reload and re-cache the old guest.");
             } else {
-                msg.append("\n\nNote: If Android caches the previous SSAID and PUBG still reloads the old guest, reboot the device.");
+                msg.append("\n\nOBB, Paks & Config were preserved. Open PUBG and tap Guest to create a fresh account.");
             }
-            return new GuestResetResult(true, newUuid, hadBak, msg.toString());
+            return new GuestResetResult(true, newUuid, hadBak, ssaidRotated, msg.toString());
         }
         if (out.contains("CX_GUEST_ERR_NODIR")) {
             return new GuestResetResult(false, "", false,
@@ -827,9 +841,9 @@ public final class RootShieldToolkit {
             boolean ssaidRestored = out.contains("SSAID=1");
             String msg = "Previous guest session snapshot restored for " + safe + ".";
             if (ssaidRestored) {
-                msg += "\n\nNote: Original SSAID was also restored — reboot the device if PUBG does not load the restored guest.";
+                msg += "\n\nIMPORTANT: Original SSAID was restored — reboot the device BEFORE opening PUBG so Android loads it.";
             }
-            return new GuestResetResult(true, "", true, msg);
+            return new GuestResetResult(true, "", true, ssaidRestored, msg);
         }
         if (out.contains("CX_RESTORE_NOBAK")) {
             return new GuestResetResult(false, "", false,

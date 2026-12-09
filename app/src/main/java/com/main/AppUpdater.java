@@ -443,6 +443,15 @@ public final class AppUpdater {
      * Reusable sleek Cyber-Dark single-button status modal (e.g., "New version ready to play!").
      */
     public static void showStyledMessageDialog(Activity activity, String title, String message, boolean positive) {
+        showStyledMessageDialog(activity, title, message, positive, null, null);
+    }
+
+    /**
+     * Sleek Cyber-Dark status modal with an optional secondary action button (e.g., "REBOOT NOW").
+     */
+    public static void showStyledMessageDialog(
+            Activity activity, String title, String message, boolean positive,
+            String extraActionLabel, Runnable onExtraAction) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         LinearLayout card = new LinearLayout(activity);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -483,19 +492,40 @@ public final class AppUpdater {
         mlp.topMargin = dp(activity, 8);
         card.addView(tvMsg, mlp);
 
+        AppCompatButton btnExtra = null;
+        if (extraActionLabel != null && !extraActionLabel.isEmpty() && onExtraAction != null) {
+            btnExtra = new AppCompatButton(activity);
+            btnExtra.setText(extraActionLabel);
+            btnExtra.setTextColor(Color.parseColor("#FFFBBF24"));
+            btnExtra.setTextSize(12.5f);
+            btnExtra.setTypeface(null, android.graphics.Typeface.BOLD);
+            btnExtra.setAllCaps(true);
+            btnExtra.setBackgroundResource(R.drawable.btn_gold_glass);
+            LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 44));
+            elp.topMargin = dp(activity, 18);
+            card.addView(btnExtra, elp);
+        }
+
         AppCompatButton btnClose = new AppCompatButton(activity);
-        btnClose.setText("CLOSE");
-        btnClose.setTextColor(Color.parseColor("#FF070910"));
+        btnClose.setText(btnExtra != null ? "LATER" : "CLOSE");
+        btnClose.setTextColor(btnExtra != null ? Color.parseColor("#FF94A3B8") : Color.parseColor("#FF070910"));
         btnClose.setTextSize(13f);
         btnClose.setTypeface(null, android.graphics.Typeface.BOLD);
         btnClose.setAllCaps(true);
-        btnClose.setBackgroundResource(R.drawable.btn_primary);
+        btnClose.setBackgroundResource(btnExtra != null ? R.drawable.btn_outline_cyan : R.drawable.btn_primary);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 44));
-        blp.topMargin = dp(activity, 20);
+        blp.topMargin = dp(activity, btnExtra != null ? 10 : 20);
         card.addView(btnClose, blp);
 
         Dialog dlg = wrapInDarkDialog(activity, card, false);
+        if (btnExtra != null) {
+            btnExtra.setOnClickListener(v -> {
+                try { dlg.dismiss(); } catch (Throwable ignored) {}
+                onExtraAction.run();
+            });
+        }
         btnClose.setOnClickListener(v -> {
             try { dlg.dismiss(); } catch (Throwable ignored) {}
         });
