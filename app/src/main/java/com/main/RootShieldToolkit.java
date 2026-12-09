@@ -5,11 +5,13 @@ import android.os.SystemClock;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -433,5 +435,237 @@ public final class RootShieldToolkit {
             sb.append("• ").append(r.label).append(": ").append(r.value).append('\n');
         }
         return sb.toString();
+    }
+
+    public static final class GuestResetResult {
+        public final boolean ok;
+        public final String newUuid;
+        public final boolean hadBackup;
+        public final String message;
+
+        public GuestResetResult(boolean ok, String newUuid, boolean hadBackup, String message) {
+            this.ok = ok;
+            this.newUuid = newUuid;
+            this.hadBackup = hadBackup;
+            this.message = message;
+        }
+    }
+
+    private static String randomHex(int chars) {
+        final char[] hex = "0123456789abcdef".toCharArray();
+        SecureRandom rng = new SecureRandom();
+        char[] out = new char[chars];
+        for (int i = 0; i < chars; i++) {
+            out[i] = hex[rng.nextInt(hex.length)];
+        }
+        return new String(out);
+    }
+
+    public static boolean hasGuestBackup(String pkg) {
+        String safe = sanitizePkg(pkg);
+        if (safe.isEmpty()) return false;
+        String out = runSu(
+                "if [ -s '/data/local/tmp/cryonex_guest_bak_" + safe + "/device_id.xml' ] || " +
+                "[ -s '/data/local/tmp/cryonex_guest_bak_" + safe + ".xml' ]; then echo YES; else echo NO; fi");
+        return out.contains("YES");
+    }
+
+    /**
+     * Resets the PUBG Mobile guest session for the selected package without deleting OBB/Paks:
+     * force-stops all game processes, snapshots the previous guest identity (device_id.xml,
+     * iMSDK/GCloud prefs & DBs, login-identifier.txt), clears SDK/login caches, and writes a fresh
+     * random device_id.xml owned by the target app UID with SELinux context restored.
+     */
+    public static GuestResetResult resetGuestAccount(String pkg) {
+        String safe = sanitizePkg(pkg);
+        if (safe.isEmpty()) {
+            return new GuestResetResult(false, "", false, "No target game package selected.");
+        }
+
+        final String newUuid = UUID.randomUUID().toString().toLowerCase(Locale.US);
+        final String newInstall = randomHex(16);
+        final String newRandom = randomHex(16);
+        final String xmlBody =
+                "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n" +
+                "<map>\n" +
+                "    <string name=\"random\">" + newRandom + "</string>\n" +
+                "    <string name=\"install\">" + newInstall + "</string>\n" +
+                "    <string name=\"uuid\">" + newUuid + "</string>\n" +
+                "</map>\n";
+
+        String bakDir = "/data/local/tmp/cryonex_guest_bak_" + safe;
+
+        StringBuilder script = new StringBuilder();
+        script.append("PKG='").append(safe).append("'; ");
+        script.append("BAK_DIR='").append(bakDir).append("'; ");
+        script.append("DATA_DIR=\"/data/user/0/$PKG\"; [ -d \"$DATA_DIR\" ] || DATA_DIR=\"/data/data/$PKG\"; ");
+        script.append("if [ ! -d \"$DATA_DIR\" ]; then echo CX_GUEST_ERR_NODIR; exit 0; fi; ");
+        script.append("am force-stop \"$PKG\" >/dev/null 2>&1 || true; ");
+        script.append("pkill -f \"^$PKG\" >/dev/null 2>&1 || true; ");
+        script.append("sleep 0.3 2>/dev/null || sleep 1; ");
+        script.append("UID_GID=$(stat -c '%u:%g' \"$DATA_DIR\" 2>/dev/null); ");
+        script.append("[ -n \"$UID_GID\" ] || UID_GID=$(ls -nd \"$DATA_DIR\" 2>/dev/null | awk '{print $3\":\"$4}'); ");
+
+        // Snapshot previous guest session (reverse path)
+        script.append("HAD_BAK=0; ");
+        script.append("if [ -s \"$DATA_DIR/shared_prefs/device_id.xml\" ]; then ");
+        script.append("rm -rf \"$BAK_DIR\" 2>/dev/null || true; ");
+        script.append("mkdir -p \"$BAK_DIR/shared_prefs\" \"$BAK_DIR/databases\" 2>/dev/null || true; ");
+        script.append("chmod 700 \"$BAK_DIR\" 2>/dev/null || true; ");
+        script.append("cp -f \"$DATA_DIR/shared_prefs/device_id.xml\" \"$BAK_DIR/device_id.xml\" 2>/dev/null && HAD_BAK=1; ");
+        script.append("for f in \"$DATA_DIR/shared_prefs/\"*.xml; do [ -f \"$f\" ] && cp -f \"$f\" \"$BAK_DIR/shared_prefs/\" 2>/dev/null || true; done; ");
+        script.append("for f in \"$DATA_DIR/databases/\"*; do [ -f \"$f\" ] && cp -f \"$f\" \"$BAK_DIR/databases/\" 2>/dev/null || true; done; ");
+        script.append("if [ -s \"$DATA_DIR/files/login-identifier.txt\" ]; then cp -f \"$DATA_DIR/files/login-identifier.txt\" \"$BAK_DIR/login-identifier.txt\" 2>/dev/null || true; ");
+        script.append("elif [ -s \"/storage/emulated/0/Android/data/$PKG/files/login-identifier.txt\" ]; then cp -f \"/storage/emulated/0/Android/data/$PKG/files/login-identifier.txt\" \"$BAK_DIR/login-identifier.txt\" 2>/dev/null || true; fi; ");
+        script.append("chmod 700 \"$BAK_DIR\" \"$BAK_DIR/shared_prefs\" \"$BAK_DIR/databases\" 2>/dev/null || true; ");
+        script.append("for f in \"$BAK_DIR/device_id.xml\" \"$BAK_DIR/login-identifier.txt\" \"$BAK_DIR/shared_prefs/\"* \"$BAK_DIR/databases/\"*; do [ -f \"$f\" ] && chmod 600 \"$f\" 2>/dev/null || true; done; ");
+        script.append("fi; ");
+
+        // Clear all SDK SharedPreferences, SQLite DBs (incl. iMSDK.db / ITop / GCloud / QIMEI), no_backup & caches
+        // Preserves OBB, Paks/, Config/Android/UserCustom.ini, SrcVersion.ini, and Active.sav
+        script.append("rm -f \"$DATA_DIR/shared_prefs/\"*.xml 2>/dev/null || true; ");
+        script.append("rm -rf \"$DATA_DIR/databases/\"* \"$DATA_DIR/no_backup/\"* 2>/dev/null || true; ");
+        script.append("rm -rf \"$DATA_DIR/cache/\"* \"$DATA_DIR/code_cache/\"* ")
+              .append("\"$DATA_DIR/app_bugly/\"* \"$DATA_DIR/app_crashrecord/\"* \"$DATA_DIR/app_webview/\"* ")
+              .append("2>/dev/null || true; ");
+
+        script.append("rm -rf ")
+              .append("\"$DATA_DIR/files/login-identifier.txt\" \"$DATA_DIR/files/.system_android_l2\" ")
+              .append("\"$DATA_DIR/files/iMSDK\"* \"$DATA_DIR/files/imsdk\"* ")
+              .append("\"$DATA_DIR/files/itop\"* \"$DATA_DIR/files/ITop\"* ")
+              .append("\"$DATA_DIR/files/msdk\"* \"$DATA_DIR/files/MSDK\"* ")
+              .append("\"$DATA_DIR/files/GCloud\"* \"$DATA_DIR/files/gcloud\"* ")
+              .append("\"$DATA_DIR/files/qimei\"* \"$DATA_DIR/files/QIMEI\"* ")
+              .append("\"$DATA_DIR/files/beacon\"* \"$DATA_DIR/files/tbs\"* ")
+              .append("\"$DATA_DIR/files/tpns\"* \"$DATA_DIR/files/tdm\"* ")
+              .append("\"$DATA_DIR/files/com.tencent.\"* ")
+              .append("\"$DATA_DIR/files/tss_tmp/\"* \"$DATA_DIR/files/ano_tmp/\"* ")
+              .append("\"$DATA_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/Cached.sav\" ")
+              .append("\"$DATA_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/Login\"* ")
+              .append("\"$DATA_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/Guest\"* ")
+              .append("\"$DATA_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/RoleInfo\"* ")
+              .append("\"$DATA_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/PlayerPrefs\"* ")
+              .append("\"/storage/emulated/0/Android/data/$PKG/files/login-identifier.txt\" ")
+              .append("\"/storage/emulated/0/Android/data/$PKG/files/.zzz\" ")
+              .append("\"/storage/emulated/0/Android/data/$PKG/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/Cached.sav\" ")
+              .append("\"/storage/emulated/0/Android/data/$PKG/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/Login\"* ")
+              .append("\"/storage/emulated/0/Android/data/$PKG/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/Guest\"* ")
+              .append("\"/storage/emulated/0/Android/data/$PKG/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/RoleInfo\"* ")
+              .append("\"/storage/emulated/0/Android/data/$PKG/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/PlayerPrefs\"* ")
+              .append("\"/storage/emulated/0/Android/data/$PKG/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/Personal\"* ")
+              .append("\"/storage/emulated/0/Android/data/$PKG/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/Account\"* ")
+              .append("\"/storage/emulated/0/Android/data/$PKG/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/Token\"* ")
+              .append("\"/storage/emulated/0/Android/data/$PKG/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/RoleInfo/\"* ")
+              .append("\"/storage/emulated/0/Android/data/$PKG/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/Logs/\"* ")
+              .append("\"/storage/emulated/0/Android/data/$PKG/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/Crashes/\"* ")
+              .append("\"/storage/emulated/0/Android/data/$PKG/cache/\"* ")
+              .append("\"/storage/emulated/0/.backups/$PKG\" ")
+              .append("2>/dev/null || true; ");
+
+        script.append("mkdir -p \"$DATA_DIR/shared_prefs\" 2>/dev/null || true; ");
+        script.append("cat <<'CX_DEVID_EOF' > \"$DATA_DIR/shared_prefs/device_id.xml\"\n")
+              .append(xmlBody)
+              .append("CX_DEVID_EOF\n");
+        script.append("if [ -n \"$UID_GID\" ]; then chown \"$UID_GID\" \"$DATA_DIR/shared_prefs\" \"$DATA_DIR/shared_prefs/device_id.xml\" 2>/dev/null || true; fi; ");
+        script.append("chmod 771 \"$DATA_DIR/shared_prefs\" 2>/dev/null || true; ");
+        script.append("chmod 660 \"$DATA_DIR/shared_prefs/device_id.xml\" 2>/dev/null || true; ");
+        script.append("restorecon -RF \"$DATA_DIR/shared_prefs\" >/dev/null 2>&1 || true; ");
+        script.append("if grep -Fq '").append(newUuid).append("' \"$DATA_DIR/shared_prefs/device_id.xml\" 2>/dev/null; then ");
+        script.append("echo \"CX_GUEST_OK|BAK=$HAD_BAK\"; else echo CX_GUEST_ERR_WRITE; fi");
+
+        String out = runSu(script.toString());
+        if (out.contains("CX_GUEST_OK")) {
+            boolean hadBak = out.contains("BAK=1");
+            return new GuestResetResult(
+                    true,
+                    newUuid,
+                    hadBak,
+                    "Guest session reset for " + safe + ".\n\nNew Device UUID:\n" + newUuid
+                            + "\n\nOBB, Paks & graphics settings were preserved. Open PUBG and tap Guest to create a fresh account.");
+        }
+        if (out.contains("CX_GUEST_ERR_NODIR")) {
+            return new GuestResetResult(false, "", false,
+                    "App data directory for " + safe + " was not found. Launch PUBG once first.");
+        }
+        if (out.contains("CX_GUEST_ERR_WRITE")) {
+            return new GuestResetResult(false, "", false,
+                    "Failed to write new device_id.xml for " + safe + ". Check root permissions.");
+        }
+        return new GuestResetResult(false, "", false,
+                "Guest reset requires root (su) permission.");
+    }
+
+    /**
+     * Reverse path: restores the previously backed-up guest snapshot (device_id.xml,
+     * shared_prefs, iMSDK/GCloud databases, and login-identifier.txt) for pkg.
+     */
+    public static GuestResetResult restoreLastGuestAccount(String pkg) {
+        String safe = sanitizePkg(pkg);
+        if (safe.isEmpty()) {
+            return new GuestResetResult(false, "", false, "No target game package selected.");
+        }
+        String bakDir = "/data/local/tmp/cryonex_guest_bak_" + safe;
+        String legacyBakXml = "/data/local/tmp/cryonex_guest_bak_" + safe + ".xml";
+        String legacyBakLoginId = "/data/local/tmp/cryonex_loginid_bak_" + safe + ".txt";
+
+        StringBuilder script = new StringBuilder();
+        script.append("PKG='").append(safe).append("'; ");
+        script.append("BAK_DIR='").append(bakDir).append("'; ");
+        script.append("LEGACY_XML='").append(legacyBakXml).append("'; ");
+        script.append("LEGACY_LID='").append(legacyBakLoginId).append("'; ");
+        script.append("DATA_DIR=\"/data/user/0/$PKG\"; [ -d \"$DATA_DIR\" ] || DATA_DIR=\"/data/data/$PKG\"; ");
+        script.append("if [ ! -d \"$DATA_DIR\" ]; then echo CX_RESTORE_NODIR; exit 0; fi; ");
+        script.append("if [ ! -s \"$BAK_DIR/device_id.xml\" ] && [ ! -s \"$LEGACY_XML\" ]; then echo CX_RESTORE_NOBAK; exit 0; fi; ");
+        script.append("am force-stop \"$PKG\" >/dev/null 2>&1 || true; ");
+        script.append("pkill -f \"^$PKG\" >/dev/null 2>&1 || true; ");
+        script.append("sleep 0.3 2>/dev/null || sleep 1; ");
+        script.append("UID_GID=$(stat -c '%u:%g' \"$DATA_DIR\" 2>/dev/null); ");
+        script.append("[ -n \"$UID_GID\" ] || UID_GID=$(ls -nd \"$DATA_DIR\" 2>/dev/null | awk '{print $3\":\"$4}'); ");
+        script.append("mkdir -p \"$DATA_DIR/shared_prefs\" \"$DATA_DIR/databases\" 2>/dev/null || true; ");
+
+        script.append("if [ -s \"$BAK_DIR/device_id.xml\" ]; then ");
+        script.append("rm -f \"$DATA_DIR/shared_prefs/\"*.xml 2>/dev/null || true; ");
+        script.append("rm -rf \"$DATA_DIR/databases/\"* 2>/dev/null || true; ");
+        script.append("for f in \"$BAK_DIR/shared_prefs/\"*.xml; do [ -f \"$f\" ] && cp -f \"$f\" \"$DATA_DIR/shared_prefs/\" 2>/dev/null || true; done; ");
+        script.append("cp -f \"$BAK_DIR/device_id.xml\" \"$DATA_DIR/shared_prefs/device_id.xml\" 2>/dev/null || { echo CX_RESTORE_FAIL; exit 0; }; ");
+        script.append("for f in \"$BAK_DIR/databases/\"*; do [ -f \"$f\" ] && cp -f \"$f\" \"$DATA_DIR/databases/\" 2>/dev/null || true; done; ");
+        script.append("if [ -s \"$BAK_DIR/login-identifier.txt\" ]; then ");
+        script.append("mkdir -p \"$DATA_DIR/files\" \"/storage/emulated/0/Android/data/$PKG/files\" 2>/dev/null || true; ");
+        script.append("cp -f \"$BAK_DIR/login-identifier.txt\" \"$DATA_DIR/files/login-identifier.txt\" 2>/dev/null || true; ");
+        script.append("cp -f \"$BAK_DIR/login-identifier.txt\" \"/storage/emulated/0/Android/data/$PKG/files/login-identifier.txt\" 2>/dev/null || true; ");
+        script.append("fi; ");
+        script.append("else ");
+        script.append("cp -f \"$LEGACY_XML\" \"$DATA_DIR/shared_prefs/device_id.xml\" 2>/dev/null || { echo CX_RESTORE_FAIL; exit 0; }; ");
+        script.append("if [ -s \"$LEGACY_LID\" ]; then ");
+        script.append("mkdir -p \"$DATA_DIR/files\" \"/storage/emulated/0/Android/data/$PKG/files\" 2>/dev/null || true; ");
+        script.append("cp -f \"$LEGACY_LID\" \"$DATA_DIR/files/login-identifier.txt\" 2>/dev/null || true; ");
+        script.append("cp -f \"$LEGACY_LID\" \"/storage/emulated/0/Android/data/$PKG/files/login-identifier.txt\" 2>/dev/null || true; ");
+        script.append("fi; ");
+        script.append("fi; ");
+
+        script.append("if [ -n \"$UID_GID\" ]; then ");
+        script.append("chown -R \"$UID_GID\" \"$DATA_DIR/shared_prefs\" \"$DATA_DIR/databases\" 2>/dev/null || true; ");
+        script.append("[ -f \"$DATA_DIR/files/login-identifier.txt\" ] && chown \"$UID_GID\" \"$DATA_DIR/files/login-identifier.txt\" 2>/dev/null || true; ");
+        script.append("fi; ");
+        script.append("chmod 771 \"$DATA_DIR/shared_prefs\" \"$DATA_DIR/databases\" 2>/dev/null || true; ");
+        script.append("for f in \"$DATA_DIR/shared_prefs/\"*.xml \"$DATA_DIR/databases/\"*; do [ -f \"$f\" ] && chmod 660 \"$f\" 2>/dev/null || true; done; ");
+        script.append("restorecon -RF \"$DATA_DIR/shared_prefs\" \"$DATA_DIR/databases\" >/dev/null 2>&1 || true; ");
+        script.append("echo CX_RESTORE_OK");
+
+        String out = runSu(script.toString());
+        if (out.contains("CX_RESTORE_OK")) {
+            return new GuestResetResult(true, "", true,
+                    "Previous guest session snapshot restored for " + safe + ".");
+        }
+        if (out.contains("CX_RESTORE_NOBAK")) {
+            return new GuestResetResult(false, "", false,
+                    "No previous guest backup found for " + safe + ".");
+        }
+        if (out.contains("CX_RESTORE_NODIR")) {
+            return new GuestResetResult(false, "", false,
+                    "App data directory for " + safe + " was not found.");
+        }
+        return new GuestResetResult(false, "", false,
+                "Guest restore requires root (su) permission.");
     }
 }

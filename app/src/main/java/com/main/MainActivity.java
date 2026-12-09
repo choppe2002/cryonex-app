@@ -67,6 +67,7 @@ public class MainActivity extends AppCompatActivity {
     private Button btnGameBgmi;
     private Button btnGameVn;
     private Button btnGameTw;
+    private Button btnResetGuest;
     private TextView txtShieldBadge;
     private Switch swCryonexShield;
     private TextView txtShieldModeInfo;
@@ -89,6 +90,7 @@ public class MainActivity extends AppCompatActivity {
     private Button btnStart;
     private Button btnUpdateDaemon;
     private boolean syncingShieldSwitch = false;
+    private boolean guestResetInFlight = false;
     private AnimatorSet mainLogoPulseAnim = null;
 
     private String getExpectedDaemonBuildStamp() {
@@ -162,6 +164,7 @@ public class MainActivity extends AppCompatActivity {
         btnGameBgmi = findViewById(R.id.btnGameBgmi);
         btnGameVn = findViewById(R.id.btnGameVn);
         btnGameTw = findViewById(R.id.btnGameTw);
+        btnResetGuest = findViewById(R.id.btnResetGuest);
         txtShieldBadge = findViewById(R.id.txtShieldBadge);
         swCryonexShield = findViewById(R.id.swCryonexShield);
         txtShieldModeInfo = findViewById(R.id.txtShieldModeInfo);
@@ -255,6 +258,10 @@ public class MainActivity extends AppCompatActivity {
         btnGameBgmi.setOnClickListener(v -> onGameVersionClicked(CryonexConfig.GAME_BGMI));
         btnGameVn.setOnClickListener(v -> onGameVersionClicked(CryonexConfig.GAME_VN));
         btnGameTw.setOnClickListener(v -> onGameVersionClicked(CryonexConfig.GAME_TW));
+        if (btnResetGuest != null) {
+            btnResetGuest.setOnClickListener(v -> onResetGuestClicked());
+            attachPressScale(btnResetGuest);
+        }
 
         boolean shieldOn = CryonexConfig.firewallEnabled;
         CryonexConfig.firewallEnabled = shieldOn;
@@ -485,6 +492,10 @@ public class MainActivity extends AppCompatActivity {
         styleGameButton(btnGameBgmi, CryonexConfig.GAME_BGMI, "BGMI");
         styleGameButton(btnGameVn, CryonexConfig.GAME_VN, "VN");
         styleGameButton(btnGameTw, CryonexConfig.GAME_TW, "TW");
+        if (btnResetGuest != null) {
+            btnResetGuest.setText("RESET GUEST ACCOUNT ("
+                    + CryonexConfig.getGameLabel(selectedGame).toUpperCase(Locale.US) + ")");
+        }
     }
 
     private void refreshSelectedGameInfo() {
@@ -1093,6 +1104,89 @@ public class MainActivity extends AppCompatActivity {
                 if (!isFinishing() && !isDestroyed()) {
                     AppUpdater.showBanner(this, msg, AppUpdater.BANNER_SUCCESS);
                 }
+            });
+        }).start();
+    }
+
+    private void onResetGuestClicked() {
+        if (guestResetInFlight) return;
+        if (!hasRoot) {
+            showRootDialog();
+            return;
+        }
+        refreshSelectedGameInfo();
+        final String gameLabel = CryonexConfig.getGameLabel(selectedGame);
+        final String pkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
+        if (!hasSelectedGame) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Target Client Not Installed")
+                    .setMessage("PUBG Mobile " + gameLabel + " (" + pkg + ") was not detected on this device.\n\n"
+                            + "Install PUBG " + gameLabel + " or switch Target Game Version, then try again.")
+                    .setPositiveButton("OK", null)
+                    .show();
+            return;
+        }
+
+        guestResetInFlight = true;
+        if (btnResetGuest != null) btnResetGuest.setEnabled(false);
+        new Thread(() -> {
+            final boolean hasBak = RootShieldToolkit.hasGuestBackup(pkg);
+            runOnUiThread(() -> {
+                guestResetInFlight = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (btnResetGuest != null) btnResetGuest.setEnabled(true);
+                AppUpdater.showStyledGuestResetDialog(
+                        this,
+                        gameLabel,
+                        pkg,
+                        hasBak,
+                        () -> runGuestResetAsync(gameLabel, pkg),
+                        () -> runGuestRestoreAsync(gameLabel, pkg));
+            });
+        }).start();
+    }
+
+    private void runGuestResetAsync(String gameLabel, String pkg) {
+        if (guestResetInFlight) return;
+        guestResetInFlight = true;
+        if (btnResetGuest != null) btnResetGuest.setEnabled(false);
+        AppUpdater.showBanner(this, "Resetting " + gameLabel + " guest account...", AppUpdater.BANNER_LOADING);
+        new Thread(() -> {
+            final RootShieldToolkit.GuestResetResult res = RootShieldToolkit.resetGuestAccount(pkg);
+            runOnUiThread(() -> {
+                guestResetInFlight = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (btnResetGuest != null) btnResetGuest.setEnabled(true);
+                if (res.ok) {
+                    AppUpdater.showBanner(this, "Guest account reset (" + gameLabel + ")", AppUpdater.BANNER_SUCCESS);
+                    AppUpdater.showStyledMessageDialog(this, "Guest Account Reset", res.message, true);
+                } else {
+                    AppUpdater.showBanner(this, "Guest reset failed", AppUpdater.BANNER_ERROR);
+                    AppUpdater.showStyledMessageDialog(this, "Guest Reset Failed", res.message, false);
+                }
+            });
+        }).start();
+    }
+
+    private void runGuestRestoreAsync(String gameLabel, String pkg) {
+        if (guestResetInFlight) return;
+        guestResetInFlight = true;
+        if (btnResetGuest != null) btnResetGuest.setEnabled(false);
+        AppUpdater.showBanner(this, "Restoring previous " + gameLabel + " guest...", AppUpdater.BANNER_LOADING);
+        new Thread(() -> {
+            final RootShieldToolkit.GuestResetResult res = RootShieldToolkit.restoreLastGuestAccount(pkg);
+            runOnUiThread(() -> {
+                guestResetInFlight = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (btnResetGuest != null) btnResetGuest.setEnabled(true);
+                AppUpdater.showBanner(this,
+                        res.ok ? "Previous guest restored" : "Guest restore failed",
+                        res.ok ? AppUpdater.BANNER_SUCCESS : AppUpdater.BANNER_ERROR);
+                AppUpdater.showStyledMessageDialog(
+                        this,
+                        res.ok ? "Guest Restored" : "Restore Failed",
+                        res.message,
+                        res.ok);
             });
         }).start();
     }

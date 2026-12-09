@@ -503,6 +503,143 @@ public final class AppUpdater {
     }
 
     /**
+     * Sleek Cyber-Dark confirmation modal for resetting (or restoring) a PUBG guest session.
+     */
+    public static void showStyledGuestResetDialog(
+            Activity activity, String gameLabel, String pkg, boolean hasBackup,
+            Runnable onConfirmReset, Runnable onRestoreBackup) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setBackground(makeGradientCard(activity));
+        int p = dp(activity, 20);
+        card.setPadding(p, p, p, p);
+
+        FrameLayout logoWrap = new FrameLayout(activity);
+        logoWrap.setBackground(makeRoundedRect(
+                Color.parseColor("#FF0C1526"), Color.parseColor("#88FBBF24"),
+                dp(activity, 1.4f), dp(activity, 16)));
+        int lp = dp(activity, 9);
+        logoWrap.setPadding(lp, lp, lp, lp);
+        ImageView iv = new ImageView(activity);
+        iv.setImageResource(R.drawable.cx_logo);
+        logoWrap.addView(iv, new FrameLayout.LayoutParams(dp(activity, 32), dp(activity, 32), Gravity.CENTER));
+        card.addView(logoWrap, new LinearLayout.LayoutParams(dp(activity, 52), dp(activity, 52)));
+        final ObjectAnimator pulseAnim = startPulseAnimation(logoWrap);
+
+        TextView tvTitle = new TextView(activity);
+        tvTitle.setText("Reset PUBG Guest Account");
+        tvTitle.setTextColor(Color.parseColor("#FFF8FAFC"));
+        tvTitle.setTextSize(17.5f);
+        tvTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+        tvTitle.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(activity, 11);
+        card.addView(tvTitle, tlp);
+
+        TextView pill = new TextView(activity);
+        pill.setText("TARGET: " + gameLabel.toUpperCase(Locale.US) + " (" + pkg + ")");
+        pill.setTextColor(Color.parseColor("#FFFBBF24"));
+        pill.setTextSize(10f);
+        pill.setTypeface(null, android.graphics.Typeface.BOLD);
+        pill.setBackground(makeRoundedRect(
+                Color.parseColor("#22FBBF24"), Color.parseColor("#55FBBF24"),
+                dp(activity, 1), dp(activity, 12)));
+        pill.setPadding(dp(activity, 12), dp(activity, 4), dp(activity, 12), dp(activity, 4));
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.topMargin = dp(activity, 7);
+        card.addView(pill, plp);
+
+        LinearLayout infoBox = new LinearLayout(activity);
+        infoBox.setOrientation(LinearLayout.VERTICAL);
+        infoBox.setBackground(makeRoundedRect(
+                Color.parseColor("#FF0A101D"), Color.parseColor("#FF1D2B44"),
+                dp(activity, 1), dp(activity, 14)));
+        infoBox.setPadding(dp(activity, 14), dp(activity, 12), dp(activity, 14), dp(activity, 12));
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ilp.topMargin = dp(activity, 14);
+
+        TextView tvBody = new TextView(activity);
+        tvBody.setText("• Force-stops all PUBG Mobile processes\n"
+                + "• Snapshots current guest session (device_id, prefs & iMSDK DB)\n"
+                + "• Rotates UUID & wipes iMSDK/GCloud/QIMEI guest tokens\n"
+                + "• Keeps OBB, Pak maps & graphics settings intact");
+        tvBody.setTextColor(Color.parseColor("#FFCBD5E1"));
+        tvBody.setTextSize(12.2f);
+        tvBody.setLineSpacing(dp(activity, 3), 1.0f);
+        infoBox.addView(tvBody);
+        card.addView(infoBox, ilp);
+
+        LinearLayout btnRow = new LinearLayout(activity);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams brlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brlp.topMargin = dp(activity, 16);
+
+        AppCompatButton btnCancel = new AppCompatButton(activity);
+        btnCancel.setText("CANCEL");
+        btnCancel.setTextColor(Color.parseColor("#FF94A3B8"));
+        btnCancel.setTextSize(11.5f);
+        btnCancel.setTypeface(null, android.graphics.Typeface.BOLD);
+        btnCancel.setAllCaps(true);
+        btnCancel.setBackgroundResource(R.drawable.btn_outline_cyan);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(activity, 42), 1f);
+        clp.rightMargin = dp(activity, 5);
+        btnRow.addView(btnCancel, clp);
+
+        AppCompatButton btnReset = new AppCompatButton(activity);
+        btnReset.setText("RESET GUEST");
+        btnReset.setTextColor(Color.parseColor("#FFFBBF24"));
+        btnReset.setTextSize(11.5f);
+        btnReset.setTypeface(null, android.graphics.Typeface.BOLD);
+        btnReset.setAllCaps(true);
+        btnReset.setBackgroundResource(R.drawable.btn_gold_glass);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(0, dp(activity, 42), 1.3f);
+        rlp.leftMargin = dp(activity, 5);
+        btnRow.addView(btnReset, rlp);
+
+        card.addView(btnRow, brlp);
+
+        AppCompatButton btnRestore = null;
+        if (hasBackup && onRestoreBackup != null) {
+            btnRestore = new AppCompatButton(activity);
+            btnRestore.setText("RESTORE PREVIOUS GUEST BACKUP");
+            btnRestore.setTextColor(Color.parseColor("#FF38BDF8"));
+            btnRestore.setTextSize(10.5f);
+            btnRestore.setTypeface(null, android.graphics.Typeface.BOLD);
+            btnRestore.setAllCaps(true);
+            btnRestore.setBackgroundResource(R.drawable.btn_outline_cyan);
+            LinearLayout.LayoutParams rblp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 38));
+            rblp.topMargin = dp(activity, 8);
+            card.addView(btnRestore, rblp);
+        }
+
+        Dialog dlg = wrapInDarkDialog(activity, card, true);
+        dlg.setOnDismissListener(d -> {
+            try { pulseAnim.cancel(); } catch (Throwable ignored) {}
+        });
+        btnCancel.setOnClickListener(v -> {
+            try { dlg.dismiss(); } catch (Throwable ignored) {}
+        });
+        btnReset.setOnClickListener(v -> {
+            try { dlg.dismiss(); } catch (Throwable ignored) {}
+            if (onConfirmReset != null) onConfirmReset.run();
+        });
+        if (btnRestore != null) {
+            btnRestore.setOnClickListener(v -> {
+                try { dlg.dismiss(); } catch (Throwable ignored) {}
+                onRestoreBackup.run();
+            });
+        }
+        dlg.show();
+    }
+
+    /**
      * Sleek Cyber-Dark animated Shield Health modal with color-coded status badges.
      */
     public static void showStyledHealthDialog(
