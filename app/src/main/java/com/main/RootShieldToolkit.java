@@ -611,11 +611,11 @@ public final class RootShieldToolkit {
 
     /**
      * Resets the PUBG Mobile guest session for the selected package without deleting OBB/Paks:
-     * force-stops all game processes, snapshots the previous guest identity (device_id.xml,
-     * iMSDK/GCloud prefs & DBs, login-identifier.txt), clears SDK/login caches, applies a fresh
-     * SSAID via Vector/LSPosed (.cx_ssaid, Option 4) when active or silent background APK refresh
-     * preserving /data/media/0/Android/{data,obb}/$PKG (Option 3) with settings_ssaid.xml fallback,
-     * and writes a fresh 5-field device_id.xml owned by the target app UID with SELinux context restored.
+     * force-stops all game processes, auto-enables/auto-scopes Cryonex's Xposed hook via
+     * /data/adb/lspd/cli (Vector/LSPosed) when available, snapshots the previous guest identity,
+     * clears SDK/login caches, applies a fresh SSAID via .cx_ssaid (instant, zero reboot) or
+     * falls back to /data/system/users/0/settings_ssaid.xml rotation (reboot required), and writes
+     * a fresh 5-field device_id.xml owned by the target app UID with SELinux context restored.
      */
     public static GuestResetResult resetGuestAccount(String pkg) {
         return resetGuestAccount(pkg, null);
@@ -647,15 +647,17 @@ public final class RootShieldToolkit {
         script.append("UID_GID=$(stat -c '%u:%g' \"$DATA_DIR\" 2>/dev/null); ");
         script.append("[ -n \"$UID_GID\" ] || UID_GID=$(ls -nd \"$DATA_DIR\" 2>/dev/null | awk '{print $3\":\"$4}'); ");
 
-        // Auto-detect Vector / LSPosed module before cache wipe
+        // Auto-detect (and auto-enable/scope via vector-cli) Vector / LSPosed module before cache wipe
         script.append("XP_ACTIVE=0; ");
-        script.append("if [ -f \"$DATA_DIR/cache/.cx_xp_ready\" ]; then XP_ACTIVE=1; ");
-        script.append("elif [ -x /data/adb/lspd/cli ]; then ");
+        script.append("if [ -x /data/adb/lspd/cli ]; then ");
+        script.append("/data/adb/lspd/cli modules enable com.cryonex.app >/dev/null 2>&1 || true; ");
+        script.append("/data/adb/lspd/cli scope add com.cryonex.app \"$PKG/0\" >/dev/null 2>&1 || true; ");
         script.append("MOD_OUT=$(/data/adb/lspd/cli --json modules ls 2>/dev/null | tr -d ' \\n\\r\\t'); ");
         script.append("if echo \"$MOD_OUT\" | grep -Fq 'com.cryonex.app' && ")
-              .append("! (/data/adb/lspd/cli modules ls 2>/dev/null | grep -Fi 'com.cryonex.app' | grep -Eiq 'disable|false') && ")
+              .append("echo \"$MOD_OUT\" | grep -Eiq '\"STATUS\":\"enabled\"|\"enabled\":true' && ")
               .append("/data/adb/lspd/cli scope ls com.cryonex.app 2>/dev/null | grep -Fq \"$PKG\"; then XP_ACTIVE=1; fi; ");
         script.append("fi; ");
+        script.append("if [ \"$XP_ACTIVE\" -eq 0 ] && [ -f \"$DATA_DIR/cache/.cx_xp_ready\" ]; then XP_ACTIVE=1; fi; ");
 
         // Snapshot previous guest session (reverse path)
         script.append("echo 'CX_STEP|18|Saving guest snapshot...'; ");
@@ -716,7 +718,9 @@ public final class RootShieldToolkit {
               .append("done; ");
         script.append("rm -rf \"/data/media/0/.backups/$PKG\" \"/storage/emulated/0/.backups/$PKG\" 2>/dev/null || true; ");
 
-        // SSAID rotation: Option 4 (Vector/LSPosed .cx_ssaid) -> Option 3 (silent background APK refresh) -> settings_ssaid.xml fallback
+        // SSAID rotation: Vector/LSPosed .cx_ssaid (instant, zero reboot) -> settings_ssaid.xml fallback (reboot required)
+        // Note: Android 8+ derives SSAID deterministically via HMAC-SHA256(userKey, pkg + signingCert),
+        // so pm uninstall + reinstall preserves the exact same SSAID and is intentionally omitted.
         script.append("SSAID_OK=0; SSAID_MODE='NONE'; ");
         script.append("if [ \"$XP_ACTIVE\" -eq 1 ]; then ");
         script.append("echo 'CX_STEP|70|Applying virtual device profile...'; ");
@@ -730,97 +734,9 @@ public final class RootShieldToolkit {
         script.append("if grep -Fq '").append(newSsaid).append("' \"$DATA_DIR/shared_prefs/.cx_ssaid\" 2>/dev/null; then SSAID_OK=1; SSAID_MODE='XPOSED'; fi; ");
         script.append("fi; ");
 
-        // Option 3: Silent background APK refresh preserving /data/media/0/Android/{data,obb}/$PKG
-        script.append("if [ \"$SSAID_OK\" -eq 0 ]; then ");
-        script.append("echo 'CX_STEP|44|Preserving game assets...'; ");
-        script.append("HOLD_DIR=\"/data/media/0/.cx_hold_$PKG\"; ");
-        script.append("EXT_DATA=\"/data/media/0/Android/data/$PKG\"; ");
-        script.append("EXT_OBB=\"/data/media/0/Android/obb/$PKG\"; ");
-        script.append("if [ -d \"$HOLD_DIR/data\" ] && [ ! -d \"$EXT_DATA\" ]; then mkdir -p /data/media/0/Android/data 2>/dev/null || true; mv -f \"$HOLD_DIR/data\" \"$EXT_DATA\" 2>/dev/null || true; fi; ");
-        script.append("if [ -d \"$HOLD_DIR/obb\" ] && [ ! -d \"$EXT_OBB\" ]; then mkdir -p /data/media/0/Android/obb 2>/dev/null || true; mv -f \"$HOLD_DIR/obb\" \"$EXT_OBB\" 2>/dev/null || true; fi; ");
-        script.append("if [ -d /data/adb ]; then APK_STAGE=\"/data/adb/.cx_apk_stage_$PKG\"; else APK_STAGE=\"/data/local/tmp/.cx_apk_stage_$PKG\"; fi; ");
-        script.append("rm -rf \"$APK_STAGE\" 2>/dev/null || true; mkdir -p \"$APK_STAGE\" 2>/dev/null || true; chmod 700 \"$APK_STAGE\" 2>/dev/null || true; ");
-        script.append("APK_LIST=$(pm path \"$PKG\" 2>/dev/null | sed 's/^package://' | tr -d '\\r'); ");
-        script.append("STAGE_OK=1; APK_COUNT=0; ");
-        script.append("for ap in $APK_LIST; do ");
-        script.append("[ -s \"$ap\" ] || { STAGE_OK=0; break; }; ");
-        script.append("bname=\"${ap##*/}\"; dst=\"$APK_STAGE/$bname\"; ");
-        script.append("if ! ln \"$ap\" \"$dst\" 2>/dev/null; then cp -f \"$ap\" \"$dst\" 2>/dev/null || { STAGE_OK=0; break; }; fi; ");
-        script.append("[ -s \"$dst\" ] || { STAGE_OK=0; break; }; ");
-        script.append("APK_COUNT=$((APK_COUNT + 1)); ");
-        script.append("done; ");
-        script.append("[ \"$APK_COUNT\" -ge 1 ] || STAGE_OK=0; ");
-        script.append("HOLD_DATA=0; HOLD_OBB=0; DATA_GRP='ext_data_rw'; OBB_GRP='ext_obb_rw'; ");
-        script.append("if [ \"$STAGE_OK\" -eq 1 ]; then ");
-        script.append("mkdir -p \"$HOLD_DIR\" 2>/dev/null || STAGE_OK=0; ");
-        script.append("if [ \"$STAGE_OK\" -eq 1 ] && [ -d \"$EXT_DATA\" ]; then ");
-        script.append("G_TMP=$(stat -c '%g' \"$EXT_DATA\" 2>/dev/null); [ -n \"$G_TMP\" ] && DATA_GRP=\"$G_TMP\"; ");
-        script.append("if mv -f \"$EXT_DATA\" \"$HOLD_DIR/data\" 2>/dev/null; then HOLD_DATA=1; else STAGE_OK=0; fi; ");
-        script.append("fi; ");
-        script.append("if [ \"$STAGE_OK\" -eq 1 ] && [ -d \"$EXT_OBB\" ]; then ");
-        script.append("G_TMP=$(stat -c '%g' \"$EXT_OBB\" 2>/dev/null); [ -n \"$G_TMP\" ] && OBB_GRP=\"$G_TMP\"; ");
-        script.append("if mv -f \"$EXT_OBB\" \"$HOLD_DIR/obb\" 2>/dev/null; then HOLD_OBB=1; else STAGE_OK=0; fi; ");
-        script.append("fi; ");
-        script.append("fi; ");
-        script.append("if [ \"$STAGE_OK\" -eq 1 ]; then ");
-        script.append("echo 'CX_STEP|54|Refreshing device profile...'; ");
-        script.append("UNINST_DONE=0; INST_OK=0; ");
-        script.append("if pm uninstall \"$PKG\" >/dev/null 2>&1; then ");
-        script.append("UNINST_DONE=1; ");
-        script.append("echo 'CX_STEP|64|Updating session environment...'; ");
-        script.append("SID=$(pm install-create -g --user 0 2>/dev/null | sed -n 's/.*\\[\\([0-9]*\\)\\].*/\\1/p' | head -n 1); ");
-        script.append("[ -n \"$SID\" ] || SID=$(pm install-create -g 2>/dev/null | sed -n 's/.*\\[\\([0-9]*\\)\\].*/\\1/p' | head -n 1); ");
-        script.append("[ -n \"$SID\" ] || SID=$(pm install-create 2>/dev/null | sed -n 's/.*\\[\\([0-9]*\\)\\].*/\\1/p' | head -n 1); ");
-        script.append("INST_OK=1; [ -n \"$SID\" ] || INST_OK=0; ");
-        script.append("if [ \"$INST_OK\" -eq 1 ]; then ");
-        script.append("for f in \"$APK_STAGE\"/*.apk; do ");
-        script.append("[ -s \"$f\" ] || { INST_OK=0; break; }; ");
-        script.append("bname=\"${f##*/}\"; SZ=$(stat -c '%s' \"$f\" 2>/dev/null || wc -c < \"$f\" | tr -d ' '); ");
-        script.append("cat \"$f\" | pm install-write -S \"$SZ\" \"$SID\" \"$bname\" - >/dev/null 2>&1 || { INST_OK=0; break; }; ");
-        script.append("done; ");
-        script.append("fi; ");
-        script.append("if [ \"$INST_OK\" -eq 1 ]; then ");
-        script.append("echo 'CX_STEP|78|Finalizing profile refresh...'; ");
-        script.append("pm install-commit \"$SID\" >/dev/null 2>&1 || INST_OK=0; ");
-        script.append("fi; ");
-        script.append("if [ \"$INST_OK\" -ne 1 ] && [ -n \"$SID\" ]; then pm install-abandon \"$SID\" >/dev/null 2>&1 || true; fi; ");
-        script.append("if [ \"$INST_OK\" -eq 1 ]; then ");
-        script.append("DATA_DIR=\"/data/user/0/$PKG\"; [ -d \"$DATA_DIR\" ] || DATA_DIR=\"/data/data/$PKG\"; ");
-        script.append("NEW_UID=$(stat -c '%u' \"$DATA_DIR\" 2>/dev/null); ");
-        script.append("[ -n \"$NEW_UID\" ] || NEW_UID=$(dumpsys package \"$PKG\" 2>/dev/null | sed -nE 's/.*(userId|appId)=([0-9]+).*/\\2/p' | head -n 1); ");
-        script.append("if [ ! -d \"$DATA_DIR\" ] && [ -n \"$NEW_UID\" ]; then mkdir -p \"$DATA_DIR\" 2>/dev/null || true; chown \"$NEW_UID:$NEW_UID\" \"$DATA_DIR\" 2>/dev/null || true; chmod 700 \"$DATA_DIR\" 2>/dev/null || true; restorecon \"$DATA_DIR\" >/dev/null 2>&1 || true; fi; ");
-        script.append("UID_GID=$(stat -c '%u:%g' \"$DATA_DIR\" 2>/dev/null); ");
-        script.append("[ -n \"$UID_GID\" ] || { [ -n \"$NEW_UID\" ] && UID_GID=\"$NEW_UID:$NEW_UID\"; }; ");
-        script.append("SSAID_OK=1; SSAID_MODE='APK_REFRESH'; ");
-        script.append("fi; ");
-        script.append("fi; ");
-        script.append("fi; ");
-        // Always restore held external data & obb back to /data/media/0/Android/{data,obb}/$PKG and fix UID ownership
-        script.append("echo 'CX_STEP|86|Restoring game assets...'; ");
-        script.append("if [ \"$HOLD_DATA\" -eq 1 ] && [ -d \"$HOLD_DIR/data\" ]; then ");
-        script.append("rm -rf \"$EXT_DATA\" 2>/dev/null || true; mkdir -p /data/media/0/Android/data 2>/dev/null || true; ");
-        script.append("mv -f \"$HOLD_DIR/data\" \"$EXT_DATA\" 2>/dev/null || true; ");
-        script.append("TARGET_UID=\"$NEW_UID\"; [ -n \"$TARGET_UID\" ] || TARGET_UID=$(stat -c '%u' \"$DATA_DIR\" 2>/dev/null); ");
-        script.append("if [ -n \"$TARGET_UID\" ]; then chown -R \"$TARGET_UID:$DATA_GRP\" \"$EXT_DATA\" 2>/dev/null || chown -R \"$TARGET_UID:ext_data_rw\" \"$EXT_DATA\" 2>/dev/null || true; fi; ");
-        script.append("restorecon -RF \"$EXT_DATA\" >/dev/null 2>&1 || true; ");
-        script.append("fi; ");
-        script.append("if [ \"$HOLD_OBB\" -eq 1 ] && [ -d \"$HOLD_DIR/obb\" ]; then ");
-        script.append("rm -rf \"$EXT_OBB\" 2>/dev/null || true; mkdir -p /data/media/0/Android/obb 2>/dev/null || true; ");
-        script.append("mv -f \"$HOLD_DIR/obb\" \"$EXT_OBB\" 2>/dev/null || true; ");
-        script.append("TARGET_UID=\"$NEW_UID\"; [ -n \"$TARGET_UID\" ] || TARGET_UID=$(stat -c '%u' \"$DATA_DIR\" 2>/dev/null); ");
-        script.append("if [ -n \"$TARGET_UID\" ]; then chown -R \"$TARGET_UID:$OBB_GRP\" \"$EXT_OBB\" 2>/dev/null || chown -R \"$TARGET_UID:ext_obb_rw\" \"$EXT_OBB\" 2>/dev/null || true; fi; ");
-        script.append("restorecon -RF \"$EXT_OBB\" >/dev/null 2>&1 || true; ");
-        script.append("fi; ");
-        script.append("rmdir \"$HOLD_DIR\" 2>/dev/null || true; ");
-        script.append("if [ \"${UNINST_DONE:-0}\" -eq 1 ] && [ \"${INST_OK:-0}\" -ne 1 ]; then ");
-        script.append("echo \"CX_GUEST_ERR_REFRESH|BAK=$HAD_BAK|$APK_STAGE\"; exit 0; ");
-        script.append("fi; ");
-        script.append("rm -rf \"$APK_STAGE\" 2>/dev/null || true; ");
-        script.append("fi; ");
-
         // Fallback: rotate target package's 16-hex SSAID in /data/system/users/0/settings_ssaid.xml (requires reboot)
         script.append("if [ \"$SSAID_OK\" -eq 0 ] && [ -s \"$SSAID_FILE\" ]; then ");
-        script.append("echo 'CX_STEP|88|Rotating system SSAID fallback...'; ");
+        script.append("echo 'CX_STEP|70|Updating system device profile...'; ");
         script.append("if [ -d \"$BAK_DIR\" ]; then cp -f \"$SSAID_FILE\" \"$BAK_DIR/settings_ssaid.xml\" 2>/dev/null && chmod 600 \"$BAK_DIR/settings_ssaid.xml\" 2>/dev/null || true; fi; ");
         script.append("TMP_XML=\"/data/system/users/0/.cx_ssaid_in_$$.xml\"; ");
         script.append("TMP_NEW=\"/data/system/users/0/.cx_ssaid_out_$$.xml\"; ");
@@ -887,16 +803,13 @@ public final class RootShieldToolkit {
             boolean hadBak = out.contains("BAK=1");
             boolean ssaidRotated = out.contains("SSAID=1");
             boolean isXposed = out.contains("MODE=XPOSED");
-            boolean isApkRefresh = out.contains("MODE=APK_REFRESH");
-            boolean rebootRequired = ssaidRotated && !isXposed && !isApkRefresh;
+            boolean rebootRequired = ssaidRotated && !isXposed;
             StringBuilder msg = new StringBuilder();
             msg.append("Guest session reset for ").append(safe).append(".\n\n")
                .append("New Device UUID:\n").append(newUuid);
             if (isXposed) {
                 msg.append("\n\nNew SSAID:\n").append(newSsaid);
                 msg.append("\n\nInstant Vector/LSPosed ID rotation active — no reboot required. OBB, Paks & Config were preserved.");
-            } else if (isApkRefresh) {
-                msg.append("\n\nNew system SSAID applied immediately (no reboot required). OBB, Paks & Config were preserved.\n\nNote: If prompted, allow mic/storage permission when PUBG opens.");
             } else if (ssaidRotated) {
                 msg.append("\n\nNew SSAID:\n").append(newSsaid);
                 msg.append("\n\nIMPORTANT: Reboot the device BEFORE opening PUBG so Android applies the new SSAID — opening PUBG before rebooting will reload and re-cache the old guest.");
@@ -904,10 +817,6 @@ public final class RootShieldToolkit {
                 msg.append("\n\nOBB, Paks & Config were preserved. Open PUBG and tap Guest to create a fresh account.");
             }
             return new GuestResetResult(true, newUuid, hadBak, ssaidRotated, rebootRequired, msg.toString());
-        }
-        if (out.contains("CX_GUEST_ERR_REFRESH")) {
-            return new GuestResetResult(false, "", out.contains("BAK=1"),
-                    "Could not complete profile refresh for " + safe + ". OBB & Paks were restored cleanly.");
         }
         if (out.contains("CX_GUEST_ERR_NODIR")) {
             return new GuestResetResult(false, "", false,

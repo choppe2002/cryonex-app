@@ -6,6 +6,8 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.FileReader;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -120,6 +122,49 @@ public class CryonexXposedHook implements IXposedHookLoadPackage {
                     ContentResolver.class,
                     String.class,
                     ssaidHook);
+        } catch (Throwable ignored) {}
+
+        try {
+            XposedHelpers.findAndHookMethod(
+                    "android.provider.Settings$System",
+                    lpparam.classLoader,
+                    "getStringForUser",
+                    ContentResolver.class,
+                    String.class,
+                    int.class,
+                    ssaidHook);
+        } catch (Throwable ignored) {}
+
+        try {
+            XposedHelpers.findAndHookMethod(
+                    "android.provider.Settings$System",
+                    lpparam.classLoader,
+                    "getString",
+                    ContentResolver.class,
+                    String.class,
+                    ssaidHook);
+        } catch (Throwable ignored) {}
+
+        try {
+            XposedHelpers.findAndHookMethod(
+                    "android.media.MediaDrm",
+                    lpparam.classLoader,
+                    "getPropertyByteArray",
+                    String.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (param == null || param.args == null || param.args.length < 1) return;
+                            if (!"deviceUniqueId".equals(param.args[0])) return;
+                            String override = readOverrideSsaid(pkg);
+                            if (override == null) return;
+                            try {
+                                MessageDigest md = MessageDigest.getInstance("SHA-256");
+                                byte[] derived = md.digest((override + ":cx_wv").getBytes(StandardCharsets.UTF_8));
+                                param.setResult(derived);
+                            } catch (Throwable ignored) {}
+                        }
+                    });
         } catch (Throwable ignored) {}
     }
 }
