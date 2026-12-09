@@ -1086,7 +1086,7 @@ public class MainActivity extends AppCompatActivity {
     private void runCleanTempAsync() {
         AppUpdater.showBanner(this, "Cleaning stale /data/local/tmp files...", AppUpdater.BANNER_LOADING);
         new Thread(() -> {
-            final String msg = RootShieldToolkit.cleanTempArtifacts();
+            final String msg = RootShieldToolkit.cleanTempArtifacts(this);
             runOnUiThread(() -> {
                 if (!isFinishing() && !isDestroyed()) {
                     AppUpdater.showBanner(this, msg, AppUpdater.BANNER_SUCCESS);

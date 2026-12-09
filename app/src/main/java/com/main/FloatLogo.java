@@ -1924,7 +1924,7 @@ public class FloatLogo extends Service {
 
                 Button btnCleanTmp = makeActionBtn("CLEAN /data/local/tmp", "#FF1E2538", "#FFFBBF24");
                 btnCleanTmp.setOnClickListener(v -> new Thread(() -> {
-                    final String msg = RootShieldToolkit.cleanTempArtifacts();
+                    final String msg = RootShieldToolkit.cleanTempArtifacts(FloatLogo.this);
                     if (rootLayout != null) {
                         rootLayout.post(() -> {
                             Toast.makeText(FloatLogo.this, msg, Toast.LENGTH_SHORT).show();

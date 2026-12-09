@@ -128,6 +128,19 @@ public final class RootShieldToolkit {
     }
 
     /**
+     * Migrates legacy offsets config (if context is available), migrates legacy guest backups
+     * into /data/adb/.cx_gbak_<pkg> (0700) when /data/adb exists, and cleans stale temp files.
+     */
+    public static String cleanTempArtifacts(Context ctx) {
+        if (ctx != null) {
+            try {
+                migrateLegacyOffsetsCfg(ctx.getApplicationContext());
+            } catch (Throwable ignored) {}
+        }
+        return cleanTempArtifacts();
+    }
+
+    /**
      * Cleans stale diagnostic and legacy temp files in /data/local/tmp, migrating any
      * legacy guest backups into /data/adb/.cx_gbak_<pkg> (0700) when /data/adb exists.
      */
@@ -409,7 +422,11 @@ public final class RootShieldToolkit {
                 "echo IPT=$(iptables -L CRYONEX_FW -n 2>/dev/null | head -n 1 | grep -c CRYONEX_FW); " +
                 "echo IPT6=$(ip6tables -L CRYONEX_FW -n 2>/dev/null | head -n 1 | grep -c CRYONEX_FW); " +
                 "echo XTS=$(iptables -m string --help >/dev/null 2>&1 && echo YES || echo NO); " +
-                "echo TMPSTALE=$(ls /data/local/tmp/*.log /data/local/tmp/*.tmp /data/local/tmp/sock64 /data/local/tmp/sock /data/local/tmp/svc_* /data/local/tmp/libcx_shield.so /data/local/tmp/cryonex_shield* /data/local/tmp/cryonex_offsets* /data/local/tmp/frida-server* /data/local/tmp/re.frida.server* /data/local/tmp/MobileDumper* /data/local/tmp/module_*.apk /data/local/tmp/eplus-*.apk 2>/dev/null | wc -l); " +
+                "if [ -d /data/adb ]; then " +
+                "  echo TMPSTALE=$(ls -d /data/local/tmp/*.log /data/local/tmp/*.tmp /data/local/tmp/sock64 /data/local/tmp/sock /data/local/tmp/svc_* /data/local/tmp/libcx_shield.so /data/local/tmp/cryonex_shield* /data/local/tmp/cryonex_offsets* /data/local/tmp/cryonex_guest_bak* /data/local/tmp/cryonex_loginid_bak* /data/local/tmp/frida-server* /data/local/tmp/re.frida.server* /data/local/tmp/MobileDumper* /data/local/tmp/module_*.apk /data/local/tmp/eplus-*.apk 2>/dev/null | wc -l); " +
+                "else " +
+                "  echo TMPSTALE=$(ls -d /data/local/tmp/*.log /data/local/tmp/*.tmp /data/local/tmp/sock64 /data/local/tmp/sock /data/local/tmp/svc_* /data/local/tmp/libcx_shield.so /data/local/tmp/cryonex_shield* /data/local/tmp/cryonex_offsets* /data/local/tmp/frida-server* /data/local/tmp/re.frida.server* /data/local/tmp/MobileDumper* /data/local/tmp/module_*.apk /data/local/tmp/eplus-*.apk 2>/dev/null | wc -l); " +
+                "fi; " +
                 "if command -v magisk >/dev/null 2>&1; then " +
                 "  DENY=$(magisk --denylist ls 2>/dev/null | grep -F -c " + safe + "); " +
                 "  echo ROOT_TYPE=MAGISK:$DENY; " +
@@ -653,14 +670,20 @@ public final class RootShieldToolkit {
         script.append("if [ -s \"$TMP_XML\" ]; then ");
         script.append("if awk -v pkg=\"$PKG\" -v nval='").append(newSsaid).append("' '")
               .append("BEGIN { chg = 0 } ")
-              .append("{ if (index($0, \"name=\\\"\" pkg \"\\\"\") > 0 || index($0, \"package=\\\"\" pkg \"\\\"\") > 0) { ")
-              .append("if (match($0, /value=\"[0-9a-fA-F]+\"/)) { gsub(/value=\"[0-9a-fA-F]+\"/, \"value=\\\"\" nval \"\\\"\"); chg = 1 } ")
-              .append("if (match($0, /defaultValue=\"[0-9a-fA-F]+\"/)) { gsub(/defaultValue=\"[0-9a-fA-F]+\"/, \"defaultValue=\\\"\" nval \"\\\"\") } ")
-              .append("} print } END { if (!chg) exit 2 }' \"$TMP_XML\" > \"$TMP_NEW\" 2>/dev/null && [ -s \"$TMP_NEW\" ]; then ");
+              .append("{ n = split($0, p, \"<setting\"); out = p[1]; ")
+              .append("for (i = 2; i <= n; i++) { seg = \"<setting\" p[i]; ")
+              .append("if (index(seg, \"package=\\\"\" pkg \"\\\"\") > 0 || index(seg, \"name=\\\"\" pkg \"\\\"\") > 0) { ")
+              .append("if (match(seg, / value=\"[0-9a-fA-F]+\"/)) { sub(/ value=\"[0-9a-fA-F]+\"/, \" value=\\\"\" nval \"\\\"\", seg); chg = 1 } ")
+              .append("if (match(seg, / defaultValue=\"[0-9a-fA-F]+\"/)) { sub(/ defaultValue=\"[0-9a-fA-F]+\"/, \" defaultValue=\\\"\" nval \"\\\"\", seg) } ")
+              .append("} out = out seg } print out } END { if (!chg) exit 2 }' \"$TMP_XML\" > \"$TMP_NEW\" 2>/dev/null && [ -s \"$TMP_NEW\" ]; then ");
         script.append("if [ \"$IS_ABX\" -eq 1 ]; then ");
-        script.append("if xml2abx \"$TMP_NEW\" \"$TMP_BIN\" >/dev/null 2>&1 && [ -s \"$TMP_BIN\" ] && mv -f \"$TMP_BIN\" \"$SSAID_FILE\" 2>/dev/null; then SSAID_OK=1; fi; ");
+        script.append("if xml2abx \"$TMP_NEW\" \"$TMP_BIN\" >/dev/null 2>&1 && [ -s \"$TMP_BIN\" ] && ")
+              .append("abx2xml \"$TMP_BIN\" - 2>/dev/null | grep -Fq '").append(newSsaid).append("' && ")
+              .append("mv -f \"$TMP_BIN\" \"$SSAID_FILE\" 2>/dev/null; then SSAID_OK=1; fi; ");
         script.append("else ");
-        script.append("if mv -f \"$TMP_NEW\" \"$SSAID_FILE\" 2>/dev/null; then SSAID_OK=1; fi; ");
+        script.append("if grep -Fq '").append(newSsaid).append("' \"$TMP_NEW\" 2>/dev/null && ")
+              .append("grep -Fq '</settings>' \"$TMP_NEW\" 2>/dev/null && ")
+              .append("mv -f \"$TMP_NEW\" \"$SSAID_FILE\" 2>/dev/null; then SSAID_OK=1; fi; ");
         script.append("fi; ");
         script.append("if [ \"$SSAID_OK\" -eq 1 ]; then ");
         script.append("chown system:system \"$SSAID_FILE\" 2>/dev/null || chown 1000:1000 \"$SSAID_FILE\" 2>/dev/null || true; ");
