@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="xposed_scope">
+        <item>com.tencent.ig</item>
+        <item>com.tencent.igfit</item>
+        <item>com.pubg.krmobile</item>
+        <item>com.pubg.imobile</item>
+        <item>com.vng.pubgmobile</item>
+        <item>com.rekoo.pubgm</item>
+        <item>com.rekoo.pubg</item>
+    </string-array>
+</resources>

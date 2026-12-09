@@ -1150,16 +1150,32 @@ public class MainActivity extends AppCompatActivity {
         if (guestResetInFlight) return;
         guestResetInFlight = true;
         if (btnResetGuest != null) btnResetGuest.setEnabled(false);
-        AppUpdater.showBanner(this, "Resetting " + gameLabel + " guest account...", AppUpdater.BANNER_LOADING);
+        final AppUpdater.StyledProgressHandle prog = AppUpdater.showStyledProgressDialog(
+                this,
+                "Resetting Guest Account",
+                gameLabel.toUpperCase(Locale.US),
+                "Preparing environment...",
+                false,
+                null);
+        prog.setSmoothProgress(5);
         new Thread(() -> {
-            final RootShieldToolkit.GuestResetResult res = RootShieldToolkit.resetGuestAccount(pkg);
+            final RootShieldToolkit.GuestResetResult res = RootShieldToolkit.resetGuestAccount(
+                    pkg,
+                    (pct, status) -> runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        prog.setSmoothProgress(pct);
+                        if (status != null && !status.isEmpty()) {
+                            prog.subtitleView.setText(status);
+                        }
+                    }));
             runOnUiThread(() -> {
                 guestResetInFlight = false;
+                prog.dismissSafe();
                 if (isFinishing() || isDestroyed()) return;
                 if (btnResetGuest != null) btnResetGuest.setEnabled(true);
                 if (res.ok) {
                     AppUpdater.showBanner(this, "Guest account reset (" + gameLabel + ")", AppUpdater.BANNER_SUCCESS);
-                    if (res.ssaidRotated) {
+                    if (res.rebootRequired) {
                         AppUpdater.showStyledMessageDialog(
                                 this, "Guest Account Reset", res.message, true,
                                 "REBOOT NOW", () -> new Thread(RootShieldToolkit::rebootDevice, "cx-reboot").start());
@@ -1171,7 +1187,7 @@ public class MainActivity extends AppCompatActivity {
                     AppUpdater.showStyledMessageDialog(this, "Guest Reset Failed", res.message, false);
                 }
             });
-        }).start();
+        }, "cx-guest-reset").start();
     }
 
     private void runGuestRestoreAsync(String gameLabel, String pkg) {
@@ -1188,7 +1204,7 @@ public class MainActivity extends AppCompatActivity {
                 AppUpdater.showBanner(this,
                         res.ok ? "Previous guest restored" : "Guest restore failed",
                         res.ok ? AppUpdater.BANNER_SUCCESS : AppUpdater.BANNER_ERROR);
-                if (res.ok && res.ssaidRotated) {
+                if (res.ok && res.rebootRequired) {
                     AppUpdater.showStyledMessageDialog(
                             this,
                             "Guest Restored",
