@@ -2,6 +2,8 @@ package com.main;
 
 import android.content.ContentResolver;
 
+import org.json.JSONObject;
+
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -11,13 +13,19 @@ import java.security.MessageDigest;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
- * Optional LSPosed / Vector Xposed hook for instant zero-reboot guest SSAID rotation.
- * Reads the per-package 16-hex override from the target app's own private
- * shared_prefs/.cx_ssaid file (0600, target UID owned) and returns it for Settings.Secure.ANDROID_ID.
+ * Optional LSPosed / Vector Xposed hook for instant zero-reboot guest identity rotation.
+ * Reads the per-package 16-hex seed from the target app's own private shared_prefs/.cx_ssaid
+ * (0600, target UID owned) and coherently derives & overrides:
+ *  - Settings.Secure / Settings.System ANDROID_ID (16-hex)
+ *  - android.media.MediaDrm deviceUniqueId (32-byte SHA-256)
+ *  - TGPA / VmpHelper XID (64-hex) & OAID (32-hex)
+ *  - iMSDK DeviceUtils ugId, gameDeviceId & Google Ad ID
+ *  - iMSDK GuestLogin.login2Channel extraJson ugId/ugId1
  */
 public class CryonexXposedHook implements IXposedHookLoadPackage {
     private static volatile long cachedMtime = -1L;
@@ -72,6 +80,45 @@ public class CryonexXposedHook implements IXposedHookLoadPackage {
         return null;
     }
 
+    private static byte[] sha256Bytes(String input) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static String sha256Hex(String input) {
+        byte[] b = sha256Bytes(input);
+        if (b == null) return null;
+        final char[] hex = "0123456789abcdef".toCharArray();
+        char[] out = new char[b.length * 2];
+        for (int i = 0; i < b.length; i++) {
+            int v = b[i] & 0xFF;
+            out[i * 2] = hex[v >>> 4];
+            out[i * 2 + 1] = hex[v & 0x0F];
+        }
+        return new String(out);
+    }
+
+    private static String deriveXid(String ssaid) {
+        return sha256Hex(ssaid + ":cx_xid");
+    }
+
+    private static String deriveOaid(String ssaid) {
+        String h = sha256Hex(ssaid + ":cx_oaid");
+        return (h != null && h.length() >= 32) ? h.substring(0, 32) : null;
+    }
+
+    private static String deriveGaid(String ssaid) {
+        String h = sha256Hex(ssaid + ":cx_gaid");
+        if (h == null || h.length() < 32) return null;
+        return h.substring(0, 8) + "-" + h.substring(8, 12)
+                + "-4" + h.substring(13, 16)
+                + "-8" + h.substring(17, 20)
+                + "-" + h.substring(20, 32);
+    }
+
     private static void touchReadyMarker(String pkg) {
         try {
             File dir = new File("/data/user/0/" + pkg + "/cache");
@@ -85,12 +132,23 @@ public class CryonexXposedHook implements IXposedHookLoadPackage {
         } catch (Throwable ignored) {}
     }
 
+    private static void hookAllSafe(ClassLoader cl, String className, String methodName, XC_MethodHook cb) {
+        try {
+            Class<?> cls = XposedHelpers.findClassIfExists(className, cl);
+            if (cls != null) {
+                XposedBridge.hookAllMethods(cls, methodName, cb);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
         if (lpparam == null || !isSupportedPackage(lpparam.packageName)) return;
         final String pkg = lpparam.packageName;
+        final ClassLoader cl = lpparam.classLoader;
         touchReadyMarker(pkg);
 
+        // 1. Settings.Secure & Settings.System ANDROID_ID
         XC_MethodHook ssaidHook = new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
@@ -105,51 +163,29 @@ public class CryonexXposedHook implements IXposedHookLoadPackage {
 
         try {
             XposedHelpers.findAndHookMethod(
-                    "android.provider.Settings$Secure",
-                    lpparam.classLoader,
-                    "getStringForUser",
-                    ContentResolver.class,
-                    String.class,
-                    int.class,
-                    ssaidHook);
+                    "android.provider.Settings$Secure", cl, "getStringForUser",
+                    ContentResolver.class, String.class, int.class, ssaidHook);
         } catch (Throwable ignored) {}
-
         try {
             XposedHelpers.findAndHookMethod(
-                    "android.provider.Settings$Secure",
-                    lpparam.classLoader,
-                    "getString",
-                    ContentResolver.class,
-                    String.class,
-                    ssaidHook);
+                    "android.provider.Settings$Secure", cl, "getString",
+                    ContentResolver.class, String.class, ssaidHook);
         } catch (Throwable ignored) {}
-
         try {
             XposedHelpers.findAndHookMethod(
-                    "android.provider.Settings$System",
-                    lpparam.classLoader,
-                    "getStringForUser",
-                    ContentResolver.class,
-                    String.class,
-                    int.class,
-                    ssaidHook);
+                    "android.provider.Settings$System", cl, "getStringForUser",
+                    ContentResolver.class, String.class, int.class, ssaidHook);
         } catch (Throwable ignored) {}
-
         try {
             XposedHelpers.findAndHookMethod(
-                    "android.provider.Settings$System",
-                    lpparam.classLoader,
-                    "getString",
-                    ContentResolver.class,
-                    String.class,
-                    ssaidHook);
+                    "android.provider.Settings$System", cl, "getString",
+                    ContentResolver.class, String.class, ssaidHook);
         } catch (Throwable ignored) {}
 
+        // 2. Widevine MediaDrm deviceUniqueId
         try {
             XposedHelpers.findAndHookMethod(
-                    "android.media.MediaDrm",
-                    lpparam.classLoader,
-                    "getPropertyByteArray",
+                    "android.media.MediaDrm", cl, "getPropertyByteArray",
                     String.class,
                     new XC_MethodHook() {
                         @Override
@@ -158,13 +194,127 @@ public class CryonexXposedHook implements IXposedHookLoadPackage {
                             if (!"deviceUniqueId".equals(param.args[0])) return;
                             String override = readOverrideSsaid(pkg);
                             if (override == null) return;
-                            try {
-                                MessageDigest md = MessageDigest.getInstance("SHA-256");
-                                byte[] derived = md.digest((override + ":cx_wv").getBytes(StandardCharsets.UTF_8));
+                            byte[] derived = sha256Bytes(override + ":cx_wv");
+                            if (derived != null) {
                                 param.setResult(derived);
-                            } catch (Throwable ignored) {}
+                            }
                         }
                     });
         } catch (Throwable ignored) {}
+
+        // 3. TGPA / VmpHelper XID & OAID (source of persistent ugId / XID)
+        XC_MethodHook tgpaDataHook = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                if (param == null || param.args == null || param.args.length < 1) return;
+                if (!(param.args[0] instanceof String)) return;
+                String key = (String) param.args[0];
+                String override = readOverrideSsaid(pkg);
+                if (override == null) return;
+                if ("XID".equalsIgnoreCase(key) || "XIDV8".equalsIgnoreCase(key)) {
+                    String xid = deriveXid(override);
+                    if (xid != null) param.setResult(xid);
+                } else if ("OAID".equalsIgnoreCase(key)) {
+                    String oaid = deriveOaid(override);
+                    if (oaid != null) param.setResult(oaid);
+                }
+            }
+        };
+        hookAllSafe(cl, "com.ihoc.mgpa.MgpaManager", "getDataFromTGPA", tgpaDataHook);
+        hookAllSafe(cl, "com.tencent.hawk.bridge.VmpHelper", "getDataFromTGPA", tgpaDataHook);
+
+        hookAllSafe(cl, "com.tencent.hawk.bridge.VmpHelper", "getXid", new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                String override = readOverrideSsaid(pkg);
+                if (override == null) return;
+                String xid = deriveXid(override);
+                if (xid != null) param.setResult(xid);
+            }
+        });
+        hookAllSafe(cl, "com.tencent.hawk.bridge.VmpHelper", "getOAID", new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                String override = readOverrideSsaid(pkg);
+                if (override == null) return;
+                String oaid = deriveOaid(override);
+                if (oaid != null) param.setResult(oaid);
+            }
+        });
+
+        // 4. iMSDK DeviceUtils ugId, gameDeviceId & Google Ad ID
+        hookAllSafe(cl, "com.tencent.imsdk.android.tools.DeviceUtils", "getUgId", new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                String override = readOverrideSsaid(pkg);
+                if (override == null) return;
+                String xid = deriveXid(override);
+                if (xid != null) param.setResult(xid);
+            }
+        });
+        hookAllSafe(cl, "com.tencent.imsdk.android.tools.DeviceUtils", "setUgId", new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                if (param == null || param.args == null || param.args.length < 2) return;
+                String override = readOverrideSsaid(pkg);
+                if (override == null) return;
+                String xid = deriveXid(override);
+                if (xid != null) param.args[1] = xid;
+            }
+        });
+        hookAllSafe(cl, "com.tencent.imsdk.android.tools.DeviceUtils", "getGameDeviceId", new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                String override = readOverrideSsaid(pkg);
+                if (override != null) param.setResult(override);
+            }
+        });
+        hookAllSafe(cl, "com.tencent.imsdk.android.tools.DeviceUtils", "setGameDeviceId", new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                if (param == null || param.args == null || param.args.length < 2) return;
+                String override = readOverrideSsaid(pkg);
+                if (override != null) param.args[1] = override;
+            }
+        });
+        hookAllSafe(cl, "com.tencent.imsdk.android.tools.DeviceUtils", "getGoogleAdId", new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                String override = readOverrideSsaid(pkg);
+                if (override == null) return;
+                String gaid = deriveGaid(override);
+                if (gaid != null) param.setResult(gaid);
+            }
+        });
+
+        // 5. iMSDK GuestLogin.login2Channel extraJson rewrite (catches native-sourced ugId/ugId1)
+        hookAllSafe(cl, "com.tencent.imsdk.android.base.login.GuestLogin", "login2Channel", new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                if (param == null || param.args == null || param.args.length < 2) return;
+                if (!(param.args[1] instanceof String)) return;
+                String override = readOverrideSsaid(pkg);
+                if (override == null) return;
+                String xid = deriveXid(override);
+                if (xid == null) return;
+                String raw = ((String) param.args[1]).trim();
+                if (!raw.startsWith("{")) return;
+                try {
+                    JSONObject jo = new JSONObject(raw);
+                    boolean changed = false;
+                    if (jo.has("ugId")) {
+                        jo.put("ugId", xid);
+                        changed = true;
+                    }
+                    if (jo.has("ugId1")) {
+                        jo.put("ugId1", xid);
+                        changed = true;
+                    }
+                    if (changed) {
+                        param.args[1] = jo.toString();
+                    }
+                } catch (Throwable ignored) {}
+            }
+        });
     }
 }

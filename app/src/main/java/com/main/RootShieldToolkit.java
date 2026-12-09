@@ -5,6 +5,8 @@ import android.os.SystemClock;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -599,6 +601,22 @@ public final class RootShieldToolkit {
         return new String(out);
     }
 
+    private static String sha256Hex(String input, String fallback) {
+        try {
+            byte[] b = MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8));
+            final char[] hex = "0123456789abcdef".toCharArray();
+            char[] out = new char[b.length * 2];
+            for (int i = 0; i < b.length; i++) {
+                int v = b[i] & 0xFF;
+                out[i * 2] = hex[v >>> 4];
+                out[i * 2 + 1] = hex[v & 0x0F];
+            }
+            return new String(out);
+        } catch (Throwable ignored) {
+            return fallback;
+        }
+    }
+
     public static boolean hasGuestBackup(String pkg) {
         String safe = sanitizePkg(pkg);
         if (safe.isEmpty()) return false;
@@ -629,9 +647,9 @@ public final class RootShieldToolkit {
 
         final String newRandom = randomHex(16);
         final String newInstall = randomHex(16);
-        final String newUgId = randomHex(64);
         final String newUuid = UUID.randomUUID().toString().toLowerCase(Locale.US);
         final String newSsaid = randomHex(16);
+        final String newUgId = sha256Hex(newSsaid + ":cx_xid", randomHex(64));
         final String newGameDeviceId = newSsaid;
 
         StringBuilder script = new StringBuilder();
