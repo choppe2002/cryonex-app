@@ -4,6 +4,7 @@ import android.app.Service;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Outline;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -12,11 +13,16 @@ import android.os.IBinder;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
+
+import com.cryonex.app.R;
 
 public class FloatAimbot extends Service {
     static {
@@ -131,23 +137,46 @@ public class FloatAimbot extends Service {
 
             LinearLayout container = new LinearLayout(this);
             container.setOrientation(LinearLayout.VERTICAL);
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(Color.parseColor("#F00D121E"));
-            bg.setStroke(dp(1), Color.parseColor("#8838BDF8"));
-            bg.setCornerRadius(dp(14));
+            GradientDrawable bg = new GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    new int[]{Color.parseColor("#F2161B2E"), Color.parseColor("#F70B0E18")});
+            bg.setStroke(dp(1), Color.parseColor("#668B5CF6"));
+            bg.setCornerRadius(dp(16));
             container.setBackground(bg);
             container.setPadding(dp(12), dp(10), dp(12), dp(10));
-            container.setMinimumWidth(dp(212));
+            container.setMinimumWidth(dp(216));
 
-            // Draggable Header Row
+            // Draggable Header Row with Circular Mini Logo
             LinearLayout headerRow = new LinearLayout(this);
             headerRow.setOrientation(LinearLayout.HORIZONTAL);
             headerRow.setGravity(Gravity.CENTER_VERTICAL);
             headerRow.setPadding(0, 0, 0, dp(6));
 
+            FrameLayout miniHalo = new FrameLayout(this);
+            miniHalo.setBackgroundResource(R.drawable.logo_glow_circle);
+            int mPad = dp(3);
+            miniHalo.setPadding(mPad, mPad, mPad, mPad);
+            ImageView miniLogo = new ImageView(this);
+            miniLogo.setImageResource(R.drawable.cx_logo);
+            miniLogo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                miniLogo.setOutlineProvider(new ViewOutlineProvider() {
+                    @Override
+                    public void getOutline(View view, Outline outline) {
+                        outline.setOval(0, 0, view.getWidth(), view.getHeight());
+                    }
+                });
+                miniLogo.setClipToOutline(true);
+            }
+            miniHalo.addView(miniLogo, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            LinearLayout.LayoutParams mhLp = new LinearLayout.LayoutParams(dp(22), dp(22));
+            mhLp.rightMargin = dp(6);
+            headerRow.addView(miniHalo, mhLp);
+
             TextView header = new TextView(this);
             header.setText("AIM QUICK HUD");
-            header.setTextColor(Color.parseColor("#FF38BDF8"));
+            header.setTextColor(Color.parseColor("#FFA78BFA"));
             header.setTextSize(11.5f);
             header.setTypeface(null, Typeface.BOLD);
             header.setLetterSpacing(0.08f);
@@ -252,14 +281,15 @@ public class FloatAimbot extends Service {
             boneBtn = new TextView(this);
             int curBone = Math.max(0, Math.min(3, CryonexConfig.aimTargetBone));
             boneBtn.setText("BONE: " + BONE_NAMES[curBone] + "  ↻");
-            boneBtn.setTextColor(Color.parseColor("#FF080A10"));
+            boneBtn.setTextColor(Color.parseColor("#FFF8FAFC"));
             boneBtn.setTextSize(10.5f);
             boneBtn.setTypeface(null, Typeface.BOLD);
             boneBtn.setGravity(Gravity.CENTER);
             boneBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
-            GradientDrawable bBg = new GradientDrawable();
-            bBg.setColor(Color.parseColor("#FF38BDF8"));
-            bBg.setCornerRadius(dp(8));
+            GradientDrawable bBg = new GradientDrawable(
+                    GradientDrawable.Orientation.LEFT_RIGHT,
+                    new int[]{Color.parseColor("#FF6366F1"), Color.parseColor("#FF8B5CF6")});
+            bBg.setCornerRadius(dp(9));
             boneBtn.setBackground(bBg);
             LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -393,7 +423,7 @@ public class FloatAimbot extends Service {
 
     private void tintSeekBar(SeekBar sb) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            ColorStateList accent = ColorStateList.valueOf(Color.parseColor("#FF38BDF8"));
+            ColorStateList accent = ColorStateList.valueOf(Color.parseColor("#FF8B5CF6"));
             sb.setProgressTintList(accent);
             sb.setThumbTintList(accent);
         }

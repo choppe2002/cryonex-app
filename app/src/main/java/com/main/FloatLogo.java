@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Outline;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -19,6 +20,7 @@ import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
@@ -520,7 +522,7 @@ public class FloatLogo extends Service {
             col = Color.parseColor("#FFFACC15");
         } else if (state == 8) {
             statusLine = "● TESTING: Injecting test swipe...";
-            col = Color.parseColor("#FF38BDF8");
+            col = Color.parseColor("#FFA78BFA");
         } else if (state == 5) {
             statusLine = "✕ ERROR: Touch device denied (Root required)";
             col = Color.parseColor("#FFF87171");
@@ -712,18 +714,28 @@ public class FloatLogo extends Service {
         rootLayout = new LinearLayout(this);
         rootLayout.setOrientation(LinearLayout.VERTICAL);
 
-        // 1. Draggable CX Floating Icon
-        ImageView cxIcon = new ImageView(this);
-        cxIcon.setImageResource(R.drawable.cx_logo);
-        int iconPx = dp(48);
+        // 1. Draggable CX Floating Icon (Unified Glowing Circular Logo)
+        FrameLayout cxIcon = new FrameLayout(this);
+        int iconPx = dp(54);
         cxIcon.setLayoutParams(new LinearLayout.LayoutParams(iconPx, iconPx));
-        GradientDrawable iconBg = new GradientDrawable();
-        iconBg.setColor(Color.parseColor("#EE0E1320"));
-        iconBg.setStroke(dp(2), Color.parseColor("#FF38BDF8"));
-        iconBg.setCornerRadius(dp(24));
-        cxIcon.setBackground(iconBg);
-        cxIcon.setPadding(dp(7), dp(7), dp(7), dp(7));
-        cxIcon.setElevation(dp(6));
+        cxIcon.setBackgroundResource(R.drawable.logo_glow_circle);
+        int iconPad = dp(9);
+        cxIcon.setPadding(iconPad, iconPad, iconPad, iconPad);
+        ImageView cxLogoImg = new ImageView(this);
+        cxLogoImg.setImageResource(R.drawable.cx_logo);
+        cxLogoImg.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            cxLogoImg.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setOval(0, 0, view.getWidth(), view.getHeight());
+                }
+            });
+            cxLogoImg.setClipToOutline(true);
+            cxIcon.setElevation(dp(8));
+        }
+        cxIcon.addView(cxLogoImg, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER));
         cxIcon.setOnTouchListener(makeDragListener(true));
 
         // Responsive menu size (never clips on compact landscape or portrait displays)
@@ -733,17 +745,18 @@ public class FloatLogo extends Service {
         menuW = Math.max(dp(310), menuW);
         menuH = Math.max(dp(250), menuH);
 
-        // 2. Cryonex V1.6 Obsidian-Glass 7-Tab Menu Window
+        // 2. Cryonex Aurora Glass 8-Tab Menu Window
         menuWindow = new LinearLayout(this);
         menuWindow.setOrientation(LinearLayout.VERTICAL);
         menuWindow.setVisibility(View.GONE);
         menuWindow.setAlpha(CryonexConfig.menuOpacity / 100f);
-        GradientDrawable winBg = new GradientDrawable();
-        winBg.setColor(Color.parseColor("#F50C101B"));
-        winBg.setStroke(dp(1), Color.parseColor("#7738BDF8"));
-        winBg.setCornerRadius(dp(14));
+        GradientDrawable winBg = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{Color.parseColor("#F2161B2E"), Color.parseColor("#F70B0E18")});
+        winBg.setStroke(dp(1), Color.parseColor("#668B5CF6"));
+        winBg.setCornerRadius(dp(16));
         menuWindow.setBackground(winBg);
-        menuWindow.setElevation(dp(8));
+        menuWindow.setElevation(dp(10));
         LinearLayout.LayoutParams winLp = new LinearLayout.LayoutParams(menuW, menuH);
         winLp.topMargin = dp(6);
         menuWindow.setLayoutParams(winLp);
@@ -752,17 +765,41 @@ public class FloatLogo extends Service {
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        GradientDrawable topBg = new GradientDrawable();
-        topBg.setColor(Color.parseColor("#FF080B14"));
-        topBg.setCornerRadii(new float[]{dp(14), dp(14), dp(14), dp(14), 0, 0, 0, 0});
+        GradientDrawable topBg = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{Color.parseColor("#FF12172A"), Color.parseColor("#FF0B0E1A")});
+        topBg.setCornerRadii(new float[]{dp(16), dp(16), dp(16), dp(16), 0, 0, 0, 0});
         topBar.setBackground(topBg);
-        topBar.setPadding(dp(12), dp(9), dp(10), dp(9));
+        topBar.setPadding(dp(10), dp(8), dp(10), dp(8));
         topBar.setOnTouchListener(makeDragListener(false));
+
+        // Mini circular logo badge in menu header
+        FrameLayout miniHalo = new FrameLayout(this);
+        miniHalo.setBackgroundResource(R.drawable.logo_glow_circle);
+        int mPad = dp(3);
+        miniHalo.setPadding(mPad, mPad, mPad, mPad);
+        ImageView miniLogo = new ImageView(this);
+        miniLogo.setImageResource(R.drawable.cx_logo);
+        miniLogo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            miniLogo.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setOval(0, 0, view.getWidth(), view.getHeight());
+                }
+            });
+            miniLogo.setClipToOutline(true);
+        }
+        miniHalo.addView(miniLogo, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        LinearLayout.LayoutParams mhLp = new LinearLayout.LayoutParams(dp(24), dp(24));
+        mhLp.rightMargin = dp(7);
+        topBar.addView(miniHalo, mhLp);
 
         TextView title = new TextView(this);
         title.setText("CRYONEX V" + com.cryonex.app.BuildConfig.VERSION_NAME);
-        title.setTextColor(Color.parseColor("#FF38BDF8"));
-        title.setTextSize(12.5f);
+        title.setTextColor(Color.parseColor("#FFF8FAFC"));
+        title.setTextSize(12f);
         title.setLetterSpacing(0.08f);
         title.setTypeface(null, Typeface.BOLD);
         topBar.addView(title);
@@ -823,9 +860,9 @@ public class FloatLogo extends Service {
         topBar.addView(btnMin);
         menuWindow.addView(topBar);
 
-        // Subtle cyan divider
+        // Subtle Aurora violet divider
         View divider = new View(this);
-        divider.setBackgroundColor(Color.parseColor("#2A38BDF8"));
+        divider.setBackgroundColor(Color.parseColor("#338B5CF6"));
         divider.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
         menuWindow.addView(divider);
 
@@ -971,9 +1008,9 @@ public class FloatLogo extends Service {
         txtTouchCalibStatus.setTypeface(null, Typeface.BOLD);
         txtTouchCalibStatus.setPadding(dp(9), dp(7), dp(9), dp(7));
         GradientDrawable statusBg = new GradientDrawable();
-        statusBg.setColor(Color.parseColor("#FF0B101C"));
-        statusBg.setStroke(dp(1), Color.parseColor("#4438BDF8"));
-        statusBg.setCornerRadius(dp(8));
+        statusBg.setColor(Color.parseColor("#FF0E1324"));
+        statusBg.setStroke(dp(1), Color.parseColor("#558B5CF6"));
+        statusBg.setCornerRadius(dp(9));
         txtTouchCalibStatus.setBackground(statusBg);
         LinearLayout.LayoutParams cstLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -994,11 +1031,12 @@ public class FloatLogo extends Service {
         LinearLayout.LayoutParams acLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.8f);
         acLp.rightMargin = dp(5);
         btnAutoCalib.setLayoutParams(acLp);
-        GradientDrawable acBg = new GradientDrawable();
-        acBg.setColor(Color.parseColor("#FF38BDF8"));
-        acBg.setCornerRadius(dp(7));
+        GradientDrawable acBg = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{Color.parseColor("#FF6366F1"), Color.parseColor("#FF8B5CF6")});
+        acBg.setCornerRadius(dp(8));
         btnAutoCalib.setBackground(acBg);
-        btnAutoCalib.setTextColor(Color.parseColor("#FF080A10"));
+        btnAutoCalib.setTextColor(Color.parseColor("#FFF8FAFC"));
         btnAutoCalib.setOnClickListener(v -> startTouchCalibCommand(1));
 
         TextView btnTestSwipe = makePresetChip("TEST");
@@ -1190,7 +1228,7 @@ public class FloatLogo extends Service {
             try { Range(v); } catch (Throwable ignored) {}
         });
 
-        Button btnAimHud = makeActionBtn("TOGGLE FLOATING AIM HUD", "#FF1E293B", "#FF38BDF8");
+        Button btnAimHud = makeActionBtn("TOGGLE FLOATING AIM HUD", "#FF181D31", "#FFA78BFA");
         btnAimHud.setOnClickListener(v -> {
             if (!FloatAimbot.isRunning) {
                 startService(new Intent(this, FloatAimbot.class));
@@ -1380,15 +1418,15 @@ public class FloatLogo extends Service {
         LinearLayout shieldCard = new LinearLayout(this);
         shieldCard.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable scBg = new GradientDrawable();
-        scBg.setColor(Color.parseColor("#FF101727"));
-        scBg.setStroke(dp(1), Color.parseColor("#5538BDF8"));
-        scBg.setCornerRadius(dp(10));
+        scBg.setColor(Color.parseColor("#FF12162A"));
+        scBg.setStroke(dp(1), Color.parseColor("#558B5CF6"));
+        scBg.setCornerRadius(dp(11));
         shieldCard.setBackground(scBg);
         shieldCard.setPadding(dp(10), dp(9), dp(10), dp(9));
 
         txtFloatShieldBadge = new TextView(this);
         txtFloatShieldBadge.setText("● READY");
-        txtFloatShieldBadge.setTextColor(Color.parseColor("#FF38BDF8"));
+        txtFloatShieldBadge.setTextColor(Color.parseColor("#FFA78BFA"));
         txtFloatShieldBadge.setTextSize(10.5f);
         txtFloatShieldBadge.setTypeface(null, Typeface.BOLD);
         shieldCard.addView(txtFloatShieldBadge);
@@ -1508,7 +1546,7 @@ public class FloatLogo extends Service {
 
         txtFloatPanelTitle = new TextView(this);
         txtFloatPanelTitle.setText("BLOCKED ACTIVITY LOG");
-        txtFloatPanelTitle.setTextColor(Color.parseColor("#FF38BDF8"));
+        txtFloatPanelTitle.setTextColor(Color.parseColor("#FFA78BFA"));
         txtFloatPanelTitle.setTextSize(9.5f);
         txtFloatPanelTitle.setTypeface(null, Typeface.BOLD);
         txtFloatPanelTitle.setLetterSpacing(0.10f);
@@ -1518,9 +1556,9 @@ public class FloatLogo extends Service {
         shieldPanelHost = new LinearLayout(this);
         shieldPanelHost.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable logBg = new GradientDrawable();
-        logBg.setColor(Color.parseColor("#FF0A0F1C"));
-        logBg.setStroke(dp(1), Color.parseColor("#FF1E2B44"));
-        logBg.setCornerRadius(dp(8));
+        logBg.setColor(Color.parseColor("#FF0B0E1B"));
+        logBg.setStroke(dp(1), Color.parseColor("#384C5D8C"));
+        logBg.setCornerRadius(dp(9));
         shieldPanelHost.setBackground(logBg);
         shieldPanelHost.setPadding(dp(9), dp(8), dp(9), dp(8));
 
@@ -1531,11 +1569,11 @@ public class FloatLogo extends Service {
         shieldPanelHost.addView(txtFloatShieldLog);
         tabs[7].addView(shieldPanelHost);
 
-        Button btnRefShield = makeActionBtn("↻ REFRESH SHIELD STATS", "#FF162238", "#FF38BDF8");
+        Button btnRefShield = makeActionBtn("↻ REFRESH SHIELD STATS", "#FF181D31", "#FFA78BFA");
         btnRefShield.setOnClickListener(v -> refreshFloatShieldTab());
         tabs[7].addView(btnRefShield);
 
-        Button btnFloatCleanLogs = makeActionBtn("CLEAN GAME LOGS", "#FF162238", "#FF4ADE80");
+        Button btnFloatCleanLogs = makeActionBtn("CLEAN GAME LOGS", "#FF181D31", "#FF4ADE80");
         btnFloatCleanLogs.setOnClickListener(v -> {
             final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, CryonexConfig.gameVersion);
             new Thread(() -> {
@@ -1575,15 +1613,15 @@ public class FloatLogo extends Service {
     private TextView makePresetChip(String text) {
         TextView tv = new TextView(this);
         tv.setText(text);
-        tv.setTextColor(Color.parseColor("#FF38BDF8"));
+        tv.setTextColor(Color.parseColor("#FFA78BFA"));
         tv.setTextSize(9.5f);
         tv.setTypeface(null, Typeface.BOLD);
         tv.setGravity(Gravity.CENTER);
         tv.setPadding(dp(4), dp(7), dp(4), dp(7));
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor("#1A38BDF8"));
-        bg.setStroke(dp(1), Color.parseColor("#5538BDF8"));
-        bg.setCornerRadius(dp(7));
+        bg.setColor(Color.parseColor("#228B5CF6"));
+        bg.setStroke(dp(1), Color.parseColor("#668B5CF6"));
+        bg.setCornerRadius(dp(8));
         tv.setBackground(bg);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         lp.rightMargin = dp(5);
@@ -1671,17 +1709,20 @@ public class FloatLogo extends Service {
 
     private void refreshOverlayToggleBtn() {
         if (btnOverlayToggle == null) return;
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(10));
+        GradientDrawable bg;
         if (Overlay.isRunning) {
             btnOverlayToggle.setText("STOP OVERLAY");
+            bg = new GradientDrawable();
             bg.setColor(Color.parseColor("#FFEF4444"));
             btnOverlayToggle.setTextColor(Color.WHITE);
         } else {
             btnOverlayToggle.setText("START OVERLAY");
-            bg.setColor(Color.parseColor("#FF38BDF8"));
-            btnOverlayToggle.setTextColor(Color.parseColor("#FF080A10"));
+            bg = new GradientDrawable(
+                    GradientDrawable.Orientation.LEFT_RIGHT,
+                    new int[]{Color.parseColor("#FF6366F1"), Color.parseColor("#FF8B5CF6"), Color.parseColor("#FFA855F7")});
+            btnOverlayToggle.setTextColor(Color.parseColor("#FFF8FAFC"));
         }
+        bg.setCornerRadius(dp(11));
         btnOverlayToggle.setBackground(bg);
     }
 
@@ -1726,12 +1767,12 @@ public class FloatLogo extends Service {
         }
         if (btnQuickAim != null) {
             GradientDrawable bg = new GradientDrawable();
-            bg.setCornerRadius(dp(6));
+            bg.setCornerRadius(dp(7));
             if (FloatAimbot.isRunning) {
-                bg.setColor(Color.parseColor("#FF38BDF8"));
-                btnQuickAim.setTextColor(Color.parseColor("#FF080A10"));
+                bg.setColor(Color.parseColor("#FF8B5CF6"));
+                btnQuickAim.setTextColor(Color.parseColor("#FFF8FAFC"));
             } else {
-                bg.setColor(Color.parseColor("#FF161C2C"));
+                bg.setColor(Color.parseColor("#FF161B2E"));
                 bg.setStroke(dp(1), Color.parseColor("#FF334155"));
                 btnQuickAim.setTextColor(Color.parseColor("#FF94A3B8"));
             }
@@ -1791,7 +1832,7 @@ public class FloatLogo extends Service {
         shieldPanelHost.removeAllViews();
         TextView loading = new TextView(this);
         loading.setText("Reading live game connections...");
-        loading.setTextColor(Color.parseColor("#FF38BDF8"));
+        loading.setTextColor(Color.parseColor("#FFA78BFA"));
         loading.setTextSize(10f);
         shieldPanelHost.addView(loading);
 
@@ -1866,7 +1907,7 @@ public class FloatLogo extends Service {
 
                     if (i < lim - 1) {
                         View sep = new View(this);
-                        sep.setBackgroundColor(Color.parseColor("#1A38BDF8"));
+                        sep.setBackgroundColor(Color.parseColor("#248B5CF6"));
                         sep.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
                         shieldPanelHost.addView(sep);
                     }
@@ -1882,7 +1923,7 @@ public class FloatLogo extends Service {
         shieldPanelHost.removeAllViews();
         TextView loading = new TextView(this);
         loading.setText("Running root environment health check...");
-        loading.setTextColor(Color.parseColor("#FF38BDF8"));
+        loading.setTextColor(Color.parseColor("#FFA78BFA"));
         loading.setTextSize(10f);
         shieldPanelHost.addView(loading);
 
@@ -1916,7 +1957,7 @@ public class FloatLogo extends Service {
 
                     if (i < rows.size() - 1) {
                         View sep = new View(this);
-                        sep.setBackgroundColor(Color.parseColor("#1438BDF8"));
+                        sep.setBackgroundColor(Color.parseColor("#1E8B5CF6"));
                         sep.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
                         shieldPanelHost.addView(sep);
                     }
@@ -1978,7 +2019,7 @@ public class FloatLogo extends Service {
 
         if (txtFloatOffsetStatus != null) {
             txtFloatOffsetStatus.setText("⏳ Scanning live game (" + CryonexConfig.getGameLabel(gameId) + ")...");
-            txtFloatOffsetStatus.setTextColor(Color.parseColor("#FF38BDF8"));
+            txtFloatOffsetStatus.setTextColor(Color.parseColor("#FFA78BFA"));
         }
         if (btnFloatOffsets != null) {
             btnFloatOffsets.setEnabled(false);
@@ -1993,7 +2034,7 @@ public class FloatLogo extends Service {
             shieldPanelHost.removeAllViews();
             TextView tv = new TextView(this);
             tv.setText("Checking live game version, please wait...");
-            tv.setTextColor(Color.parseColor("#FF38BDF8"));
+            tv.setTextColor(Color.parseColor("#FFA78BFA"));
             tv.setTextSize(10f);
             shieldPanelHost.addView(tv);
         }
@@ -2216,7 +2257,7 @@ public class FloatLogo extends Service {
                         txtFloatShieldBadge.setTextColor(Color.parseColor("#FF4ADE80"));
                     } else {
                         txtFloatShieldBadge.setText("● SHIELD READY");
-                        txtFloatShieldBadge.setTextColor(Color.parseColor("#FF38BDF8"));
+                        txtFloatShieldBadge.setTextColor(Color.parseColor("#FFA78BFA"));
                     }
                     txtFloatShieldCounts.setText(String.format(Locale.US,
                             "Blocked: %d  (Kernel L3-L7)", l4Blk));
@@ -2238,11 +2279,18 @@ public class FloatLogo extends Service {
         for (int i = 0; i < 8; i++) {
             boolean active = (i == idx);
             tabs[i].setVisibility(active ? View.VISIBLE : View.GONE);
-            tabBtns[i].setTextColor(active ? Color.parseColor("#FF080A10") : Color.parseColor("#FF94A3B8"));
+            tabBtns[i].setTextColor(active ? Color.parseColor("#FFF8FAFC") : Color.parseColor("#FF94A3B8"));
             tabBtns[i].setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(active ? Color.parseColor("#FF38BDF8") : Color.TRANSPARENT);
-            bg.setCornerRadius(dp(7));
+            GradientDrawable bg;
+            if (active) {
+                bg = new GradientDrawable(
+                        GradientDrawable.Orientation.LEFT_RIGHT,
+                        new int[]{Color.parseColor("#FF6366F1"), Color.parseColor("#FF8B5CF6")});
+            } else {
+                bg = new GradientDrawable();
+                bg.setColor(Color.TRANSPARENT);
+            }
+            bg.setCornerRadius(dp(8));
             tabBtns[i].setBackground(bg);
         }
         if (idx == 1) {
@@ -2255,7 +2303,7 @@ public class FloatLogo extends Service {
     private void addHeader(LinearLayout parent, String text) {
         TextView tv = new TextView(this);
         tv.setText(text.toUpperCase());
-        tv.setTextColor(Color.parseColor("#FF38BDF8"));
+        tv.setTextColor(Color.parseColor("#FFA78BFA"));
         tv.setTextSize(9.5f);
         tv.setTypeface(null, Typeface.BOLD);
         tv.setLetterSpacing(0.10f);
@@ -2281,6 +2329,13 @@ public class FloatLogo extends Service {
         sw.setTextColor(Color.parseColor("#FFE2E8F0"));
         sw.setTextSize(11.5f);
         sw.setPadding(0, dp(3), 0, dp(3));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            int[][] states = new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}};
+            sw.setThumbTintList(new ColorStateList(states, new int[]{
+                    Color.parseColor("#FF8B5CF6"), Color.parseColor("#FF64748B")}));
+            sw.setTrackTintList(new ColorStateList(states, new int[]{
+                    Color.parseColor("#558B5CF6"), Color.parseColor("#FF1E2538")}));
+        }
         sw.setChecked(init);
         sw.setOnCheckedChangeListener((b, isChecked) -> cb.onChange(isChecked));
         parent.addView(sw);
@@ -2310,11 +2365,19 @@ public class FloatLogo extends Service {
             }
             for (int i = 0; i < options.length; i++) {
                 boolean sel = (cur[0] == i);
-                btns[i].setTextColor(sel ? Color.parseColor("#FF080A10") : Color.parseColor("#FFCBD5E1"));
-                GradientDrawable bg = new GradientDrawable();
-                bg.setColor(sel ? Color.parseColor("#FF38BDF8") : Color.parseColor("#FF161C2C"));
-                bg.setStroke(dp(1), sel ? Color.parseColor("#FF38BDF8") : Color.parseColor("#FF263147"));
-                bg.setCornerRadius(dp(6));
+                btns[i].setTextColor(sel ? Color.parseColor("#FFF8FAFC") : Color.parseColor("#FFCBD5E1"));
+                GradientDrawable bg;
+                if (sel) {
+                    bg = new GradientDrawable(
+                            GradientDrawable.Orientation.LEFT_RIGHT,
+                            new int[]{Color.parseColor("#FF6366F1"), Color.parseColor("#FF8B5CF6")});
+                    bg.setStroke(dp(1), Color.parseColor("#88A855F7"));
+                } else {
+                    bg = new GradientDrawable();
+                    bg.setColor(Color.parseColor("#FF14192B"));
+                    bg.setStroke(dp(1), Color.parseColor("#FF28324D"));
+                }
+                bg.setCornerRadius(dp(7));
                 btns[i].setBackground(bg);
             }
         };
@@ -2356,7 +2419,7 @@ public class FloatLogo extends Service {
 
         TextView tvVal = new TextView(this);
         tvVal.setText(init + unit);
-        tvVal.setTextColor(Color.parseColor("#FF38BDF8"));
+        tvVal.setTextColor(Color.parseColor("#FFA78BFA"));
         tvVal.setTextSize(11f);
         tvVal.setTypeface(null, Typeface.BOLD);
 
@@ -2368,7 +2431,7 @@ public class FloatLogo extends Service {
         sb.setMax(max - min);
         sb.setProgress(Math.max(0, Math.min(max - min, init - min)));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            ColorStateList accent = ColorStateList.valueOf(Color.parseColor("#FF38BDF8"));
+            ColorStateList accent = ColorStateList.valueOf(Color.parseColor("#FF8B5CF6"));
             sb.setProgressTintList(accent);
             sb.setThumbTintList(accent);
         }
@@ -2409,7 +2472,7 @@ public class FloatLogo extends Service {
                 GradientDrawable bg = new GradientDrawable();
                 bg.setColor(col);
                 bg.setCornerRadius(dp(6));
-                bg.setStroke(dp(isSel ? 2 : 1), isSel ? Color.parseColor("#FF38BDF8") : Color.parseColor("#FF334155"));
+                bg.setStroke(dp(isSel ? 2 : 1), isSel ? Color.parseColor("#FF8B5CF6") : Color.parseColor("#FF334155"));
                 swatches[i].setBackground(bg);
             }
         };

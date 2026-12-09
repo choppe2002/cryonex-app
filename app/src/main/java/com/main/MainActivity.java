@@ -605,12 +605,12 @@ public class MainActivity extends AppCompatActivity {
         String gameLabel = CryonexConfig.getGameLabel(selectedGame);
         String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
         if (!hasSelectedGame) {
-            new AlertDialog.Builder(this)
-                    .setTitle("Target Client Not Installed")
-                    .setMessage("PUBG Mobile " + gameLabel + " (" + gamePkg + ") was not detected on this device.\n\n" +
-                            "Install PUBG " + gameLabel + " or switch Target Game Version, then tap Start again.")
-                    .setPositiveButton("OK", null)
-                    .show();
+            AppUpdater.showStyledMessageDialog(
+                    this,
+                    "Target Client Not Installed",
+                    "PUBG Mobile " + gameLabel + " (" + gamePkg + ") was not detected on this device.\n\n"
+                            + "Install PUBG " + gameLabel + " or switch Target Game Version, then tap Start again.",
+                    false);
             return;
         }
 
@@ -1118,12 +1118,12 @@ public class MainActivity extends AppCompatActivity {
         final String gameLabel = CryonexConfig.getGameLabel(selectedGame);
         final String pkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
         if (!hasSelectedGame) {
-            new AlertDialog.Builder(this)
-                    .setTitle("Target Client Not Installed")
-                    .setMessage("PUBG Mobile " + gameLabel + " (" + pkg + ") was not detected on this device.\n\n"
-                            + "Install PUBG " + gameLabel + " or switch Target Game Version, then try again.")
-                    .setPositiveButton("OK", null)
-                    .show();
+            AppUpdater.showStyledMessageDialog(
+                    this,
+                    "Target Client Not Installed",
+                    "PUBG Mobile " + gameLabel + " (" + pkg + ") was not detected on this device.\n\n"
+                            + "Install PUBG " + gameLabel + " or switch Target Game Version, then try again.",
+                    false);
             return;
         }
 
@@ -1324,13 +1324,13 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showRootDialog() {
-        new AlertDialog.Builder(this)
-                .setTitle("Root Access Required")
-                .setMessage("Cryonex requires root (su) permission via Magisk, KernelSU, APatch, or a rooted emulator.")
-                .setCancelable(true)
-                .setPositiveButton("Retry Root", (d, w) -> refreshRootStatus(true))
-                .setNegativeButton("Cancel", null)
-                .show();
+        AppUpdater.showStyledMessageDialog(
+                this,
+                "Root Access Required",
+                "Cryonex requires root (su) permission via Magisk, KernelSU, APatch, or a rooted emulator.",
+                false,
+                "RETRY ROOT",
+                () -> refreshRootStatus(true));
     }
 
     private boolean checkRoot() {

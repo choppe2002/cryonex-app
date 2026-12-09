@@ -88,7 +88,7 @@ public final class CryonexConfig {
     public static volatile int radarSize = 132;
 
     // 3. Color Settings
-    public static volatile int colorAccent   = Color.parseColor("#FF38BDF8");
+    public static volatile int colorAccent   = Color.parseColor("#FF8B5CF6");
     public static volatile int colorMenuBg   = Color.parseColor("#F20E1320");
     public static volatile int colorHudPly   = Color.parseColor("#E616A34A");
     public static volatile int colorHudBot   = Color.parseColor("#E61E293B");

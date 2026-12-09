@@ -9,6 +9,7 @@ import android.app.Activity;
 import android.app.Dialog;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.Outline;
 import android.graphics.drawable.ClipDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -23,6 +24,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
@@ -148,21 +150,46 @@ public final class AppUpdater {
     private static GradientDrawable makeGradientCard(Activity act) {
         GradientDrawable gd = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                new int[]{Color.parseColor("#FF131B2E"), Color.parseColor("#FF0B101C")});
+                new int[]{Color.parseColor("#F4161B2E"), Color.parseColor("#F80B0F1C")});
         gd.setCornerRadius(dp(act, 22));
-        gd.setStroke(dp(act, 1.3f), Color.parseColor("#6638BDF8"));
+        gd.setStroke(dp(act, 1.3f), Color.parseColor("#668B5CF6"));
         return gd;
+    }
+
+    /**
+     * Unified Aurora Glass glowing circular logo badge (matches Splash, Login, Main & FloatLogo).
+     */
+    public static FrameLayout buildCircularLogoBadge(Activity act, int sizeDp) {
+        FrameLayout logoWrap = new FrameLayout(act);
+        logoWrap.setBackgroundResource(R.drawable.logo_glow_circle);
+        int pad = dp(act, Math.max(9f, sizeDp * 0.16f));
+        logoWrap.setPadding(pad, pad, pad, pad);
+        ImageView iv = new ImageView(act);
+        iv.setImageResource(R.drawable.cx_logo);
+        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            iv.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setOval(0, 0, view.getWidth(), view.getHeight());
+                }
+            });
+            iv.setClipToOutline(true);
+        }
+        logoWrap.addView(iv, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
+        return logoWrap;
     }
 
     private static Drawable buildGlowingProgressDrawable(Activity act) {
         float r = dp(act, 8);
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(r);
-        bg.setColor(Color.parseColor("#FF19243B"));
+        bg.setColor(Color.parseColor("#FF181D31"));
 
         GradientDrawable fill = new GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{Color.parseColor("#FF0284C7"), Color.parseColor("#FF38BDF8"), Color.parseColor("#FF4ADE80")});
+                new int[]{Color.parseColor("#FF6366F1"), Color.parseColor("#FF8B5CF6"), Color.parseColor("#FFA855F7")});
         fill.setCornerRadius(r);
         ClipDrawable clip = new ClipDrawable(fill, Gravity.START, ClipDrawable.HORIZONTAL);
 
@@ -247,15 +274,15 @@ public final class AppUpdater {
             int accentColor;
             if (type == BANNER_SUCCESS) accentColor = Color.parseColor("#FF4ADE80");
             else if (type == BANNER_ERROR) accentColor = Color.parseColor("#FFF87171");
-            else accentColor = Color.parseColor("#FF38BDF8");
+            else accentColor = Color.parseColor("#FF8B5CF6");
 
             LinearLayout pill = new LinearLayout(activity);
             pill.setTag("cx_floating_banner");
             pill.setOrientation(LinearLayout.HORIZONTAL);
             pill.setGravity(Gravity.CENTER_VERTICAL);
             pill.setBackground(makeRoundedRect(
-                    Color.parseColor("#F50F172A"),
-                    (accentColor & 0x00FFFFFF) | 0x99000000,
+                    Color.parseColor("#F5121626"),
+                    (accentColor & 0x00FFFFFF) | 0xAA000000,
                     dp(activity, 1.2f),
                     dp(activity, 24)));
             pill.setPadding(dp(activity, 16), dp(activity, 11), dp(activity, 18), dp(activity, 11));
@@ -344,17 +371,9 @@ public final class AppUpdater {
         int p = dp(activity, 22);
         card.setPadding(p, p, p, p);
 
-        // Pulsing Cryonex Logo Badge
-        FrameLayout logoWrap = new FrameLayout(activity);
-        logoWrap.setBackground(makeRoundedRect(
-                Color.parseColor("#FF0C1526"), Color.parseColor("#7738BDF8"),
-                dp(activity, 1.3f), dp(activity, 18)));
-        int logoPad = dp(activity, 11);
-        logoWrap.setPadding(logoPad, logoPad, logoPad, logoPad);
-        ImageView iv = new ImageView(activity);
-        iv.setImageResource(R.drawable.cx_logo);
-        logoWrap.addView(iv, new FrameLayout.LayoutParams(dp(activity, 38), dp(activity, 38), Gravity.CENTER));
-        card.addView(logoWrap, new LinearLayout.LayoutParams(dp(activity, 60), dp(activity, 60)));
+        // Pulsing Circular Cryonex Logo Badge
+        FrameLayout logoWrap = buildCircularLogoBadge(activity, 68);
+        card.addView(logoWrap, new LinearLayout.LayoutParams(dp(activity, 68), dp(activity, 68)));
         ObjectAnimator pulseAnim = startPulseAnimation(logoWrap);
 
         TextView tvTitle = new TextView(activity);
@@ -371,11 +390,11 @@ public final class AppUpdater {
         if (badgeText != null && !badgeText.isEmpty()) {
             TextView badge = new TextView(activity);
             badge.setText(badgeText);
-            badge.setTextColor(Color.parseColor("#FF38BDF8"));
+            badge.setTextColor(Color.parseColor("#FFA78BFA"));
             badge.setTextSize(11f);
             badge.setTypeface(null, android.graphics.Typeface.BOLD);
             badge.setBackground(makeRoundedRect(
-                    Color.parseColor("#2438BDF8"), Color.parseColor("#5538BDF8"),
+                    Color.parseColor("#248B5CF6"), Color.parseColor("#668B5CF6"),
                     dp(activity, 1), dp(activity, 12)));
             badge.setPadding(dp(activity, 12), dp(activity, 4), dp(activity, 12), dp(activity, 4));
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
@@ -386,7 +405,7 @@ public final class AppUpdater {
 
         TextView tvPct = new TextView(activity);
         tvPct.setText("");
-        tvPct.setTextColor(Color.parseColor("#FF38BDF8"));
+        tvPct.setTextColor(Color.parseColor("#FFA78BFA"));
         tvPct.setTextSize(24f);
         tvPct.setTypeface(null, android.graphics.Typeface.BOLD);
         tvPct.setGravity(Gravity.CENTER);
@@ -460,16 +479,8 @@ public final class AppUpdater {
         int p = dp(activity, 22);
         card.setPadding(p, p, p, p);
 
-        int ringColor = positive ? Color.parseColor("#884ADE80") : Color.parseColor("#88FACC15");
-        FrameLayout logoWrap = new FrameLayout(activity);
-        logoWrap.setBackground(makeRoundedRect(
-                Color.parseColor("#FF0C1526"), ringColor, dp(activity, 1.5f), dp(activity, 18)));
-        int logoPad = dp(activity, 11);
-        logoWrap.setPadding(logoPad, logoPad, logoPad, logoPad);
-        ImageView iv = new ImageView(activity);
-        iv.setImageResource(R.drawable.cx_logo);
-        logoWrap.addView(iv, new FrameLayout.LayoutParams(dp(activity, 36), dp(activity, 36), Gravity.CENTER));
-        card.addView(logoWrap, new LinearLayout.LayoutParams(dp(activity, 58), dp(activity, 58)));
+        FrameLayout logoWrap = buildCircularLogoBadge(activity, 64);
+        card.addView(logoWrap, new LinearLayout.LayoutParams(dp(activity, 64), dp(activity, 64)));
 
         TextView tvTitle = new TextView(activity);
         tvTitle.setText(title);
@@ -509,7 +520,7 @@ public final class AppUpdater {
 
         AppCompatButton btnClose = new AppCompatButton(activity);
         btnClose.setText(btnExtra != null ? "LATER" : "CLOSE");
-        btnClose.setTextColor(btnExtra != null ? Color.parseColor("#FF94A3B8") : Color.parseColor("#FF070910"));
+        btnClose.setTextColor(btnExtra != null ? Color.parseColor("#FFCBD5E1") : Color.parseColor("#FFF8FAFC"));
         btnClose.setTextSize(13f);
         btnClose.setTypeface(null, android.graphics.Typeface.BOLD);
         btnClose.setAllCaps(true);
@@ -546,16 +557,8 @@ public final class AppUpdater {
         int p = dp(activity, 20);
         card.setPadding(p, p, p, p);
 
-        FrameLayout logoWrap = new FrameLayout(activity);
-        logoWrap.setBackground(makeRoundedRect(
-                Color.parseColor("#FF0C1526"), Color.parseColor("#88FBBF24"),
-                dp(activity, 1.4f), dp(activity, 16)));
-        int lp = dp(activity, 9);
-        logoWrap.setPadding(lp, lp, lp, lp);
-        ImageView iv = new ImageView(activity);
-        iv.setImageResource(R.drawable.cx_logo);
-        logoWrap.addView(iv, new FrameLayout.LayoutParams(dp(activity, 32), dp(activity, 32), Gravity.CENTER));
-        card.addView(logoWrap, new LinearLayout.LayoutParams(dp(activity, 52), dp(activity, 52)));
+        FrameLayout logoWrap = buildCircularLogoBadge(activity, 62);
+        card.addView(logoWrap, new LinearLayout.LayoutParams(dp(activity, 62), dp(activity, 62)));
         final ObjectAnimator pulseAnim = startPulseAnimation(logoWrap);
 
         TextView tvTitle = new TextView(activity);
@@ -638,7 +641,7 @@ public final class AppUpdater {
         if (hasBackup && onRestoreBackup != null) {
             btnRestore = new AppCompatButton(activity);
             btnRestore.setText("RESTORE PREVIOUS GUEST BACKUP");
-            btnRestore.setTextColor(Color.parseColor("#FF38BDF8"));
+            btnRestore.setTextColor(Color.parseColor("#FFA78BFA"));
             btnRestore.setTextSize(10.5f);
             btnRestore.setTypeface(null, android.graphics.Typeface.BOLD);
             btnRestore.setAllCaps(true);
@@ -689,17 +692,9 @@ public final class AppUpdater {
         int p = dp(activity, 20);
         card.setPadding(p, p, p, p);
 
-        // Header row: Logo + Title + Target pill
-        FrameLayout logoWrap = new FrameLayout(activity);
-        logoWrap.setBackground(makeRoundedRect(
-                Color.parseColor("#FF0C1526"), Color.parseColor("#884ADE80"),
-                dp(activity, 1.4f), dp(activity, 16)));
-        int lp = dp(activity, 9);
-        logoWrap.setPadding(lp, lp, lp, lp);
-        ImageView iv = new ImageView(activity);
-        iv.setImageResource(R.drawable.cx_logo);
-        logoWrap.addView(iv, new FrameLayout.LayoutParams(dp(activity, 32), dp(activity, 32), Gravity.CENTER));
-        card.addView(logoWrap, new LinearLayout.LayoutParams(dp(activity, 52), dp(activity, 52)));
+        // Header row: Circular Logo + Title + Target pill
+        FrameLayout logoWrap = buildCircularLogoBadge(activity, 62);
+        card.addView(logoWrap, new LinearLayout.LayoutParams(dp(activity, 62), dp(activity, 62)));
         final ObjectAnimator pulseAnim = startPulseAnimation(logoWrap);
 
         TextView tvTitle = new TextView(activity);
@@ -715,11 +710,11 @@ public final class AppUpdater {
 
         TextView pill = new TextView(activity);
         pill.setText("TARGET: " + targetLabel.toUpperCase(Locale.US));
-        pill.setTextColor(Color.parseColor("#FF38BDF8"));
+        pill.setTextColor(Color.parseColor("#FFA78BFA"));
         pill.setTextSize(10.5f);
         pill.setTypeface(null, android.graphics.Typeface.BOLD);
         pill.setBackground(makeRoundedRect(
-                Color.parseColor("#1F38BDF8"), Color.parseColor("#5538BDF8"),
+                Color.parseColor("#248B5CF6"), Color.parseColor("#668B5CF6"),
                 dp(activity, 1), dp(activity, 12)));
         pill.setPadding(dp(activity, 12), dp(activity, 4), dp(activity, 12), dp(activity, 4));
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
@@ -781,7 +776,7 @@ public final class AppUpdater {
 
             if (i < rows.size() - 1) {
                 View div = new View(activity);
-                div.setBackgroundColor(Color.parseColor("#1838BDF8"));
+                div.setBackgroundColor(Color.parseColor("#248B5CF6"));
                 listBox.addView(div, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 1)));
             }
@@ -797,7 +792,7 @@ public final class AppUpdater {
 
         AppCompatButton btnClean = new AppCompatButton(activity);
         btnClean.setText("CLEAN LOGS");
-        btnClean.setTextColor(Color.parseColor("#FF38BDF8"));
+        btnClean.setTextColor(Color.parseColor("#FFA78BFA"));
         btnClean.setTextSize(11f);
         btnClean.setTypeface(null, android.graphics.Typeface.BOLD);
         btnClean.setAllCaps(true);
@@ -823,7 +818,7 @@ public final class AppUpdater {
 
         AppCompatButton btnClose = new AppCompatButton(activity);
         btnClose.setText("CLOSE");
-        btnClose.setTextColor(Color.parseColor("#FF070910"));
+        btnClose.setTextColor(Color.parseColor("#FFF8FAFC"));
         btnClose.setTextSize(11.5f);
         btnClose.setTypeface(null, android.graphics.Typeface.BOLD);
         btnClose.setAllCaps(true);
@@ -900,21 +895,27 @@ public final class AppUpdater {
         int p = dp(activity, 20);
         card.setPadding(p, p, p, p);
 
+        FrameLayout logoWrap = buildCircularLogoBadge(activity, 58);
+        card.addView(logoWrap, new LinearLayout.LayoutParams(dp(activity, 58), dp(activity, 58)));
+
         TextView tvTitle = new TextView(activity);
         tvTitle.setText("Cryonex Shield Activity");
         tvTitle.setTextColor(Color.parseColor("#FFF8FAFC"));
         tvTitle.setTextSize(18f);
         tvTitle.setTypeface(null, android.graphics.Typeface.BOLD);
         tvTitle.setGravity(Gravity.CENTER);
-        card.addView(tvTitle);
+        LinearLayout.LayoutParams btlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        btlp.topMargin = dp(activity, 10);
+        card.addView(tvTitle, btlp);
 
         TextView countPill = new TextView(activity);
         countPill.setText("TOTAL BLOCKED: " + totalBlocked);
-        countPill.setTextColor(totalBlocked > 0 ? Color.parseColor("#FF4ADE80") : Color.parseColor("#FF38BDF8"));
+        countPill.setTextColor(totalBlocked > 0 ? Color.parseColor("#FF4ADE80") : Color.parseColor("#FFA78BFA"));
         countPill.setTextSize(11f);
         countPill.setTypeface(null, android.graphics.Typeface.BOLD);
         countPill.setBackground(makeRoundedRect(
-                Color.parseColor("#1F38BDF8"), Color.parseColor("#5538BDF8"),
+                Color.parseColor("#248B5CF6"), Color.parseColor("#668B5CF6"),
                 dp(activity, 1), dp(activity, 12)));
         countPill.setPadding(dp(activity, 14), dp(activity, 4), dp(activity, 14), dp(activity, 4));
         LinearLayout.LayoutParams cplp = new LinearLayout.LayoutParams(
@@ -946,7 +947,7 @@ public final class AppUpdater {
 
         AppCompatButton btnRef = new AppCompatButton(activity);
         btnRef.setText("REFRESH");
-        btnRef.setTextColor(Color.parseColor("#FF38BDF8"));
+        btnRef.setTextColor(Color.parseColor("#FFA78BFA"));
         btnRef.setTextSize(10.5f);
         btnRef.setTypeface(null, android.graphics.Typeface.BOLD);
         btnRef.setBackgroundResource(R.drawable.btn_outline_cyan);
@@ -981,7 +982,7 @@ public final class AppUpdater {
 
         AppCompatButton btnClose = new AppCompatButton(activity);
         btnClose.setText("CLOSE");
-        btnClose.setTextColor(Color.parseColor("#FF070910"));
+        btnClose.setTextColor(Color.parseColor("#FFF8FAFC"));
         btnClose.setTextSize(11f);
         btnClose.setTypeface(null, android.graphics.Typeface.BOLD);
         btnClose.setBackgroundResource(R.drawable.btn_primary);
@@ -1118,17 +1119,9 @@ public final class AppUpdater {
         int p = dp(activity, 22);
         card.setPadding(p, p, p, p);
 
-        // Pulsing Logo Badge
-        FrameLayout logoWrap = new FrameLayout(activity);
-        logoWrap.setBackground(makeRoundedRect(
-                Color.parseColor("#FF0C1526"), Color.parseColor("#8838BDF8"),
-                dp(activity, 1.4f), dp(activity, 18)));
-        int logoPad = dp(activity, 11);
-        logoWrap.setPadding(logoPad, logoPad, logoPad, logoPad);
-        ImageView iv = new ImageView(activity);
-        iv.setImageResource(R.drawable.cx_logo);
-        logoWrap.addView(iv, new FrameLayout.LayoutParams(dp(activity, 38), dp(activity, 38), Gravity.CENTER));
-        card.addView(logoWrap, new LinearLayout.LayoutParams(dp(activity, 60), dp(activity, 60)));
+        // Pulsing Circular Logo Badge
+        FrameLayout logoWrap = buildCircularLogoBadge(activity, 68);
+        card.addView(logoWrap, new LinearLayout.LayoutParams(dp(activity, 68), dp(activity, 68)));
         final ObjectAnimator pulseAnim = startPulseAnimation(logoWrap);
 
         TextView tvTitle = new TextView(activity);
@@ -1145,11 +1138,11 @@ public final class AppUpdater {
         // Clean version pill (no build numbers)
         TextView verPill = new TextView(activity);
         verPill.setText("v" + BuildConfig.VERSION_NAME + "   →   v" + info.versionName);
-        verPill.setTextColor(Color.parseColor("#FF38BDF8"));
+        verPill.setTextColor(Color.parseColor("#FFA78BFA"));
         verPill.setTextSize(12f);
         verPill.setTypeface(null, android.graphics.Typeface.BOLD);
         verPill.setBackground(makeRoundedRect(
-                Color.parseColor("#1F38BDF8"), Color.parseColor("#5538BDF8"),
+                Color.parseColor("#248B5CF6"), Color.parseColor("#668B5CF6"),
                 dp(activity, 1), dp(activity, 14)));
         verPill.setPadding(dp(activity, 14), dp(activity, 5), dp(activity, 14), dp(activity, 5));
         LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
@@ -1161,7 +1154,7 @@ public final class AppUpdater {
         LinearLayout notesBox = new LinearLayout(activity);
         notesBox.setOrientation(LinearLayout.VERTICAL);
         notesBox.setBackground(makeRoundedRect(
-                Color.parseColor("#FF0A101D"), Color.parseColor("#FF1D2B44"),
+                Color.parseColor("#FF0B0E1A"), Color.parseColor("#384C5D8C"),
                 dp(activity, 1), dp(activity, 14)));
         notesBox.setPadding(dp(activity, 14), dp(activity, 12), dp(activity, 14), dp(activity, 12));
         LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
@@ -1170,14 +1163,14 @@ public final class AppUpdater {
 
         TextView tvNotesHead = new TextView(activity);
         tvNotesHead.setText("WHAT'S NEW");
-        tvNotesHead.setTextColor(Color.parseColor("#FF38BDF8"));
+        tvNotesHead.setTextColor(Color.parseColor("#FFA78BFA"));
         tvNotesHead.setTextSize(10f);
         tvNotesHead.setLetterSpacing(0.14f);
         tvNotesHead.setTypeface(null, android.graphics.Typeface.BOLD);
         notesBox.addView(tvNotesHead);
 
         TextView tvNotesBody = new TextView(activity);
-        tvNotesBody.setText("✦  Faster & smoother performance\n✦  Improved Cryonex Shield protection\n✦  Latest game support & bug fixes");
+        tvNotesBody.setText("✦  Unified Aurora Glass theme & circular logo\n✦  Automatic zero-tap root update installer\n✦  Faster performance & latest game support");
         tvNotesBody.setTextColor(Color.parseColor("#FFCBD5E1"));
         tvNotesBody.setTextSize(12.5f);
         tvNotesBody.setLineSpacing(dp(activity, 4), 1.0f);
@@ -1196,7 +1189,7 @@ public final class AppUpdater {
 
         AppCompatButton btnLater = new AppCompatButton(activity);
         btnLater.setText("LATER");
-        btnLater.setTextColor(Color.parseColor("#FF94A3B8"));
+        btnLater.setTextColor(Color.parseColor("#FFCBD5E1"));
         btnLater.setTextSize(12f);
         btnLater.setTypeface(null, android.graphics.Typeface.BOLD);
         btnLater.setAllCaps(true);
@@ -1207,7 +1200,7 @@ public final class AppUpdater {
 
         AppCompatButton btnUpdate = new AppCompatButton(activity);
         btnUpdate.setText("UPDATE NOW");
-        btnUpdate.setTextColor(Color.parseColor("#FF070910"));
+        btnUpdate.setTextColor(Color.parseColor("#FFF8FAFC"));
         btnUpdate.setTextSize(12.5f);
         btnUpdate.setTypeface(null, android.graphics.Typeface.BOLD);
         btnUpdate.setAllCaps(true);
@@ -1233,79 +1226,10 @@ public final class AppUpdater {
     }
 
     private static void startDownloadAndInstall(Activity activity, UpdateInfo info) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                && !activity.getPackageManager().canRequestPackageInstalls()) {
-            LinearLayout card = new LinearLayout(activity);
-            card.setOrientation(LinearLayout.VERTICAL);
-            card.setGravity(Gravity.CENTER_HORIZONTAL);
-            card.setBackground(makeGradientCard(activity));
-            int p = dp(activity, 22);
-            card.setPadding(p, p, p, p);
-
-            TextView tvTitle = new TextView(activity);
-            tvTitle.setText("Allow App Updates");
-            tvTitle.setTextColor(Color.parseColor("#FFF8FAFC"));
-            tvTitle.setTextSize(17.5f);
-            tvTitle.setTypeface(null, android.graphics.Typeface.BOLD);
-            card.addView(tvTitle);
-
-            TextView tvMsg = new TextView(activity);
-            tvMsg.setText("Enable 'Allow from this source' for Cryonex so updates can install directly inside the app.");
-            tvMsg.setTextColor(Color.parseColor("#FFCBD5E1"));
-            tvMsg.setTextSize(13f);
-            tvMsg.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            mlp.topMargin = dp(activity, 10);
-            card.addView(tvMsg, mlp);
-
-            LinearLayout row = new LinearLayout(activity);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rlp.topMargin = dp(activity, 18);
-
-            AppCompatButton btnCancel = new AppCompatButton(activity);
-            btnCancel.setText("CANCEL");
-            btnCancel.setTextColor(Color.parseColor("#FF94A3B8"));
-            btnCancel.setTextSize(12f);
-            btnCancel.setTypeface(null, android.graphics.Typeface.BOLD);
-            btnCancel.setBackgroundResource(R.drawable.btn_outline_cyan);
-            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(activity, 42), 1f);
-            clp.rightMargin = dp(activity, 6);
-            row.addView(btnCancel, clp);
-
-            AppCompatButton btnSettings = new AppCompatButton(activity);
-            btnSettings.setText("OPEN SETTINGS");
-            btnSettings.setTextColor(Color.parseColor("#FF070910"));
-            btnSettings.setTextSize(12f);
-            btnSettings.setTypeface(null, android.graphics.Typeface.BOLD);
-            btnSettings.setBackgroundResource(R.drawable.btn_primary);
-            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, dp(activity, 42), 1.3f);
-            slp.leftMargin = dp(activity, 6);
-            row.addView(btnSettings, slp);
-            card.addView(row, rlp);
-
-            Dialog permDlg = wrapInDarkDialog(activity, card, true);
-            btnCancel.setOnClickListener(v -> permDlg.dismiss());
-            btnSettings.setOnClickListener(v -> {
-                permDlg.dismiss();
-                try {
-                    Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                            Uri.parse("package:" + activity.getPackageName()));
-                    activity.startActivity(i);
-                } catch (Exception e) {
-                    showBanner(activity, "Open Settings -> Install unknown apps -> Cryonex", BANNER_INFO);
-                }
-            });
-            permDlg.show();
-            return;
-        }
-
         final boolean[] cancelled = {false};
         final StyledProgressHandle prog = showStyledProgressDialog(
                 activity,
-                "Downloading Update",
+                "Updating Cryonex",
                 "Cryonex v" + info.versionName,
                 "Connecting to server...",
                 true,
@@ -1371,15 +1295,25 @@ public final class AppUpdater {
                     throw new IOException("Failed to stage APK file");
                 }
 
+                // Attempt silent automatic root install (pipe-streamed to bypass SELinux FD block) + auto-relaunch
                 activity.runOnUiThread(() -> {
+                    if (activity.isFinishing() || activity.isDestroyed()) return;
                     prog.setSmoothProgress(100);
-                    prog.subtitleView.setText("Launching installer...");
-                    MAIN_HANDLER.postDelayed(() -> {
-                        prog.dismissSafe();
-                        if (!activity.isFinishing() && !activity.isDestroyed()) {
-                            launchApkInstaller(activity, apkFile);
-                        }
-                    }, 220L);
+                    prog.subtitleView.setText("Installing update automatically...");
+                });
+
+                boolean rootAutoStarted = tryRootAutoInstallAndRelaunch(activity.getPackageName(), apkFile);
+                if (rootAutoStarted) {
+                    // Self-update pm install-commit kills this process and relaunches SplashActivity.
+                    // Wait briefly; if still alive after timeout, fall back to system installer.
+                    try { Thread.sleep(10000L); } catch (InterruptedException ignored) {}
+                }
+
+                activity.runOnUiThread(() -> {
+                    prog.dismissSafe();
+                    if (!activity.isFinishing() && !activity.isDestroyed()) {
+                        launchApkInstallerWithPermissionCheck(activity, apkFile);
+                    }
                 });
             } catch (Exception e) {
                 tmpFile.delete();
@@ -1394,6 +1328,133 @@ public final class AppUpdater {
                 if (conn != null) conn.disconnect();
             }
         }).start();
+    }
+
+    /**
+     * Silently installs the downloaded Cryonex APK via root using pm install-create + piped
+     * pm install-write (avoiding SELinux Binder FD rejection) and commits + relaunches SplashActivity
+     * in a detached root subshell so self-kill during package replacement doesn't abort the relaunch.
+     */
+    private static boolean tryRootAutoInstallAndRelaunch(String pkgName, File apkFile) {
+        if (apkFile == null || !apkFile.exists() || apkFile.length() < 100_000L) return false;
+        String safePkg = (pkgName != null ? pkgName : "com.cryonex.app").replaceAll("[^a-zA-Z0-9._-]", "");
+        if (safePkg.isEmpty()) safePkg = "com.cryonex.app";
+        String safePath = apkFile.getAbsolutePath().replace("'", "'\"'\"'");
+        long size = apkFile.length();
+        String script =
+                "APK='" + safePath + "'; " +
+                "SZ=" + size + "; " +
+                "PKG='" + safePkg + "'; " +
+                "SID=$(pm install-create -r -g --user 0 2>/dev/null | sed -n 's/.*\\[\\([0-9]*\\)\\].*/\\1/p' | head -n 1); " +
+                "[ -n \"$SID\" ] || SID=$(pm install-create -r -g 2>/dev/null | sed -n 's/.*\\[\\([0-9]*\\)\\].*/\\1/p' | head -n 1); " +
+                "[ -n \"$SID\" ] || SID=$(pm install-create -r 2>/dev/null | sed -n 's/.*\\[\\([0-9]*\\)\\].*/\\1/p' | head -n 1); " +
+                "if [ -z \"$SID\" ]; then echo CX_OTA_FAIL; exit 0; fi; " +
+                "if ! cat \"$APK\" | pm install-write -S \"$SZ\" \"$SID\" base.apk - >/dev/null 2>&1; then " +
+                "  pm install-abandon \"$SID\" >/dev/null 2>&1 || true; echo CX_OTA_FAIL; exit 0; " +
+                "fi; " +
+                "COMMIT_CMD=\"if pm install-commit $SID >/dev/null 2>&1; then " +
+                "rm -f '$APK' 2>/dev/null || true; sleep 0.7; " +
+                "am start -n $PKG/com.main.SplashActivity -f 0x10008000 >/dev/null 2>&1 || " +
+                "monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; " +
+                "else pm install-abandon $SID >/dev/null 2>&1 || true; fi\"; " +
+                "if command -v setsid >/dev/null 2>&1; then setsid sh -c \"$COMMIT_CMD\" </dev/null >/dev/null 2>&1 & " +
+                "else nohup sh -c \"$COMMIT_CMD\" </dev/null >/dev/null 2>&1 & fi; " +
+                "echo CX_OTA_COMMITTING";
+        Process p = null;
+        try {
+            p = Runtime.getRuntime().exec(new String[]{"su", "-c", script});
+            StringBuilder out = new StringBuilder();
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                String line;
+                while ((line = br.readLine()) != null) out.append(line).append('\n');
+            }
+            p.waitFor();
+            return out.toString().contains("CX_OTA_COMMITTING");
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (p != null) {
+                try { p.destroy(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static void launchApkInstallerWithPermissionCheck(Activity activity, File apkFile) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && !activity.getPackageManager().canRequestPackageInstalls()) {
+            LinearLayout card = new LinearLayout(activity);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setGravity(Gravity.CENTER_HORIZONTAL);
+            card.setBackground(makeGradientCard(activity));
+            int p = dp(activity, 22);
+            card.setPadding(p, p, p, p);
+
+            FrameLayout logoWrap = buildCircularLogoBadge(activity, 60);
+            card.addView(logoWrap, new LinearLayout.LayoutParams(dp(activity, 60), dp(activity, 60)));
+
+            TextView tvTitle = new TextView(activity);
+            tvTitle.setText("Allow App Updates");
+            tvTitle.setTextColor(Color.parseColor("#FFF8FAFC"));
+            tvTitle.setTextSize(17.5f);
+            tvTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.topMargin = dp(activity, 12);
+            card.addView(tvTitle, tlp);
+
+            TextView tvMsg = new TextView(activity);
+            tvMsg.setText("Enable 'Allow from this source' for Cryonex so updates can install directly inside the app.");
+            tvMsg.setTextColor(Color.parseColor("#FFCBD5E1"));
+            tvMsg.setTextSize(13f);
+            tvMsg.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            mlp.topMargin = dp(activity, 10);
+            card.addView(tvMsg, mlp);
+
+            LinearLayout row = new LinearLayout(activity);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.topMargin = dp(activity, 18);
+
+            AppCompatButton btnCancel = new AppCompatButton(activity);
+            btnCancel.setText("CANCEL");
+            btnCancel.setTextColor(Color.parseColor("#FFCBD5E1"));
+            btnCancel.setTextSize(12f);
+            btnCancel.setTypeface(null, android.graphics.Typeface.BOLD);
+            btnCancel.setBackgroundResource(R.drawable.btn_outline_cyan);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(activity, 42), 1f);
+            clp.rightMargin = dp(activity, 6);
+            row.addView(btnCancel, clp);
+
+            AppCompatButton btnSettings = new AppCompatButton(activity);
+            btnSettings.setText("OPEN SETTINGS");
+            btnSettings.setTextColor(Color.parseColor("#FFF8FAFC"));
+            btnSettings.setTextSize(12f);
+            btnSettings.setTypeface(null, android.graphics.Typeface.BOLD);
+            btnSettings.setBackgroundResource(R.drawable.btn_primary);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, dp(activity, 42), 1.3f);
+            slp.leftMargin = dp(activity, 6);
+            row.addView(btnSettings, slp);
+            card.addView(row, rlp);
+
+            Dialog permDlg = wrapInDarkDialog(activity, card, true);
+            btnCancel.setOnClickListener(v -> permDlg.dismiss());
+            btnSettings.setOnClickListener(v -> {
+                permDlg.dismiss();
+                try {
+                    Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + activity.getPackageName()));
+                    activity.startActivity(i);
+                } catch (Exception e) {
+                    showBanner(activity, "Open Settings -> Install unknown apps -> Cryonex", BANNER_INFO);
+                }
+            });
+            permDlg.show();
+            return;
+        }
+        launchApkInstaller(activity, apkFile);
     }
 
     private static void launchApkInstaller(Activity activity, File apkFile) {

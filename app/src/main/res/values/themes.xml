@@ -3,10 +3,21 @@
     <style name="Theme.Cryonex" parent="Theme.MaterialComponents.DayNight.NoActionBar">
         <item name="colorPrimary">@color/cx_accent</item>
         <item name="colorPrimaryVariant">@color/cx_accent_dark</item>
-        <item name="colorOnPrimary">@color/cx_bg</item>
+        <item name="colorOnPrimary">@color/cx_white</item>
         <item name="colorSecondary">@color/cx_accent</item>
+        <item name="colorSurface">@color/cx_surface</item>
         <item name="android:windowBackground">@color/cx_bg</item>
         <item name="android:statusBarColor">@color/cx_bg</item>
         <item name="android:navigationBarColor">@color/cx_bg</item>
+        <item name="alertDialogTheme">@style/ThemeOverlay.Cryonex.Dialog</item>
+        <item name="android:alertDialogTheme">@style/ThemeOverlay.Cryonex.Dialog</item>
+    </style>
+
+    <style name="ThemeOverlay.Cryonex.Dialog" parent="ThemeOverlay.MaterialComponents.MaterialAlertDialog">
+        <item name="android:background">@color/cx_surface</item>
+        <item name="colorSurface">@color/cx_surface</item>
+        <item name="colorPrimary">@color/cx_accent</item>
+        <item name="android:textColorPrimary">@color/cx_white</item>
+        <item name="android:textColorSecondary">@color/cx_silver</item>
     </style>
 </resources>
