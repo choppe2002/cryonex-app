@@ -61,7 +61,7 @@
                     android:layout_gravity="center_horizontal"
                     android:layout_marginTop="12dp"
                     android:letterSpacing="0.12"
-                    android:text="CRYONEX V1.7.0"
+                    android:text="CRYONEX V1.7.1"
                     android:textColor="@color/cx_white"
                     android:textSize="21sp"
                     android:textStyle="bold" />

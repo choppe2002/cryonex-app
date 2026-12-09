@@ -54,7 +54,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
                     android:letterSpacing="0.14"
-                    android:text="CRYONEX V1.7.0"
+                    android:text="CRYONEX V1.7.1"
                     android:textColor="@color/cx_white"
                     android:textSize="22sp"
                     android:textStyle="bold" />
@@ -673,7 +673,7 @@
                 android:background="@drawable/btn_primary"
                 android:elevation="6dp"
                 android:letterSpacing="0.10"
-                android:text="START CRYONEX V1.7.0"
+                android:text="START CRYONEX V1.7.1"
                 android:textAllCaps="true"
                 android:textColor="@color/cx_white"
                 android:textSize="14.5sp"
