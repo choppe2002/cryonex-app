@@ -252,6 +252,7 @@ public class Overlay extends Service {
                 try {
                     FloatLogo.syncSettingsToNative();
                     destroyNonRootDaemon();
+                    RootShieldToolkit.migrateLegacyOffsetsCfg(Overlay.this);
 
                     // Fast seamless reattach if a live root daemon is already running (e.g. after lmkd app restart).
                     // Avoids killing/respawning daemon, re-scanning GObjects, and audio stutter!

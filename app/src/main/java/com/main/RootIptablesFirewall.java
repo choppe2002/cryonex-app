@@ -152,12 +152,10 @@ public final class RootIptablesFirewall {
             if (c == '|') {
                 int end = rawHexMatch.indexOf('|', i + 1);
                 if (end < 0) break;
-                String hexBytes = rawHexMatch.substring(i + 1, end).trim();
-                String[] toks = hexBytes.split("\\s+");
-                for (String tok : toks) {
-                    if (tok.isEmpty()) continue;
+                String hexBytes = rawHexMatch.substring(i + 1, end).replaceAll("\\s+", "");
+                for (int j = 0; j + 1 < hexBytes.length(); j += 2) {
                     try {
-                        int b = Integer.parseInt(tok, 16);
+                        int b = Integer.parseInt(hexBytes.substring(j, j + 2), 16);
                         if (b == 0) {
                             // terminator
                         } else if (b < 32 && out.length() > 0) {

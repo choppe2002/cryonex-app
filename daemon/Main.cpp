@@ -46,10 +46,11 @@ static Offsets::GameProfile gRuntimeProfiles[Offsets::GAME_COUNT] = {
     Offsets::PROFILES[3], Offsets::PROFILES[4], Offsets::PROFILES[5],
 };
 
-static void LoadDynamicOffsetsFromFile(const char* path) {
-    if (!path || path[0] == '\0') return;
+static bool LoadDynamicOffsetsFromFile(const char* path) {
+    if (!path || path[0] == '\0') return false;
     FILE* f = fopen(path, "r");
-    if (!f) return;
+    if (!f) return false;
+    bool loadedAny = false;
     char line[512];
     while (fgets(line, sizeof(line), f)) {
         // Format: pkg=<pkg>|gengine=0x...|gobjects=0x...|gnames=0x...
@@ -64,12 +65,14 @@ static void LoadDynamicOffsetsFromFile(const char* path) {
                     gRuntimeProfiles[i].gObjects = static_cast<uintptr_t>(go);
                     gRuntimeProfiles[i].gNames = static_cast<uintptr_t>(gn);
                     gRuntimeProfiles[i].supported = true;
+                    loadedAny = true;
                     break;
                 }
             }
         }
     }
     fclose(f);
+    return loadedAny;
 }
 
 static const Offsets::GameProfile& GetActiveProfile() {
@@ -1572,8 +1575,9 @@ int main(int argc, char** argv) {
         if (strcmp(argv[i], "--debug-log") == 0) {
             gEnableDebugLog = true;
         } else if (strcmp(argv[i], "--offsets") == 0 && i + 1 < argc) {
-            LoadDynamicOffsetsFromFile(argv[++i]);
-            loadedCustomOffsets = true;
+            if (LoadDynamicOffsetsFromFile(argv[++i])) {
+                loadedCustomOffsets = true;
+            }
         } else if (strcmp(argv[i], "--game") == 0 && i + 1 < argc) {
             int gid = atoi(argv[++i]);
             if (gid >= 0 && gid < Offsets::GAME_COUNT) {
