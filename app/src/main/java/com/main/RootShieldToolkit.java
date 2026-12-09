@@ -776,7 +776,7 @@ public final class RootShieldToolkit {
         script.append("for f in \"$APK_STAGE\"/*.apk; do ");
         script.append("[ -s \"$f\" ] || { INST_OK=0; break; }; ");
         script.append("bname=\"${f##*/}\"; SZ=$(stat -c '%s' \"$f\" 2>/dev/null || wc -c < \"$f\" | tr -d ' '); ");
-        script.append("pm install-write -S \"$SZ\" \"$SID\" \"$bname\" - < \"$f\" >/dev/null 2>&1 || { INST_OK=0; break; }; ");
+        script.append("cat \"$f\" | pm install-write -S \"$SZ\" \"$SID\" \"$bname\" - >/dev/null 2>&1 || { INST_OK=0; break; }; ");
         script.append("done; ");
         script.append("fi; ");
         script.append("if [ \"$INST_OK\" -eq 1 ]; then ");
