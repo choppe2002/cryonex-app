@@ -223,15 +223,21 @@ public class FloatLogo extends Service {
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : WindowManager.LayoutParams.TYPE_PHONE;
 
+        int tzFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_FULLSCREEN;
+        if (CryonexConfig.hideFromCapture) {
+            tzFlags |= WindowManager.LayoutParams.FLAG_SECURE;
+        }
         touchZoneParams = new WindowManager.LayoutParams(
                 diam, diam,
                 layoutType,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                        | WindowManager.LayoutParams.FLAG_FULLSCREEN,
+                tzFlags,
                 PixelFormat.TRANSLUCENT
         );
+        touchZoneParams.dimAmount = 0f;
+        touchZoneParams.setTitle("TouchCalibration");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             touchZoneParams.layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
@@ -625,6 +631,8 @@ public class FloatLogo extends Service {
                     wmFlags,
                     PixelFormat.TRANSLUCENT
             );
+            params.dimAmount = 0f;
+            params.setTitle("DisplayCalibration");
             params.gravity = Gravity.TOP | Gravity.START;
             params.x = dp(18);
             params.y = dp(64);
@@ -1991,12 +1999,14 @@ public class FloatLogo extends Service {
         }
         Toast.makeText(this, "Checking game offsets, please wait...", Toast.LENGTH_SHORT).show();
 
+        final String offsetsCfgPath = new File(getFilesDir(), "cryonex_offsets.cfg").getAbsolutePath();
         new Thread(() -> {
             StringBuilder sb = new StringBuilder();
             Process p = null;
             try {
                 String cmd = "'" + binPath.replace("'", "'\"'\"'") + "' --dump-offsets --game "
-                        + gameId + " --pkg '" + gamePkg.replace("'", "'\"'\"'") + "' 2>&1";
+                        + gameId + " --pkg '" + gamePkg.replace("'", "'\"'\"'")
+                        + "' --offsets '" + offsetsCfgPath.replace("'", "'\"'\"'") + "' 2>&1";
                 p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
                 try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
                     String line;

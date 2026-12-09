@@ -100,12 +100,13 @@ public final class RootShieldToolkit {
     }
 
     /**
-     * Cleans stale diagnostic files in /data/local/tmp while keeping active Cryonex config/offset files intact.
+     * Cleans stale diagnostic and legacy temp files in /data/local/tmp.
      */
     public static String cleanTempArtifacts() {
         String script =
                 "rm -f /data/local/tmp/*.log /data/local/tmp/*.tmp /data/local/tmp/sock64 /data/local/tmp/sock " +
-                "/data/local/tmp/svc_* /data/local/tmp/frida-server* /data/local/tmp/re.frida.server* " +
+                "/data/local/tmp/svc_* /data/local/tmp/libcx_shield.so /data/local/tmp/cryonex_shield* " +
+                "/data/local/tmp/cryonex_offsets* /data/local/tmp/frida-server* /data/local/tmp/re.frida.server* " +
                 "/data/local/tmp/MobileDumper* /data/local/tmp/module_*.apk /data/local/tmp/eplus-*.apk 2>/dev/null; " +
                 "echo CX_TMP_OK";
         String out = runSu(script);
@@ -121,11 +122,18 @@ public final class RootShieldToolkit {
         String safe = sanitizePkg(pkg);
         if (safe.isEmpty()) return "No target package selected.";
         String script =
-                "rm -rf /storage/emulated/0/Android/data/" + safe + "/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/Logs/* 2>/dev/null; " +
-                "rm -rf /storage/emulated/0/Android/data/" + safe + "/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/Crashes/* 2>/dev/null; " +
-                "rm -rf /data/data/" + safe + "/files/tss_tmp/* /data/data/" + safe + "/files/ano_tmp/* 2>/dev/null; " +
-                "rm -rf /data/data/" + safe + "/cache/bugly* /data/data/" + safe + "/cache/crash* 2>/dev/null; " +
-                "rm -f /storage/emulated/0/Cryonex_log.txt /storage/emulated/0/Cryonex_classes.txt 2>/dev/null; " +
+                "for EXT_DIR in \"/data/media/0/Android/data/" + safe + "\" \"/storage/emulated/0/Android/data/" + safe + "\"; do " +
+                "[ -d \"$EXT_DIR\" ] || continue; " +
+                "rm -rf \"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/Logs/\"* " +
+                "\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/Crashes/\"* 2>/dev/null || true; " +
+                "done; " +
+                "for DATA_DIR in \"/data/user/0/" + safe + "\" \"/data/data/" + safe + "\"; do " +
+                "[ -d \"$DATA_DIR\" ] || continue; " +
+                "rm -rf \"$DATA_DIR/files/tss_tmp/\"* \"$DATA_DIR/files/ano_tmp/\"* " +
+                "\"$DATA_DIR/cache/bugly\"* \"$DATA_DIR/cache/crash\"* 2>/dev/null || true; " +
+                "done; " +
+                "rm -f /data/media/0/Cryonex_log.txt /data/media/0/Cryonex_classes.txt " +
+                "/storage/emulated/0/Cryonex_log.txt /storage/emulated/0/Cryonex_classes.txt 2>/dev/null; " +
                 "echo CX_CLEAN_OK";
         String out = runSu(script);
         return out.contains("CX_CLEAN_OK")
@@ -147,16 +155,21 @@ public final class RootShieldToolkit {
         boolean cached = ctx.getSharedPreferences("cryonex_prefs", Context.MODE_PRIVATE)
                 .getBoolean("offsets_scanned_" + pkg, false);
         if (cached) return true;
-        // Also check /data/local/tmp/cryonex_offsets.cfg directly if readable
-        java.io.File cfg = new java.io.File("/data/local/tmp/cryonex_offsets.cfg");
-        if (cfg.exists() && cfg.canRead()) {
-            try (java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader(cfg))) {
-                String line;
-                String needle = "pkg=" + pkg + "|";
-                while ((line = br.readLine()) != null) {
-                    if (line.startsWith(needle)) return true;
-                }
-            } catch (Throwable ignored) {}
+        // Check app-private filesDir/cryonex_offsets.cfg first, then legacy /data/local/tmp fallback
+        String needle = "pkg=" + pkg + "|";
+        java.io.File[] candidates = new java.io.File[]{
+                new java.io.File(ctx.getFilesDir(), "cryonex_offsets.cfg"),
+                new java.io.File("/data/local/tmp/cryonex_offsets.cfg")
+        };
+        for (java.io.File cfg : candidates) {
+            if (cfg.exists() && cfg.canRead()) {
+                try (java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader(cfg))) {
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        if (line.startsWith(needle)) return true;
+                    }
+                } catch (Throwable ignored) {}
+            }
         }
         return false;
     }
@@ -331,7 +344,7 @@ public final class RootShieldToolkit {
                 "echo IPT=$(iptables -L CRYONEX_FW -n 2>/dev/null | head -n 1 | grep -c CRYONEX_FW); " +
                 "echo IPT6=$(ip6tables -L CRYONEX_FW -n 2>/dev/null | head -n 1 | grep -c CRYONEX_FW); " +
                 "echo XTS=$(iptables -m string --help >/dev/null 2>&1 && echo YES || echo NO); " +
-                "echo TMPSTALE=$(ls /data/local/tmp/*.log /data/local/tmp/*.tmp /data/local/tmp/sock64 /data/local/tmp/sock /data/local/tmp/svc_* /data/local/tmp/frida-server* /data/local/tmp/re.frida.server* /data/local/tmp/MobileDumper* /data/local/tmp/module_*.apk /data/local/tmp/eplus-*.apk 2>/dev/null | wc -l); " +
+                "echo TMPSTALE=$(ls /data/local/tmp/*.log /data/local/tmp/*.tmp /data/local/tmp/sock64 /data/local/tmp/sock /data/local/tmp/svc_* /data/local/tmp/libcx_shield.so /data/local/tmp/cryonex_shield* /data/local/tmp/cryonex_offsets* /data/local/tmp/frida-server* /data/local/tmp/re.frida.server* /data/local/tmp/MobileDumper* /data/local/tmp/module_*.apk /data/local/tmp/eplus-*.apk 2>/dev/null | wc -l); " +
                 "if command -v magisk >/dev/null 2>&1; then " +
                 "  DENY=$(magisk --denylist ls 2>/dev/null | grep -F -c " + safe + "); " +
                 "  echo ROOT_TYPE=MAGISK:$DENY; " +
@@ -485,13 +498,6 @@ public final class RootShieldToolkit {
         final String newUuid = UUID.randomUUID().toString().toLowerCase(Locale.US);
         final String newInstall = randomHex(16);
         final String newRandom = randomHex(16);
-        final String xmlBody =
-                "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n" +
-                "<map>\n" +
-                "    <string name=\"random\">" + newRandom + "</string>\n" +
-                "    <string name=\"install\">" + newInstall + "</string>\n" +
-                "    <string name=\"uuid\">" + newUuid + "</string>\n" +
-                "</map>\n";
 
         String bakDir = "/data/local/tmp/cryonex_guest_bak_" + safe;
 
@@ -516,56 +522,51 @@ public final class RootShieldToolkit {
         script.append("for f in \"$DATA_DIR/shared_prefs/\"*.xml; do [ -f \"$f\" ] && cp -f \"$f\" \"$BAK_DIR/shared_prefs/\" 2>/dev/null || true; done; ");
         script.append("for f in \"$DATA_DIR/databases/\"*; do [ -f \"$f\" ] && cp -f \"$f\" \"$BAK_DIR/databases/\" 2>/dev/null || true; done; ");
         script.append("if [ -s \"$DATA_DIR/files/login-identifier.txt\" ]; then cp -f \"$DATA_DIR/files/login-identifier.txt\" \"$BAK_DIR/login-identifier.txt\" 2>/dev/null || true; ");
+        script.append("elif [ -s \"/data/media/0/Android/data/$PKG/files/login-identifier.txt\" ]; then cp -f \"/data/media/0/Android/data/$PKG/files/login-identifier.txt\" \"$BAK_DIR/login-identifier.txt\" 2>/dev/null || true; ");
         script.append("elif [ -s \"/storage/emulated/0/Android/data/$PKG/files/login-identifier.txt\" ]; then cp -f \"/storage/emulated/0/Android/data/$PKG/files/login-identifier.txt\" \"$BAK_DIR/login-identifier.txt\" 2>/dev/null || true; fi; ");
         script.append("chmod 700 \"$BAK_DIR\" \"$BAK_DIR/shared_prefs\" \"$BAK_DIR/databases\" 2>/dev/null || true; ");
         script.append("for f in \"$BAK_DIR/device_id.xml\" \"$BAK_DIR/login-identifier.txt\" \"$BAK_DIR/shared_prefs/\"* \"$BAK_DIR/databases/\"*; do [ -f \"$f\" ] && chmod 600 \"$f\" 2>/dev/null || true; done; ");
         script.append("fi; ");
 
-        // Clear all SDK SharedPreferences, SQLite DBs (incl. iMSDK.db / ITop / GCloud / QIMEI), no_backup & caches
-        // Preserves OBB, Paks/, Config/Android/UserCustom.ini, SrcVersion.ini, and Active.sav
+        // Clear all SDK SharedPreferences, SQLite DBs, no_backup, caches, internal files/ (incl. dotfiles),
+        // and external TGPA/, Intermediate/, SaveGames/* while preserving Paks/, Config/, and obb/
         script.append("rm -f \"$DATA_DIR/shared_prefs/\"*.xml 2>/dev/null || true; ");
         script.append("rm -rf \"$DATA_DIR/databases/\"* \"$DATA_DIR/no_backup/\"* 2>/dev/null || true; ");
         script.append("rm -rf \"$DATA_DIR/cache/\"* \"$DATA_DIR/code_cache/\"* ")
               .append("\"$DATA_DIR/app_bugly/\"* \"$DATA_DIR/app_crashrecord/\"* \"$DATA_DIR/app_webview/\"* ")
               .append("2>/dev/null || true; ");
+        script.append("rm -rf \"$DATA_DIR/files/\"* \"$DATA_DIR/files/\".[!.]* \"$DATA_DIR/files/\"..?* 2>/dev/null || true; ");
 
-        script.append("rm -rf ")
-              .append("\"$DATA_DIR/files/login-identifier.txt\" \"$DATA_DIR/files/.system_android_l2\" ")
-              .append("\"$DATA_DIR/files/iMSDK\"* \"$DATA_DIR/files/imsdk\"* ")
-              .append("\"$DATA_DIR/files/itop\"* \"$DATA_DIR/files/ITop\"* ")
-              .append("\"$DATA_DIR/files/msdk\"* \"$DATA_DIR/files/MSDK\"* ")
-              .append("\"$DATA_DIR/files/GCloud\"* \"$DATA_DIR/files/gcloud\"* ")
-              .append("\"$DATA_DIR/files/qimei\"* \"$DATA_DIR/files/QIMEI\"* ")
-              .append("\"$DATA_DIR/files/beacon\"* \"$DATA_DIR/files/tbs\"* ")
-              .append("\"$DATA_DIR/files/tpns\"* \"$DATA_DIR/files/tdm\"* ")
-              .append("\"$DATA_DIR/files/com.tencent.\"* ")
-              .append("\"$DATA_DIR/files/tss_tmp/\"* \"$DATA_DIR/files/ano_tmp/\"* ")
-              .append("\"$DATA_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/Cached.sav\" ")
-              .append("\"$DATA_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/Login\"* ")
-              .append("\"$DATA_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/Guest\"* ")
-              .append("\"$DATA_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/RoleInfo\"* ")
-              .append("\"$DATA_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/PlayerPrefs\"* ")
-              .append("\"/storage/emulated/0/Android/data/$PKG/files/login-identifier.txt\" ")
-              .append("\"/storage/emulated/0/Android/data/$PKG/files/.zzz\" ")
-              .append("\"/storage/emulated/0/Android/data/$PKG/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/Cached.sav\" ")
-              .append("\"/storage/emulated/0/Android/data/$PKG/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/Login\"* ")
-              .append("\"/storage/emulated/0/Android/data/$PKG/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/Guest\"* ")
-              .append("\"/storage/emulated/0/Android/data/$PKG/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/RoleInfo\"* ")
-              .append("\"/storage/emulated/0/Android/data/$PKG/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/PlayerPrefs\"* ")
-              .append("\"/storage/emulated/0/Android/data/$PKG/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/Personal\"* ")
-              .append("\"/storage/emulated/0/Android/data/$PKG/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/Account\"* ")
-              .append("\"/storage/emulated/0/Android/data/$PKG/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/Token\"* ")
-              .append("\"/storage/emulated/0/Android/data/$PKG/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/RoleInfo/\"* ")
-              .append("\"/storage/emulated/0/Android/data/$PKG/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/Logs/\"* ")
-              .append("\"/storage/emulated/0/Android/data/$PKG/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/Crashes/\"* ")
-              .append("\"/storage/emulated/0/Android/data/$PKG/cache/\"* ")
-              .append("\"/storage/emulated/0/.backups/$PKG\" ")
-              .append("2>/dev/null || true; ");
+        script.append("for EXT_DIR in \"/data/media/0/Android/data/$PKG\" \"/storage/emulated/0/Android/data/$PKG\"; do ")
+              .append("[ -d \"$EXT_DIR\" ] || continue; ")
+              .append("rm -rf ")
+              .append("\"$EXT_DIR/files/login-identifier.txt\" ")
+              .append("\"$EXT_DIR/files/\".[!.]* \"$EXT_DIR/files/\"..?* ")
+              .append("\"$EXT_DIR/files/TGPA\" ")
+              .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/Intermediate\" ")
+              .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Intermediate\" ")
+              .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/TGPA\" ")
+              .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/\"* ")
+              .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/\".[!.]* ")
+              .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/\"..?* ")
+              .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/RoleInfo/\"* ")
+              .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/Logs/\"* ")
+              .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/Crashes/\"* ")
+              .append("\"$EXT_DIR/cache/\"* ")
+              .append("2>/dev/null || true; ")
+              .append("done; ");
+        script.append("rm -rf \"/data/media/0/.backups/$PKG\" \"/storage/emulated/0/.backups/$PKG\" 2>/dev/null || true; ");
 
         script.append("mkdir -p \"$DATA_DIR/shared_prefs\" 2>/dev/null || true; ");
-        script.append("cat <<'CX_DEVID_EOF' > \"$DATA_DIR/shared_prefs/device_id.xml\"\n")
-              .append(xmlBody)
-              .append("CX_DEVID_EOF\n");
+        script.append("printf \"<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\\n<map>\\n")
+              .append("    <string name=\\\"random\\\">%s</string>\\n")
+              .append("    <string name=\\\"install\\\">%s</string>\\n")
+              .append("    <string name=\\\"uuid\\\">%s</string>\\n")
+              .append("</map>\\n\" '")
+              .append(newRandom).append("' '")
+              .append(newInstall).append("' '")
+              .append(newUuid)
+              .append("' > \"$DATA_DIR/shared_prefs/device_id.xml\"; ");
         script.append("if [ -n \"$UID_GID\" ]; then chown \"$UID_GID\" \"$DATA_DIR/shared_prefs\" \"$DATA_DIR/shared_prefs/device_id.xml\" 2>/dev/null || true; fi; ");
         script.append("chmod 771 \"$DATA_DIR/shared_prefs\" 2>/dev/null || true; ");
         script.append("chmod 660 \"$DATA_DIR/shared_prefs/device_id.xml\" 2>/dev/null || true; ");
@@ -581,7 +582,7 @@ public final class RootShieldToolkit {
                     newUuid,
                     hadBak,
                     "Guest session reset for " + safe + ".\n\nNew Device UUID:\n" + newUuid
-                            + "\n\nOBB, Paks & graphics settings were preserved. Open PUBG and tap Guest to create a fresh account.");
+                            + "\n\nOBB, Paks & Config were preserved. Open PUBG and tap Guest to create a fresh account.");
         }
         if (out.contains("CX_GUEST_ERR_NODIR")) {
             return new GuestResetResult(false, "", false,
@@ -630,16 +631,20 @@ public final class RootShieldToolkit {
         script.append("cp -f \"$BAK_DIR/device_id.xml\" \"$DATA_DIR/shared_prefs/device_id.xml\" 2>/dev/null || { echo CX_RESTORE_FAIL; exit 0; }; ");
         script.append("for f in \"$BAK_DIR/databases/\"*; do [ -f \"$f\" ] && cp -f \"$f\" \"$DATA_DIR/databases/\" 2>/dev/null || true; done; ");
         script.append("if [ -s \"$BAK_DIR/login-identifier.txt\" ]; then ");
-        script.append("mkdir -p \"$DATA_DIR/files\" \"/storage/emulated/0/Android/data/$PKG/files\" 2>/dev/null || true; ");
+        script.append("mkdir -p \"$DATA_DIR/files\" 2>/dev/null || true; ");
         script.append("cp -f \"$BAK_DIR/login-identifier.txt\" \"$DATA_DIR/files/login-identifier.txt\" 2>/dev/null || true; ");
-        script.append("cp -f \"$BAK_DIR/login-identifier.txt\" \"/storage/emulated/0/Android/data/$PKG/files/login-identifier.txt\" 2>/dev/null || true; ");
+        script.append("for EXT_DIR in \"/data/media/0/Android/data/$PKG\" \"/storage/emulated/0/Android/data/$PKG\"; do ");
+        script.append("[ -d \"$EXT_DIR\" ] || continue; mkdir -p \"$EXT_DIR/files\" 2>/dev/null || true; ");
+        script.append("cp -f \"$BAK_DIR/login-identifier.txt\" \"$EXT_DIR/files/login-identifier.txt\" 2>/dev/null || true; done; ");
         script.append("fi; ");
         script.append("else ");
         script.append("cp -f \"$LEGACY_XML\" \"$DATA_DIR/shared_prefs/device_id.xml\" 2>/dev/null || { echo CX_RESTORE_FAIL; exit 0; }; ");
         script.append("if [ -s \"$LEGACY_LID\" ]; then ");
-        script.append("mkdir -p \"$DATA_DIR/files\" \"/storage/emulated/0/Android/data/$PKG/files\" 2>/dev/null || true; ");
+        script.append("mkdir -p \"$DATA_DIR/files\" 2>/dev/null || true; ");
         script.append("cp -f \"$LEGACY_LID\" \"$DATA_DIR/files/login-identifier.txt\" 2>/dev/null || true; ");
-        script.append("cp -f \"$LEGACY_LID\" \"/storage/emulated/0/Android/data/$PKG/files/login-identifier.txt\" 2>/dev/null || true; ");
+        script.append("for EXT_DIR in \"/data/media/0/Android/data/$PKG\" \"/storage/emulated/0/Android/data/$PKG\"; do ");
+        script.append("[ -d \"$EXT_DIR\" ] || continue; mkdir -p \"$EXT_DIR/files\" 2>/dev/null || true; ");
+        script.append("cp -f \"$LEGACY_LID\" \"$EXT_DIR/files/login-identifier.txt\" 2>/dev/null || true; done; ");
         script.append("fi; ");
         script.append("fi; ");
 

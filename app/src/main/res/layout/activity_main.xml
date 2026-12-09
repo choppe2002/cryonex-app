@@ -423,25 +423,6 @@
                         android:textSize="12sp"
                         android:textStyle="bold" />
                 </LinearLayout>
-
-                <View
-                    android:layout_width="match_parent"
-                    android:layout_height="1dp"
-                    android:layout_marginTop="12dp"
-                    android:layout_marginBottom="10dp"
-                    android:background="#208B5CF6" />
-
-                <androidx.appcompat.widget.AppCompatButton
-                    android:id="@+id/btnResetGuest"
-                    android:layout_width="match_parent"
-                    android:layout_height="40dp"
-                    android:background="@drawable/btn_gold_glass"
-                    android:letterSpacing="0.08"
-                    android:text="RESET GUEST ACCOUNT"
-                    android:textAllCaps="true"
-                    android:textColor="@color/cx_gold"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold" />
             </LinearLayout>
 
             <!-- Unified Cryonex Shield Card -->
@@ -598,6 +579,19 @@
                         android:textSize="9.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btnResetGuest"
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/btn_gold_glass"
+                    android:letterSpacing="0.08"
+                    android:text="RESET GUEST ACCOUNT"
+                    android:textAllCaps="true"
+                    android:textColor="@color/cx_gold"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
             </LinearLayout>
 
             <!-- Mode Card (Renamed from Deployment Mode & ABI, Offsets moved exclusively to floating menu) -->

@@ -839,7 +839,8 @@ private:
             return false;
         }
 
-        usleep(100000);
+        useconds_t settleUs = 90000u + static_cast<useconds_t>(RandUnit() * 35000.0f);
+        usleep(settleUs);
 
         if (ioctl(realFd, EVIOCGRAB, 1) != 0) {
             (void)ioctl(ufd, UI_DEV_DESTROY);
@@ -1229,6 +1230,16 @@ private:
             }
             EmitRaw(mUinputFd, EV_ABS, ABS_MT_POSITION_X, px);
             EmitRaw(mUinputFd, EV_ABS, ABS_MT_POSITION_Y, py);
+            if (mHasTouchMajor) {
+                int maj = 10 + static_cast<int>(RandUnit() * 6.0f);
+                EmitRaw(mUinputFd, EV_ABS, ABS_MT_TOUCH_MAJOR,
+                        std::clamp(maj, mAbsTouchMajor.minimum, mAbsTouchMajor.maximum));
+            }
+            if (mHasPressure) {
+                int prs = 36 + static_cast<int>(RandUnit() * 14.0f);
+                EmitRaw(mUinputFd, EV_ABS, ABS_MT_PRESSURE,
+                        std::clamp(prs, mAbsPressure.minimum, mAbsPressure.maximum));
+            }
             EmitRaw(mUinputFd, EV_SYN, SYN_REPORT, 0);
         } else if (mBackend == BACKEND_EVDEV && mRealFd >= 0) {
             EmitRaw(mRealFd, EV_ABS, ABS_MT_SLOT, mEvdevSlot);

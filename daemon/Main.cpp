@@ -82,6 +82,24 @@ static void HandleSignal(int) {
     gRunning.store(false);
 }
 
+static void SleepJitteredUs(uint32_t baseUs, uint32_t jitterPct) {
+    static std::atomic<uint32_t> sRng{0x5A17C3B1u};
+    struct timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint32_t x = sRng.load(std::memory_order_relaxed) ^ static_cast<uint32_t>(ts.tv_nsec);
+    x = x * 1664525u + 1013904223u;
+    sRng.store(x, std::memory_order_relaxed);
+    uint32_t span = (baseUs * std::min<uint32_t>(jitterPct, 40u)) / 100u;
+    if (span == 0) {
+        usleep(baseUs);
+        return;
+    }
+    int32_t offset = static_cast<int32_t>(x % (span * 2u + 1u)) - static_cast<int32_t>(span);
+    int64_t sleepUs = static_cast<int64_t>(baseUs) + offset;
+    if (sleepUs < 1000LL) sleepUs = 1000LL;
+    usleep(static_cast<useconds_t>(sleepUs));
+}
+
 static void LogMsg(const char* msg) {
 #ifdef CRYONEX_DEBUG_LOG
     if (!gEnableDebugLog) return;
@@ -954,10 +972,11 @@ static void ScannerThread() {
     uint32_t scanTick = 0;
     Vec3 lastDumpPos{};
     bool hasDumpedWorld = false;
+    bool readVerified = false;
 
     while (gRunning.load()) {
         if (!gClientConnected.load()) {
-            usleep(120000);
+            SleepJitteredUs(120000, 15);
             continue;
         }
         // Resolve target profile & PID (explicit --game <id> or auto-detect across supported profiles)
@@ -974,7 +993,7 @@ static void ScannerThread() {
                     gState.activeCam = 0;
                     gState.status = Proto::STATUS_OFFSETS_UNSET;
                 }
-                usleep(450000);
+                SleepJitteredUs(450000, 15);
                 continue;
             }
             newPid = (pid > 0 && kill(pid, 0) == 0) ? pid : Memory::FindPidByPackage(reqProf.packageName);
@@ -1007,10 +1026,11 @@ static void ScannerThread() {
         const auto& activeProf = gRuntimeProfiles[matchedGameId];
         if (newPid != pid) {
             pid = newPid;
+            readVerified = false;
             bool permDenied = false;
             ue4 = (pid > 0) ? Memory::GetModuleBase(pid, "libUE4.so", &permDenied) : 0;
             if (pid > 0 && ue4 != 0 && !permDenied) {
-                Memory::ProbeReadPermission(pid, ue4, permDenied);
+                readVerified = Memory::ProbeReadPermission(pid, ue4, permDenied);
             }
             gNames = 0;
             lastWorld = 0;
@@ -1037,10 +1057,11 @@ static void ScannerThread() {
             else if (permDenied) gState.status = Proto::STATUS_NO_PERMISSION;
             else gState.status = Proto::STATUS_UE4_NOT_FOUND;
         } else if (pid > 0 && !ue4) {
+            readVerified = false;
             bool permDenied = false;
             ue4 = Memory::GetModuleBase(pid, "libUE4.so", &permDenied);
             if (ue4 != 0) {
-                Memory::ProbeReadPermission(pid, ue4, permDenied);
+                readVerified = Memory::ProbeReadPermission(pid, ue4, permDenied);
             }
             std::lock_guard<std::mutex> lk(gState.mtx);
             gState.ue4 = ue4;
@@ -1049,19 +1070,22 @@ static void ScannerThread() {
         }
 
         if (pid <= 0 || !ue4) {
-            usleep(450000);
+            SleepJitteredUs(450000, 15);
             continue;
         }
 
-        // Verify read permission before heavy scan
-        bool readDenied = false;
-        if (!Memory::ProbeReadPermission(pid, ue4, readDenied)) {
-            if (readDenied) {
-                std::lock_guard<std::mutex> lk(gState.mtx);
-                gState.status = Proto::STATUS_NO_PERMISSION;
+        // Verify read permission once per (pid, ue4) or after a read failure
+        if (!readVerified) {
+            bool readDenied = false;
+            if (!Memory::ProbeReadPermission(pid, ue4, readDenied)) {
+                if (readDenied) {
+                    std::lock_guard<std::mutex> lk(gState.mtx);
+                    gState.status = Proto::STATUS_NO_PERMISSION;
+                }
+                SleepJitteredUs(450000, 15);
+                continue;
             }
-            usleep(450000);
-            continue;
+            readVerified = true;
         }
 
         if (!gNames) gNames = ResolveGNames(pid, ue4, activeProf.gNames);
@@ -1072,7 +1096,8 @@ static void ScannerThread() {
             !Memory::Read(pid, viewport + Offsets::ViewportWorld, uWorld) ||
             !Memory::Read(pid, uWorld + Offsets::PersistentLevel, pLevel) ||
             !Memory::IsValidPtr(pLevel)) {
-            usleep(280000);
+            readVerified = false;
+            SleepJitteredUs(280000, 15);
             continue;
         }
 
@@ -1477,24 +1502,27 @@ static void ScannerThread() {
             gState.status = gState.activeCam ? Proto::STATUS_OK : Proto::STATUS_VMATRIX_INVALID;
         }
 
-        usleep(450000);
+        SleepJitteredUs(450000, 15);
     }
 }
 
 int main(int argc, char** argv) {
-    // One-tap live UE4 offset & Lua symbol scanner CLI mode (`--dump-offsets [--game <id>] [--pkg <pkg>]`)
+    // One-tap live UE4 offset & Lua symbol scanner CLI mode (`--dump-offsets [--game <id>] [--pkg <pkg>] [--offsets <path>]`)
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--dump-offsets") == 0) {
             int reqGame = -1;
             std::string reqPkg;
+            std::string outCfgPath;
             for (int j = 1; j < argc; ++j) {
                 if (strcmp(argv[j], "--game") == 0 && j + 1 < argc) {
                     reqGame = atoi(argv[++j]);
                 } else if (strcmp(argv[j], "--pkg") == 0 && j + 1 < argc) {
                     reqPkg = argv[++j];
+                } else if (strcmp(argv[j], "--offsets") == 0 && j + 1 < argc) {
+                    outCfgPath = argv[++j];
                 }
             }
-            return OffsetDumper::RunDumpOffsets(reqGame, reqPkg);
+            return OffsetDumper::RunDumpOffsets(reqGame, reqPkg, outCfgPath);
         }
     }
 
@@ -1539,12 +1567,13 @@ int main(int argc, char** argv) {
             screenH = ah;
         }
     }
-    LoadDynamicOffsetsFromFile("/data/local/tmp/cryonex_offsets.cfg");
+    bool loadedCustomOffsets = false;
     for (int i = 3; i < argc; ++i) {
         if (strcmp(argv[i], "--debug-log") == 0) {
             gEnableDebugLog = true;
         } else if (strcmp(argv[i], "--offsets") == 0 && i + 1 < argc) {
             LoadDynamicOffsetsFromFile(argv[++i]);
+            loadedCustomOffsets = true;
         } else if (strcmp(argv[i], "--game") == 0 && i + 1 < argc) {
             int gid = atoi(argv[++i]);
             if (gid >= 0 && gid < Offsets::GAME_COUNT) {
@@ -1554,6 +1583,9 @@ int main(int argc, char** argv) {
         } else if (argv[i][0] != '-' && strlen(argv[i]) >= 4 && strlen(argv[i]) < 96) {
             sockName = argv[i];
         }
+    }
+    if (!loadedCustomOffsets) {
+        LoadDynamicOffsetsFromFile("/data/local/tmp/cryonex_offsets.cfg");
     }
 
     LogMsg("Cryonex daemon V1.6.1 starting...");
@@ -1866,7 +1898,7 @@ int main(int argc, char** argv) {
                 touchAim.FillTelemetry(pkt.touch);
                 pkt.status = status;
                 if (!SendAll(client, &pkt, sizeof(pkt))) break;
-                usleep(45000);
+                SleepJitteredUs(45000, 15);
                 continue;
             }
 
@@ -1924,7 +1956,7 @@ int main(int argc, char** argv) {
                     touchAim.FillTelemetry(pkt.touch);
                     pkt.status = Proto::STATUS_VMATRIX_INVALID;
                     if (!SendAll(client, &pkt, sizeof(pkt))) break;
-                    usleep(25000);
+                    SleepJitteredUs(25000, 15);
                     continue;
                 }
             } else {
@@ -2249,7 +2281,7 @@ int main(int argc, char** argv) {
                 touchAim.FillTelemetry(pkt.touch);
                 pkt.status = Proto::STATUS_VMATRIX_INVALID;
                 if (!SendAll(client, &pkt, sizeof(pkt))) break;
-                usleep(20000);
+                SleepJitteredUs(20000, 15);
                 continue;
             }
 

@@ -49,6 +49,7 @@ public final class RootIptablesFirewall {
     public static volatile String lastError = "";
     public static volatile boolean hostsSinkholeActive = false;
     public static volatile boolean dotQuicGuardActive = false;
+    public static volatile boolean ipv6LeakGuardActive = false;
     public static volatile boolean ipv6ChainSupported = false;
     public static volatile int resolvedFallbackIpCount = 0;
 
@@ -181,6 +182,7 @@ public final class RootIptablesFirewall {
                                             List<String> blockedIps,
                                             List<String> blockedDomains,
                                             boolean blockDotQuic,
+                                            boolean blockIpv6Leak,
                                             boolean ipv6) {
         StringBuilder sb = new StringBuilder();
         sb.append(buildCleanupSnippet(bin));
@@ -207,7 +209,7 @@ public final class RootIptablesFirewall {
               .append(" -p udp --dport 443 -j DROP 2>/dev/null || true; ");
         }
 
-        // Layer 6 (TLS SNI on TCP/443) & Layer 7 (exact wire-format DNS QNAME on UDP/53) via xt_string
+        // Layer 6 (TLS SNI on TCP/443) & Layer 7 (HTTP Host on TCP/80 + wire-format DNS QNAME on UDP/TCP 53)
         if (blockedDomains != null && !blockedDomains.isEmpty()) {
             int maxDomains = Math.min(blockedDomains.size(), 32);
             for (int i = 0; i < maxDomains; i++) {
@@ -216,11 +218,17 @@ public final class RootIptablesFirewall {
                 sb.append(bin).append(" -A ").append(CHAIN)
                   .append(" -p tcp --dport 443 -m string --string '").append(dom)
                   .append("' --algo bm -j REJECT --reject-with tcp-reset 2>/dev/null || true; ");
+                sb.append(bin).append(" -A ").append(CHAIN)
+                  .append(" -p tcp --dport 80 -m string --string '").append(dom)
+                  .append("' --algo bm -j REJECT --reject-with tcp-reset 2>/dev/null || true; ");
                 String dnsHex = buildDnsWireHex(dom);
                 if (!dnsHex.isEmpty()) {
                     sb.append(bin).append(" -A ").append(CHAIN)
                       .append(" -p udp --dport 53 -m string --hex-string '").append(dnsHex)
                       .append("' --algo bm -j DROP 2>/dev/null || true; ");
+                    sb.append(bin).append(" -A ").append(CHAIN)
+                      .append(" -p tcp --dport 53 -m string --hex-string '").append(dnsHex)
+                      .append("' --algo bm -j REJECT --reject-with tcp-reset 2>/dev/null || true; ");
                 }
             }
         }
@@ -249,8 +257,14 @@ public final class RootIptablesFirewall {
               .append(" -j RETURN; ");
         }
 
-        // Catch-all RETURN so normal traffic passes and gets counted
-        sb.append(bin).append(" -A ").append(CHAIN).append(" -j RETURN; ");
+        // Optional IPv6 Leak Guard (allows IPv6 loopback ::1, drops all external IPv6 egress for target UID)
+        if (ipv6 && blockIpv6Leak) {
+            sb.append(bin).append(" -A ").append(CHAIN).append(" -d ::1 -j RETURN; ");
+            sb.append(bin).append(" -A ").append(CHAIN).append(" -j DROP; ");
+        } else {
+            // Catch-all RETURN so normal traffic passes and gets counted
+            sb.append(bin).append(" -A ").append(CHAIN).append(" -j RETURN; ");
+        }
         sb.append(bin).append(" -I OUTPUT 1 -m owner --uid-owner ").append(uid).append(" -j ").append(CHAIN);
         if (!ipv6) {
             sb.append(" && echo CX_IPT_OK");
@@ -275,6 +289,7 @@ public final class RootIptablesFirewall {
                 String clean = sanitizeShellToken(d);
                 if (!clean.isEmpty()) {
                     sb.append("0.0.0.0 ").append(clean).append("\\n");
+                    sb.append(":: ").append(clean).append("\\n");
                 }
             }
             sb.append(HOSTS_END).append("\\n' >> \"$HFILE\" 2>/dev/null && echo CX_HOSTS_OK; ");
@@ -310,6 +325,8 @@ public final class RootIptablesFirewall {
         List<String> blockedDomains = ShieldRulesStore.loadBlockedDomains(ctx);
         boolean blockDotQuic = CryonexConfig.shieldBlockDotQuic
                 || CryonexConfig.shieldProfile == CryonexConfig.SHIELD_PROFILE_STRICT;
+        boolean blockIpv6Leak = CryonexConfig.shieldBlockIpv6Leak
+                || CryonexConfig.shieldProfile == CryonexConfig.SHIELD_PROFILE_STRICT;
 
         // Resolve blocked telemetry domains to live IPs as a reliable L3 fallback on kernels without xt_string
         List<String> resolvedDomIps = ShieldRulesStore.resolveDomainsToIps(blockedDomains);
@@ -318,8 +335,8 @@ public final class RootIptablesFirewall {
         List<String> mergedIps = new ArrayList<>(allBlockedIps);
         resolvedFallbackIpCount = resolvedDomIps.size();
 
-        String script = buildApplySnippet("iptables", uid, portRules, mergedIps, blockedDomains, blockDotQuic, false)
-                + buildApplySnippet("ip6tables", uid, portRules, mergedIps, blockedDomains, blockDotQuic, true)
+        String script = buildApplySnippet("iptables", uid, portRules, mergedIps, blockedDomains, blockDotQuic, false, false)
+                + buildApplySnippet("ip6tables", uid, portRules, mergedIps, blockedDomains, blockDotQuic, blockIpv6Leak, true)
                 + buildHostsSinkholeSnippet(blockedDomains);
 
         String out = runSu(script);
@@ -327,6 +344,7 @@ public final class RootIptablesFirewall {
         ipv6ChainSupported = out.contains("CX_IPT6_OK");
         hostsSinkholeActive = out.contains("CX_HOSTS_OK");
         dotQuicGuardActive = ok && blockDotQuic;
+        ipv6LeakGuardActive = ipv6ChainSupported && blockIpv6Leak;
         if (ok) {
             activePackage = targetPkg;
             activeUid = uid;
@@ -366,6 +384,7 @@ public final class RootIptablesFirewall {
         ipv6ChainSupported = false;
         hostsSinkholeActive = false;
         dotQuicGuardActive = false;
+        ipv6LeakGuardActive = false;
         resolvedFallbackIpCount = 0;
         activePackage = "";
         activeUid = -1;
@@ -546,7 +565,13 @@ public final class RootIptablesFirewall {
                             if (matched.indexOf('|') >= 0) {
                                 matched = decodeDnsWireHex(matched);
                             }
-                            key = (line.contains("dpt:443") ? "[L6 SNI] " : "[L7 DNS] ") + matched;
+                            if (line.contains("dpt:443")) {
+                                key = "[L6 SNI] " + matched;
+                            } else if (line.contains("dpt:80")) {
+                                key = "[L7 HTTP] " + matched;
+                            } else {
+                                key = "[L7 DNS] " + matched;
+                            }
                         } else if (line.contains("dpt:")) {
                             int idx = line.indexOf("dpt:");
                             int end = idx + 4;
@@ -565,6 +590,8 @@ public final class RootIptablesFirewall {
                             key = domTag.isEmpty()
                                     ? ("[L3 IP] " + dstAddr)
                                     : ("[L3 IP] " + dstAddr + " (" + domTag + ")");
+                        } else if (inV6 && cols.length > dstCol && "::/0".equals(cols[dstCol])) {
+                            key = "[L3 IPv6 Leak]";
                         } else {
                             key = "[L4 " + proto + "]";
                         }

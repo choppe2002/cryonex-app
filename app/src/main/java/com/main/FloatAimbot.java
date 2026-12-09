@@ -352,6 +352,8 @@ public class FloatAimbot extends Service {
                     wmFlags,
                     PixelFormat.TRANSLUCENT
             );
+            params.dimAmount = 0f;
+            params.setTitle("PointerCalibration");
             params.gravity = Gravity.TOP | Gravity.END;
             params.x = dp(14);
             params.y = dp(90);

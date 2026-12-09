@@ -266,7 +266,7 @@ inline bool VerifyGEngineAtAddr(pid_t pid, uintptr_t candidateAddr) {
     return lvlNum >= 1 && lvlNum <= 512 && lvlMax >= lvlNum && lvlMax <= 1024;
 }
 
-inline int RunDumpOffsets(int requestedGameId, const std::string& requestedPkg) {
+inline int RunDumpOffsets(int requestedGameId, const std::string& requestedPkg, const std::string& outCfgPath = "") {
     printf("=== CRYONEX ROOT LIVE OFFSET & SYMBOL SCANNER ===\n");
 
     pid_t pid = -1;
@@ -418,21 +418,34 @@ inline int RunDumpOffsets(int requestedGameId, const std::string& requestedPkg) 
         printf("CX_OFFSET_GNAMES=0x%08llX\n", static_cast<unsigned long long>(foundGNames));
     }
 
-    // Persist verified triple to /data/local/tmp/cryonex_offsets.cfg so daemon uses it immediately without rebuild
+    // Persist verified triple to app-private --offsets path (or legacy /data/local/tmp fallback) so daemon uses it immediately without rebuild
     if (foundGEngine && foundGObjects && foundGNames && !detectedPkg.empty() && detectedPkg[0] != '(') {
-        const char* cfgPath = "/data/local/tmp/cryonex_offsets.cfg";
+        const char* defaultCfgPath = "/data/local/tmp/cryonex_offsets.cfg";
+        const std::string cfgPathStr = !outCfgPath.empty() ? outCfgPath : std::string(defaultCfgPath);
+        const char* cfgPath = cfgPathStr.c_str();
         std::vector<std::string> keepLines;
-        if (FILE* rf = fopen(cfgPath, "r")) {
-            char lb[512];
-            std::string prefix = "pkg=" + detectedPkg + "|";
-            while (fgets(lb, sizeof(lb), rf)) {
-                std::string s(lb);
-                while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
-                if (!s.empty() && s.compare(0, prefix.size(), prefix) != 0) {
-                    keepLines.push_back(s);
+        auto readExisting = [&](const char* p) {
+            if (!p) return;
+            if (FILE* rf = fopen(p, "r")) {
+                char lb[512];
+                std::string prefix = "pkg=" + detectedPkg + "|";
+                while (fgets(lb, sizeof(lb), rf)) {
+                    std::string s(lb);
+                    while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+                    if (!s.empty() && s.compare(0, prefix.size(), prefix) != 0) {
+                        bool dup = false;
+                        for (const auto& k : keepLines) {
+                            if (k == s) { dup = true; break; }
+                        }
+                        if (!dup) keepLines.push_back(s);
+                    }
                 }
+                fclose(rf);
             }
-            fclose(rf);
+        };
+        readExisting(cfgPath);
+        if (cfgPathStr != defaultCfgPath) {
+            readExisting(defaultCfgPath);
         }
         char entry[256];
         snprintf(entry, sizeof(entry), "pkg=%s|gengine=0x%08llX|gobjects=0x%08llX|gnames=0x%08llX",
@@ -444,7 +457,24 @@ inline int RunDumpOffsets(int requestedGameId, const std::string& requestedPkg) 
         if (FILE* wf = fopen(cfgPath, "w")) {
             for (const auto& l : keepLines) fprintf(wf, "%s\n", l.c_str());
             fclose(wf);
-            chmod(cfgPath, 0644);
+            bool mirroredUid = false;
+            size_t slash = cfgPathStr.rfind('/');
+            if (slash != std::string::npos && slash > 0 && cfgPathStr != defaultCfgPath) {
+                std::string parentDir = cfgPathStr.substr(0, slash);
+                struct stat dirSt{};
+                if (stat(parentDir.c_str(), &dirSt) == 0 && dirSt.st_uid != 0) {
+                    if (chown(cfgPath, dirSt.st_uid, dirSt.st_gid) == 0) {
+                        chmod(cfgPath, 0600);
+                        mirroredUid = true;
+                    }
+                }
+            }
+            if (!mirroredUid) {
+                chmod(cfgPath, 0644);
+            }
+            if (cfgPathStr != defaultCfgPath) {
+                unlink(defaultCfgPath);
+            }
             printf("LOCAL_OVERRIDE_SAVED=%s\n", cfgPath);
         }
     }

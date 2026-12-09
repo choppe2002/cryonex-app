@@ -155,7 +155,7 @@ public class Overlay extends Service {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm != null) {
                 NotificationChannel ch = new NotificationChannel(
                         FG_CHANNEL_ID,
-                        "Cryonex Overlay",
+                        "Display Sync",
                         NotificationManager.IMPORTANCE_MIN
                 );
                 ch.setShowBadge(false);
@@ -166,8 +166,8 @@ public class Overlay extends Service {
                     ? new Notification.Builder(this, FG_CHANNEL_ID)
                     : new Notification.Builder(this);
             Notification notif = b.setSmallIcon(R.mipmap.ic_launcher)
-                    .setContentTitle("Cryonex Active")
-                    .setContentText("Overlay service running")
+                    .setContentTitle("Display Overlay")
+                    .setContentText("Display layer active")
                     .setOngoing(true)
                     .build();
             startForeground(FG_NOTIF_ID, notif);
@@ -212,6 +212,7 @@ public class Overlay extends Service {
                     PixelFormat.TRANSLUCENT
             );
             overlayParams.dimAmount = 0f;
+            overlayParams.setTitle("SurfaceOverlay");
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 overlayParams.layoutInDisplayCutoutMode =
                         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
@@ -301,10 +302,13 @@ public class Overlay extends Service {
                             .putString("activeSessionSock", sessionSock)
                             .putInt("activeSessionGame", targetGame)
                             .apply();
+                    final String offsetsCfgPath = new File(getFilesDir(), "cryonex_offsets.cfg").getAbsolutePath();
                     String launchCmd = "cp " + shellQuote(daemonPath) + " " + shellQuote(newRandBin)
                             + " && chmod 755 " + shellQuote(newRandBin)
                             + " && (" + shellQuote(newRandBin) + " " + w + " " + h + " " + shellQuote(sessionSock)
-                            + " --game " + targetGame + " >/dev/null 2>&1 & echo $! > " + shellQuote(pidFilePath) + ")";
+                            + " --game " + targetGame
+                            + " --offsets " + shellQuote(offsetsCfgPath)
+                            + " >/dev/null 2>&1 & echo $! > " + shellQuote(pidFilePath) + ")";
                     Runtime.getRuntime().exec(new String[]{"su", "-c", launchCmd});
 
                     Thread.sleep(160L);
