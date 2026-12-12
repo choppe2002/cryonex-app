@@ -1,3 +1,4 @@
+v1.8.1: Interactive GODXOP-style Cryonex Settings Menu tab (ESP, Aimbot, Magic Bullet, Recoil, Speed, iPad FOV & 165 FPS) inside PUBG Settings
 Non-Root Shizuku & Root Pak+Lua Mode with clean in-game UE4 ESP, Vis+Smoke Aimbot, Recoil & 165 FPS
 Smoke ray-sphere aim occlusion guard, Mortar HE hazard warnings & Smart Loot filtering
 Per-weapon & vehicle recoil profiles plus live 2D Web/LAN Tactical Radar (:27016)

@@ -1,12 +1,12 @@
 -- CryonexApp/tools/cryonex_lua_core.lua
--- Clean Cryonex v1.8 In-Game UE4/slua Feature Suite (Zero Telemetry Exfil, Zero External License Gate)
+-- Clean Cryonex v1.8.1 In-Game UE4/slua Feature Suite & Native Settings Menu
 if _G.__CRYONEX_LUA_ACTIVE then
     return
 end
 _G.__CRYONEX_LUA_ACTIVE = true
 
 local Cryonex = {
-    Version = "1.8.0",
+    Version = "1.8.1",
     State = {
         initialized = false,
         pawns = {},
@@ -26,6 +26,9 @@ local Cryonex = {
         cachedHazards = {},
         cachedSmokes = {},
         menuHooked = false,
+        locHooked = false,
+        catalogInjected = false,
+        uiManagerHooked = false,
     },
     Cfg = {
         esp_master = true,
@@ -795,7 +798,6 @@ local function tickMainLoop()
         end
     end
 
-    local canvas = ensureCanvas(pc)
     updateCounterWidget(canvas, realCount, botCount)
 end
 
@@ -815,21 +817,302 @@ function Cryonex.ApplyOutfitUnlocker()
     end)
 end
 
-function Cryonex.HookInGameMenu()
-    if Cryonex.State.menuHooked then return end
-    Cryonex.State.menuHooked = true
-    pcall(function()
-        local am = safeReq("client.slua.umg.NewSetting.Item.AliasMap")
-        if type(am) == "table" then
-            am["Cryonex_ESPMaster"]    = "Cryonex ESP Master"
-            am["Cryonex_Wallhack"]     = "Cryonex Wallhack (Chams)"
-            am["Cryonex_Aimbot"]       = "Cryonex Aimbot (Vis+Smoke)"
-            am["Cryonex_NoRecoil"]     = "Cryonex Per-Weapon No Recoil"
-            am["Cryonex_Magic"]        = "Cryonex Magic Bullet"
-            am["Cryonex_Ipad"]         = "Cryonex iPad View (105 FOV)"
-            am["Cryonex_165FPS"]       = "Cryonex Unlock 165 FPS"
+local CRYONEX_LOC_STRINGS = {
+    [999000] = "CRYONEX v1.8.1",
+    [999001] = "CRYONEX ESP",
+    [999002] = "AIM & MAGIC",
+    [999003] = "RECOIL & SPEED",
+    [999004] = "VISUAL & WORLD",
+
+    [999010] = "ESP Master",
+    [999011] = "   Show Enemy Box",
+    [999012] = "   Show Player Name",
+    [999013] = "   Show Distance",
+    [999014] = "   Enemy & Bot Counter",
+    [999015] = "> Wallhack (Chams)",
+    [999016] = "   Visible Color",
+    [999017] = "   Behind-Wall Color",
+
+    [999020] = "> Enable Aimbot",
+    [999021] = "   Aim Speed (60-400)",
+    [999022] = "   Aim FOV Radius (40-320)",
+    [999023] = "   Aim Target Bone",
+    [999024] = "   Visibility Check",
+    [999025] = "   Smoke Ray Check",
+    [999026] = "   Ignore Knocked",
+    [999027] = "> Magic Bullet",
+    [999028] = "   Head Scale (1-4x)",
+
+    [999030] = "> No Recoil Control",
+    [999031] = "   Recoil Reduction % (0-100)",
+    [999032] = "   Per-Weapon Recoil Profile",
+    [999033] = "> Speed Boost",
+    [999034] = "   Run Speed % (100-260)",
+    [999035] = "> Weapon HDR Glow",
+    [999036] = "   Weapon Glow Color",
+
+    [999040] = "Unlock 165 FPS",
+    [999041] = "> iPad View",
+    [999042] = "   Camera FOV (80-125)",
+    [999043] = "> Small Scope FOV",
+    [999044] = "   Scope FOV (30-120)",
+    [999045] = "Remove Fog",
+    [999046] = "Remove Grass",
+    [999047] = "Remove Trees",
+    [999048] = "Unlock VIP Emotes",
+}
+
+local function hookLocUtil()
+    if Cryonex.State.locHooked then return true end
+    local ok, done = pcall(function()
+        local locUtil = _G.LocUtil or safeReq("client.common.LocUtil")
+        if type(locUtil) ~= "table" then return false end
+        if locUtil.__CRYONEX_LOC_HOOKED then
+            Cryonex.State.locHooked = true
+            return true
         end
+        local methods = {
+            "GetLocalizeResStr",
+            "GetText",
+            "GetTextByID",
+            "GetLocalText",
+            "GetLocalizeStr",
+        }
+        for _, m in ipairs(methods) do
+            if type(locUtil[m]) == "function" then
+                local orig = locUtil[m]
+                locUtil[m] = function(a, b, ...)
+                    local id = (a == locUtil) and b or a
+                    local numId = id ~= nil and tonumber(id) or nil
+                    if numId and CRYONEX_LOC_STRINGS[numId] then
+                        return CRYONEX_LOC_STRINGS[numId]
+                    end
+                    return orig(a, b, ...)
+                end
+            end
+        end
+        locUtil.__CRYONEX_LOC_HOOKED = true
+        Cryonex.State.locHooked = true
+        return true
     end)
+    return ok and done == true
+end
+
+local function buildModMenuPage(aliasMap)
+    local switcherUI = aliasMap.Switcher
+    local titleUI    = aliasMap.TitleSwitcher or switcherUI
+    local compactUI  = aliasMap.CompactSwitcher or switcherUI
+    local sliderUI   = aliasMap.Slider
+
+    local colorTexts  = { "Red", "Green", "Cyan", "Yellow", "Pink", "White" }
+    local colorValues = { 1, 2, 3, 4, 5, 6 }
+    local boneTexts   = { "Head", "Body", "Leg" }
+    local boneValues  = { 1, 2, 3 }
+
+    local function mkBool(ui, key, locId, cfgKey, expandHandle, isTitle)
+        local item = {
+            Key = key,
+            UI = ui,
+            Text = locId,
+            GetFunc = function()
+                return Cryonex.Cfg[cfgKey] == true
+            end,
+            SetFunc = function(_, val)
+                Cryonex.Cfg[cfgKey] = (val == true or val == 1)
+                Cryonex.SaveSettings()
+                return true
+            end,
+        }
+        if isTitle then item.ExpandIndex = 0 end
+        if expandHandle then item.ExpandHandle = expandHandle end
+        return item
+    end
+
+    local function mkSlider(key, locId, cfgKey, minV, maxV, expandHandle)
+        local item = {
+            Key = key,
+            UI = sliderUI,
+            Text = locId,
+            MinValue = minV, MaxValue = maxV,
+            min = minV, max = maxV,
+            Min = minV, Max = maxV,
+            GetFunc = function()
+                local cur = tonumber(Cryonex.Cfg[cfgKey]) or minV
+                if cur < minV then cur = minV elseif cur > maxV then cur = maxV end
+                return cur
+            end,
+            SetFunc = function(_, val)
+                local n = tonumber(val) or minV
+                if n < minV then n = minV elseif n > maxV then n = maxV end
+                Cryonex.Cfg[cfgKey] = n
+                Cryonex.SaveSettings()
+                return true
+            end,
+        }
+        if expandHandle then item.ExpandHandle = expandHandle end
+        return item
+    end
+
+    local function mkChoice(ui, key, locId, texts, values, getFn, setFn, expandHandle)
+        local item = {
+            Key = key,
+            UI = ui,
+            Text = locId,
+            SwitcherText = texts,
+            SwitcherValue = values,
+            GetFunc = getFn,
+            SetFunc = function(_, val)
+                setFn(val)
+                Cryonex.SaveSettings()
+                return true
+            end,
+        }
+        if expandHandle then item.ExpandHandle = expandHandle end
+        return item
+    end
+
+    local espStack = {
+        mkBool(switcherUI, "Cx_EspMaster",  999010, "esp_master"),
+        mkBool(switcherUI, "Cx_EspBox",     999011, "esp_box"),
+        mkBool(switcherUI, "Cx_EspName",    999012, "esp_name"),
+        mkBool(switcherUI, "Cx_EspDist",    999013, "esp_dist"),
+        mkBool(switcherUI, "Cx_EspCounter", 999014, "esp_counter"),
+        mkBool(titleUI,    "Cx_WallEx",     999015, "wall_enable", nil, true),
+        mkChoice(compactUI, "Cx_WallVisCol", 999016, colorTexts, colorValues,
+            function() return Cryonex.Cfg.wall_vis_color or 3 end,
+            function(v) Cryonex.Cfg.wall_vis_color = tonumber(v) or 3 end,
+            "Cx_WallEx"),
+        mkChoice(compactUI, "Cx_WallOccCol", 999017, colorTexts, colorValues,
+            function() return Cryonex.Cfg.wall_occ_color or 1 end,
+            function(v) Cryonex.Cfg.wall_occ_color = tonumber(v) or 1 end,
+            "Cx_WallEx"),
+    }
+
+    local aimStack = {
+        mkBool(titleUI,    "Cx_AimEx",      999020, "aim_enable", nil, true),
+        mkSlider("Cx_AimSpeed", 999021, "aim_speed", 60, 400, "Cx_AimEx"),
+        mkSlider("Cx_AimFov",   999022, "aim_fov",   40, 320, "Cx_AimEx"),
+        mkChoice(switcherUI, "Cx_AimTarget", 999023, boneTexts, boneValues,
+            function()
+                if Cryonex.Cfg.aim_target == "Body" then return 2 end
+                if Cryonex.Cfg.aim_target == "Leg" then return 3 end
+                return 1
+            end,
+            function(v)
+                local idx = tonumber(v) or 1
+                Cryonex.Cfg.aim_target = (idx == 2 and "Body") or (idx == 3 and "Leg") or "Head"
+            end,
+            "Cx_AimEx"),
+        mkBool(switcherUI, "Cx_AimVis",     999024, "aim_vis_check", "Cx_AimEx"),
+        mkBool(switcherUI, "Cx_AimSmoke",   999025, "aim_smoke_check", "Cx_AimEx"),
+        mkBool(switcherUI, "Cx_AimKnock",   999026, "aim_ignore_knock", "Cx_AimEx"),
+        mkBool(titleUI,    "Cx_MagicEx",    999027, "magic_bullet", nil, true),
+        mkSlider("Cx_MagicScale", 999028, "magic_head_scale", 1, 4, "Cx_MagicEx"),
+    }
+
+    local combatStack = {
+        mkBool(titleUI,    "Cx_RecoilEx",   999030, "no_recoil", nil, true),
+        mkSlider("Cx_RecoilPct", 999031, "recoil_pct", 0, 100, "Cx_RecoilEx"),
+        mkBool(switcherUI, "Cx_PerWpnRec",  999032, "per_weapon_recoil", "Cx_RecoilEx"),
+        mkBool(titleUI,    "Cx_SpeedEx",    999033, "speed_boost", nil, true),
+        mkSlider("Cx_SpeedPct", 999034, "speed_pct", 100, 260, "Cx_SpeedEx"),
+        mkBool(titleUI,    "Cx_GlowEx",     999035, "weapon_glow", nil, true),
+        mkChoice(compactUI, "Cx_GlowCol",   999036, colorTexts, colorValues,
+            function() return Cryonex.Cfg.weapon_glow_color or 3 end,
+            function(v) Cryonex.Cfg.weapon_glow_color = tonumber(v) or 3 end,
+            "Cx_GlowEx"),
+    }
+
+    local visualStack = {
+        mkBool(switcherUI, "Cx_165Fps",     999040, "unlock_165fps"),
+        mkBool(titleUI,    "Cx_IpadEx",     999041, "ipad_view", nil, true),
+        mkSlider("Cx_IpadFov",  999042, "ipad_fov", 80, 125, "Cx_IpadEx"),
+        mkBool(titleUI,    "Cx_ScopeEx",    999043, "ipad_scope", nil, true),
+        mkSlider("Cx_ScopeFov", 999044, "ipad_scope_fov", 30, 120, "Cx_ScopeEx"),
+        mkBool(switcherUI, "Cx_NoFog",      999045, "remove_fog"),
+        mkBool(switcherUI, "Cx_NoGrass",    999046, "remove_grass"),
+        mkBool(switcherUI, "Cx_NoTrees",    999047, "remove_trees"),
+        mkBool(switcherUI, "Cx_UnlEmotes",  999048, "unlock_emotes"),
+    }
+
+    return {
+        Key = "ModMenu",
+        Text = 999000,
+        UIKey = "Setting_Page_Privacy",
+        Category = {
+            { Key = "Cat_CxESP",    Text = 999001, Stack = espStack },
+            { Key = "Cat_CxAim",    Text = 999002, Stack = aimStack },
+            { Key = "Cat_CxCombat", Text = 999003, Stack = combatStack },
+            { Key = "Cat_CxVisual", Text = 999004, Stack = visualStack },
+        },
+    }
+end
+
+function Cryonex.HookInGameMenu()
+    hookLocUtil()
+
+    local pageDef = safeReq("client.logic.NewSetting.SettingPageDefine")
+    local catalog = safeReq("client.logic.NewSetting.SettingCatalog")
+    local aliasMap = safeReq("client.slua.umg.NewSetting.Item.AliasMap")
+
+    if type(pageDef) == "table" and type(catalog) == "table" and type(aliasMap) == "table" and aliasMap.Switcher then
+        pcall(function()
+            if not pageDef.ModMenu then
+                pageDef.ModMenu = buildModMenuPage(aliasMap)
+            end
+            local hasModMenu = false
+            for _, item in ipairs(catalog) do
+                if type(item) == "table" and item.Key == "ModMenu" then
+                    hasModMenu = true
+                    break
+                end
+            end
+            if not hasModMenu then
+                table.insert(catalog, 1, pageDef.ModMenu)
+            end
+            Cryonex.State.catalogInjected = true
+        end)
+    end
+
+    if _G.UIManager and type(_G.UIManager.ShowUI) == "function" and not _G.UIManager.__CRYONEX_SHOWUI_HOOKED then
+        pcall(function()
+            local uiMgr = _G.UIManager
+            local origShowUI = uiMgr.ShowUI
+            local unpackFn = (table and table.unpack) or unpack
+            uiMgr.ShowUI = function(arg1, ...)
+                local argc = select("#", ...)
+                local args = { ... }
+                local panel = (arg1 == uiMgr and type(args[1]) == "table") and args[1] or arg1
+                local listIdx = (arg1 == uiMgr and type(args[1]) == "table") and 2 or 1
+                if type(panel) == "table" and panel.keyName then
+                    local lowerKey = string.lower(tostring(panel.keyName))
+                    if string.find(lowerKey, "setting_main") and not string.find(lowerKey, "custom") then
+                        local cfgList = args[listIdx]
+                        if type(cfgList) == "table" and type(cfgList[1]) == "table" and cfgList[1].Key then
+                            local found = false
+                            for _, item in ipairs(cfgList) do
+                                if type(item) == "table" and item.Key == "ModMenu" then
+                                    found = true
+                                    break
+                                end
+                            end
+                            local pd = safeReq("client.logic.NewSetting.SettingPageDefine")
+                            if not found and pd and pd.ModMenu then
+                                table.insert(cfgList, 1, pd.ModMenu)
+                            end
+                        end
+                    end
+                end
+                return origShowUI(arg1, unpackFn(args, 1, argc))
+            end
+            uiMgr.__CRYONEX_SHOWUI_HOOKED = true
+            Cryonex.State.uiManagerHooked = true
+        end)
+    end
+
+    if Cryonex.State.locHooked and Cryonex.State.catalogInjected and Cryonex.State.uiManagerHooked then
+        Cryonex.State.menuHooked = true
+    end
 end
 
 function Cryonex.Start()
@@ -842,6 +1125,11 @@ function Cryonex.Start()
 
     local ticker = safeReq("common.time_ticker")
     if ticker and ticker.AddTimerLoop then
+        ticker.AddTimerLoop("CryonexMenuInit", 0.5, function()
+            if not Cryonex.State.menuHooked then
+                pcall(Cryonex.HookInGameMenu)
+            end
+        end)
         ticker.AddTimerLoop("CryonexCoreLoop", 0.033, function()
             pcall(tickMainLoop)
         end)
