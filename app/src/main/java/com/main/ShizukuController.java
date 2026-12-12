@@ -3,6 +3,7 @@ package com.main;
 
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.os.Build;
 
 import rikka.shizuku.Shizuku;
 
@@ -39,6 +40,7 @@ public final class ShizukuController {
 
     public static void init(StatusListener listener) {
         activeListener = listener;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return;
         if (!listenersRegistered) {
             try {
                 Shizuku.addBinderReceivedListenerSticky(BINDER_RX);
@@ -51,6 +53,7 @@ public final class ShizukuController {
 
     public static void dispose() {
         activeListener = null;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return;
         if (listenersRegistered) {
             try {
                 Shizuku.removeBinderReceivedListener(BINDER_RX);
@@ -72,6 +75,7 @@ public final class ShizukuController {
     }
 
     public static boolean isBinderReady() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false;
         try {
             return Shizuku.pingBinder();
         } catch (Throwable t) {

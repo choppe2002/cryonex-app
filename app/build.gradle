@@ -71,7 +71,7 @@ android {
     }
 
     androidResources {
-        noCompress += ['pak', 'lua']
+        noCompress.addAll(["pak", "lua"])
     }
 }
 
