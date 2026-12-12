@@ -588,12 +588,22 @@ public class ESPView extends View {
                 float[] bx = currentDrawPlayer.boneX;
                 float[] by = currentDrawPlayer.boneY;
                 int mask = currentDrawPlayer.boneMask;
+                int vw = getWidth();
+                int vh = getHeight();
                 float maxSeg = Math.max(120f, h * 0.95f);
                 float maxSegSq = maxSeg * maxSeg;
+                float jPadX = Math.max(96f, boxW * 2.4f);
+                float jPadY = Math.max(96f, h * 0.65f);
+                float jMinX = left - jPadX, jMaxX = right + jPadX;
+                float jMinY = top - jPadY, jMaxY = bottom + jPadY;
                 int n = 0;
                 for (int[] link : BONE_LINKS) {
                     int a = link[0], b = link[1];
                     if ((mask & (1 << a)) != 0 && (mask & (1 << b)) != 0) {
+                        if (!isValidJoint(bx[a], by[a], vw, vh, jMinX, jMinY, jMaxX, jMaxY) ||
+                            !isValidJoint(bx[b], by[b], vw, vh, jMinX, jMinY, jMaxX, jMaxY)) {
+                            continue;
+                        }
                         float ddx = bx[a] - bx[b];
                         float ddy = by[a] - by[b];
                         float segSq = ddx * ddx + ddy * ddy;
@@ -1186,9 +1196,21 @@ public class ESPView extends View {
         }
     }
 
+    private static boolean isValidJoint(float jx, float jy, int vw, int vh,
+                                        float minX, float minY, float maxX, float maxY) {
+        if (Float.isNaN(jx) || Float.isInfinite(jx) || Float.isNaN(jy) || Float.isInfinite(jy)) return false;
+        if (Math.abs(jx) < 0.05f && Math.abs(jy) < 0.05f) return false;
+        if (vw > 0 && (jx < -80f || jx > vw + 80f)) return false;
+        if (vh > 0 && (jy < -80f || jy > vh + 80f)) return false;
+        return jx >= minX && jx <= maxX && jy >= minY && jy <= maxY;
+    }
+
     public void DrawGrenade(Canvas canvas, String label, float dist, float x, float y) {
         String lbl = (label != null && !label.isEmpty()) ? label : "GRENADE";
-        if (dist <= 35f && ("FRAG".equalsIgnoreCase(lbl) || "MOLOTOV".equalsIgnoreCase(lbl) || "GRENADE".equalsIgnoreCase(lbl))) {
+        boolean isMortar = "MORTAR".equalsIgnoreCase(lbl);
+        float warnDist = isMortar ? 70f : 35f;
+        if (dist <= warnDist && ("FRAG".equalsIgnoreCase(lbl) || "MOLOTOV".equalsIgnoreCase(lbl) ||
+                "GRENADE".equalsIgnoreCase(lbl) || isMortar)) {
             if (dist < nearestGrenadeDist) {
                 nearestGrenadeDist = dist;
                 nearestGrenadeLabel = lbl;

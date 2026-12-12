@@ -4,6 +4,9 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.res.ColorStateList;
@@ -38,6 +41,10 @@ import com.esp.ESPView;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
@@ -240,6 +247,7 @@ public class FloatLogo extends Service {
         );
         touchZoneParams.dimAmount = 0f;
         touchZoneParams.setTitle("TouchCalibration");
+        Overlay.configureLayoutParamsPrivacy(touchZoneParams, CryonexConfig.hideFromCapture, CryonexConfig.trustedOverlay);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             touchZoneParams.layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
@@ -635,6 +643,7 @@ public class FloatLogo extends Service {
             );
             params.dimAmount = 0f;
             params.setTitle("DisplayCalibration");
+            Overlay.configureLayoutParamsPrivacy(params, CryonexConfig.hideFromCapture, CryonexConfig.trustedOverlay);
             params.gravity = Gravity.TOP | Gravity.START;
             params.x = dp(18);
             params.y = dp(64);
@@ -983,6 +992,13 @@ public class FloatLogo extends Service {
 
         addHeader(tabs[0], "2D Tactical Mini-Radar");
         addToggle(tabs[0], "Enable 2D Mini-Radar", CryonexConfig.showRadar, c -> { CryonexConfig.showRadar = c; save(); });
+        addToggle(tabs[0], "Web / LAN 2D Radar (:27016)", CryonexConfig.webRadarEnabled, c -> {
+            CryonexConfig.webRadarEnabled = c;
+            try { SettingValue(21, c); } catch (Throwable ignored) {}
+            save();
+            String msg = c ? ("Web Radar ON: http://" + getLocalLanIp() + ":27016/radar") : "Web Radar OFF";
+            AppUpdater.showOverlayBanner(this, msg, AppUpdater.BANNER_INFO);
+        });
         addSlider(tabs[0], "Radar Range", 60, 300, (int) CryonexConfig.radarRange, "m", v -> { CryonexConfig.radarRange = v; save(); });
         addSlider(tabs[0], "Radar Size", 88, 160, CryonexConfig.radarSize, "dp", v -> { CryonexConfig.radarSize = v; save(); });
 
@@ -1185,6 +1201,16 @@ public class FloatLogo extends Service {
             save();
             syncTouchAimToNative();
         });
+        addToggle(tabs[1], "Skip Targets Behind Smoke", CryonexConfig.aimSkipSmoke, c -> {
+            CryonexConfig.aimSkipSmoke = c;
+            try { SettingValue(17, c); } catch (Throwable ignored) {}
+            save();
+        });
+        addToggle(tabs[1], "Per-Weapon + Vehicle Recoil", CryonexConfig.perWeaponRecoil, c -> {
+            CryonexConfig.perWeaponRecoil = c;
+            try { SettingValue(18, c); } catch (Throwable ignored) {}
+            save();
+        });
 
         refreshAimBoneSeg = addSegmented(tabs[1], "Target Bone", new String[]{"HEAD", "CHEST", "PELVIS", "KNEE"}, CryonexConfig.aimTargetBone, idx -> {
             CryonexConfig.aimTargetBone = idx;
@@ -1272,6 +1298,16 @@ public class FloatLogo extends Service {
         addToggle(tabs[3], "AirDrops & Rare Gear", CryonexConfig.showRareItems, c -> { CryonexConfig.showRareItems = c; save(); });
         addToggle(tabs[3], "Medical Supplies", CryonexConfig.showMeds, c -> { CryonexConfig.showMeds = c; save(); });
         addToggle(tabs[3], "Armor, Helmets & Bags", CryonexConfig.showArmor, c -> { CryonexConfig.showArmor = c; save(); });
+        addToggle(tabs[3], "Hide Opened / Empty Crates", CryonexConfig.hideOpenedCrates, c -> {
+            CryonexConfig.hideOpenedCrates = c;
+            try { SettingValue(19, c); } catch (Throwable ignored) {}
+            save();
+        });
+        addToggle(tabs[3], "Hide Low-Level Loot (Lv1-2)", CryonexConfig.hideLowLevelLoot, c -> {
+            CryonexConfig.hideLowLevelLoot = c;
+            try { SettingValue(20, c); } catch (Throwable ignored) {}
+            save();
+        });
         addSlider(tabs[3], "Loot Max Distance", 30, 200, (int) CryonexConfig.itemMaxDistance, "m", v -> { CryonexConfig.itemMaxDistance = v; save(); });
 
         // --- TAB 4: VEHICLE SETTINGS ---
@@ -1412,6 +1448,45 @@ public class FloatLogo extends Service {
         footer.addView(btnExit);
         tabs[6].addView(footer);
 
+        addHeader(tabs[6], "Profile Backup (JSON)");
+        LinearLayout jsonRow = new LinearLayout(this);
+        jsonRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams jrLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        jrLp.topMargin = dp(4);
+        jsonRow.setLayoutParams(jrLp);
+
+        Button btnExportJson = makeActionBtn("EXPORT JSON", "#FF142136", "#FF38BDF8");
+        LinearLayout.LayoutParams ejLp = new LinearLayout.LayoutParams(0, dp(34), 1f);
+        ejLp.rightMargin = dp(6);
+        btnExportJson.setLayoutParams(ejLp);
+        btnExportJson.setOnClickListener(v -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("CryonexProfileJson", CryonexConfig.exportToJson()));
+                AppUpdater.showOverlayBanner(this, "Config JSON copied to clipboard", AppUpdater.BANNER_SUCCESS);
+            }
+        });
+
+        Button btnImportJson = makeActionBtn("IMPORT JSON", "#FF142820", "#FF4ADE80");
+        btnImportJson.setLayoutParams(new LinearLayout.LayoutParams(0, dp(34), 1f));
+        btnImportJson.setOnClickListener(v -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            CharSequence txt = (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null &&
+                    cm.getPrimaryClip().getItemCount() > 0)
+                    ? cm.getPrimaryClip().getItemAt(0).coerceToText(this)
+                    : null;
+            if (txt != null && CryonexConfig.importFromJson(this, txt.toString())) {
+                rebuildUiAfterConfigChange("Imported Config JSON from clipboard");
+            } else {
+                AppUpdater.showOverlayBanner(this, "Copy valid Cryonex JSON first, then tap IMPORT", AppUpdater.BANNER_ERROR);
+            }
+        });
+
+        jsonRow.addView(btnExportJson);
+        jsonRow.addView(btnImportJson);
+        tabs[6].addView(jsonRow);
+
         // --- TAB 7: CRYONEX SHIELD (ROOT KERNEL MULTI-LAYER PROTECTION) ---
         addHeader(tabs[7], "Cryonex Shield (Root Kernel)");
 
@@ -1478,6 +1553,14 @@ public class FloatLogo extends Service {
             Overlay.applyCapturePrivacy(c);
             FloatAimbot.applyCapturePrivacy(c);
             AppUpdater.showOverlayBanner(this, "Hide from recording " + (c ? "ON" : "OFF") + " (applied)", AppUpdater.BANNER_INFO);
+        });
+
+        addToggle(tabs[7], "Trusted Overlay Surface Guard", CryonexConfig.trustedOverlay, c -> {
+            CryonexConfig.trustedOverlay = c;
+            save();
+            applyCapturePrivacy(CryonexConfig.hideFromCapture);
+            Overlay.applyCapturePrivacy(CryonexConfig.hideFromCapture);
+            FloatAimbot.applyCapturePrivacy(CryonexConfig.hideFromCapture);
         });
 
         Runnable reloadActiveShield = () -> {
@@ -1695,6 +1778,11 @@ public class FloatLogo extends Service {
             SettingValue(14, CryonexConfig.fightMode);
             SettingValue(15, CryonexConfig.antiFlickerHold);
             SettingValue(16, CryonexConfig.smoothTracking);
+            SettingValue(17, CryonexConfig.aimSkipSmoke);
+            SettingValue(18, CryonexConfig.perWeaponRecoil);
+            SettingValue(19, CryonexConfig.hideOpenedCrates);
+            SettingValue(20, CryonexConfig.hideLowLevelLoot);
+            SettingValue(21, CryonexConfig.webRadarEnabled);
             FloatAimbot.AimbotPOV((int) CryonexConfig.aimFovRadius);
             Range((int) CryonexConfig.aimMaxDist);
             Target(CryonexConfig.aimTargetBone);
@@ -1796,34 +1884,27 @@ public class FloatLogo extends Service {
             } finally {
                 inst.syncingFloatShield = false;
             }
-            if (hide) {
-                inst.params.flags |= WindowManager.LayoutParams.FLAG_SECURE;
-            } else {
-                inst.params.flags &= ~WindowManager.LayoutParams.FLAG_SECURE;
-            }
-            try {
-                inst.windowManager.removeViewImmediate(inst.rootLayout);
-            } catch (Throwable t) {
-                try { inst.windowManager.removeView(inst.rootLayout); } catch (Throwable ignored) {}
-            }
-            try {
-                inst.windowManager.addView(inst.rootLayout, inst.params);
-            } catch (Throwable t) {
-                try { inst.windowManager.updateViewLayout(inst.rootLayout, inst.params); } catch (Throwable ignored) {}
-            }
+            Overlay.rebindWindowWithPrivacy(inst.windowManager, inst.rootLayout, inst.params,
+                    hide, CryonexConfig.trustedOverlay);
             if (inst.touchZoneView != null && inst.touchZoneParams != null) {
-                if (hide) inst.touchZoneParams.flags |= WindowManager.LayoutParams.FLAG_SECURE;
-                else inst.touchZoneParams.flags &= ~WindowManager.LayoutParams.FLAG_SECURE;
-                try {
-                    inst.windowManager.removeViewImmediate(inst.touchZoneView);
-                } catch (Throwable t) {
-                    try { inst.windowManager.removeView(inst.touchZoneView); } catch (Throwable ignored) {}
-                }
-                try {
-                    inst.windowManager.addView(inst.touchZoneView, inst.touchZoneParams);
-                } catch (Throwable ignored) {}
+                Overlay.rebindWindowWithPrivacy(inst.windowManager, inst.touchZoneView, inst.touchZoneParams,
+                        hide, CryonexConfig.trustedOverlay);
             }
         });
+    }
+
+    private static String getLocalLanIp() {
+        try {
+            for (NetworkInterface nif : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!nif.isUp() || nif.isLoopback()) continue;
+                for (InetAddress addr : Collections.list(nif.getInetAddresses())) {
+                    if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
+                        return addr.getHostAddress();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return "127.0.0.1";
     }
 
     private void showFloatLiveSockets() {

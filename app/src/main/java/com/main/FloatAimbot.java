@@ -66,21 +66,8 @@ public class FloatAimbot extends Service {
         }
         inst.floatingView.post(() -> {
             if (inst.floatingView == null || inst.windowManager == null || inst.params == null) return;
-            if (hide) {
-                inst.params.flags |= WindowManager.LayoutParams.FLAG_SECURE;
-            } else {
-                inst.params.flags &= ~WindowManager.LayoutParams.FLAG_SECURE;
-            }
-            try {
-                inst.windowManager.removeViewImmediate(inst.floatingView);
-            } catch (Throwable t) {
-                try { inst.windowManager.removeView(inst.floatingView); } catch (Throwable ignored) {}
-            }
-            try {
-                inst.windowManager.addView(inst.floatingView, inst.params);
-            } catch (Throwable t) {
-                try { inst.windowManager.updateViewLayout(inst.floatingView, inst.params); } catch (Throwable ignored) {}
-            }
+            Overlay.rebindWindowWithPrivacy(inst.windowManager, inst.floatingView, inst.params,
+                    hide, CryonexConfig.trustedOverlay);
         });
     }
 
@@ -384,6 +371,7 @@ public class FloatAimbot extends Service {
             );
             params.dimAmount = 0f;
             params.setTitle("PointerCalibration");
+            Overlay.configureLayoutParamsPrivacy(params, CryonexConfig.hideFromCapture, CryonexConfig.trustedOverlay);
             params.gravity = Gravity.TOP | Gravity.END;
             params.x = dp(14);
             params.y = dp(90);

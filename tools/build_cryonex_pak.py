@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""
+CryonexApp/tools/build_cryonex_pak.py
+Assembles Cryonex's clean PUBG Mobile v4.7.0 `1.lua` (preserving stock BRPlayerCharacterBase
+methods & DeclareFeature registration while removing GODXOP's obfuscated bloat, license lock,
+and Victory Telegram screenshot exfiltration) and packages the Pak+Lua deployment assets into
+CryonexApp/app/src/main/assets/pak_mode/.
+"""
+
+import os
+import shutil
+import struct
+import sys
+
+K32 = [
+    0x11, 0x21, 0x36, 0x47, 0x46, 0x57, 0xA7, 0x8D,
+    0x9D, 0x84, 0x90, 0xD8, 0xAB, 0x00, 0x8C, 0x35,
+    0x26, 0x1A, 0xF7, 0xE4, 0x58, 0x05, 0xB8, 0xB3,
+    0x15, 0x07, 0xD0, 0x2C, 0x1E, 0x8F, 0xF6, 0xC8,
+]
+
+# Standard Lua 5.3 opcodes -> PUBG Mobile v4.7.0 opcode permutation
+# Standard 0..12  -> pubg 17..29 (+17)
+# Standard 13..29 -> pubg 0..16  (-13)
+# Standard 30..46 -> identity
+def std2pubg(op: int) -> int:
+    if op <= 12:
+        return op + 17
+    if op <= 29:
+        return op - 13
+    return op
+
+OP_MOVE = 0
+OP_LOADK = 1
+OP_GETTABUP = 6
+OP_CALL = 36
+
+def enc_abc(std_op: int, a: int, b: int, c: int) -> int:
+    op = std2pubg(std_op) & 0x3F
+    return op | ((a & 0xFF) << 6) | ((c & 0x1FF) << 14) | ((b & 0x1FF) << 23)
+
+def enc_abx(std_op: int, a: int, bx: int) -> int:
+    op = std2pubg(std_op) & 0x3F
+    return op | ((a & 0xFF) << 6) | ((bx & 0x3FFFF) << 14)
+
+def xor_k32(raw: bytes) -> bytes:
+    return bytes(raw[i] ^ K32[i % 32] for i in range(len(raw)))
+
+def read_int(b: bytes, p: int) -> tuple[int, int]:
+    return struct.unpack_from("<i", b, p)[0], p + 4
+
+def read_str(b: bytes, p: int) -> tuple[bytes, int]:
+    sz = b[p]
+    p += 1
+    if sz == 0xFF:
+        sz = struct.unpack_from("<I", b, p)[0]
+        p += 4
+    if sz == 0:
+        return b"", p
+    return b[p : p + sz - 1], p + sz - 1
+
+def write_str(s: bytes) -> bytes:
+    if not s:
+        return b"\x00"
+    sz = len(s) + 1
+    if sz < 0xFF:
+        return bytes([sz]) + s
+    return b"\xff" + struct.pack("<I", sz) + s
+
+def parse_proto(b: bytes, pos: int) -> tuple[dict, int]:
+    start = pos
+    source, pos = read_str(b, pos)
+    linedefined, pos = read_int(b, pos)
+    lastlinedefined, pos = read_int(b, pos)
+    numparams, is_vararg, maxstacksize = b[pos], b[pos + 1], b[pos + 2]
+    pos += 3
+
+    sizecode, pos = read_int(b, pos)
+    code = list(struct.unpack_from(f"<{sizecode}I", b, pos))
+    pos += sizecode * 4
+
+    sizek, pos = read_int(b, pos)
+    consts = []
+    for _ in range(sizek):
+        t = b[pos]
+        pos += 1
+        if t == 0:
+            consts.append(("nil", None))
+        elif t == 1:
+            v = b[pos]
+            pos += 1
+            consts.append(("bool", bool(v)))
+        elif t == 3:
+            v = struct.unpack_from("<d", b, pos)[0]
+            pos += 8
+            consts.append(("flt", v))
+        elif t == 19:
+            v = struct.unpack_from("<q", b, pos)[0]
+            pos += 8
+            consts.append(("int", v))
+        elif t in (4, 20):
+            s, pos = read_str(b, pos)
+            consts.append(("str" if t == 4 else "lngstr", s))
+        else:
+            raise ValueError(f"Unsupported constant tag {t} at 0x{pos:x}")
+
+    sizeupval, pos = read_int(b, pos)
+    upvals = [(b[pos + 2 * i], b[pos + 2 * i + 1]) for i in range(sizeupval)]
+    pos += sizeupval * 2
+
+    sizep, pos = read_int(b, pos)
+    protos = []
+    for _ in range(sizep):
+        child, pos = parse_proto(b, pos)
+        protos.append(child)
+
+    sizeline, pos = read_int(b, pos)
+    lineinfo = list(struct.unpack_from(f"<{sizeline}i", b, pos))
+    pos += sizeline * 4
+
+    sizeloc, pos = read_int(b, pos)
+    locvars = []
+    for _ in range(sizeloc):
+        vn, pos = read_str(b, pos)
+        sp, ep = struct.unpack_from("<ii", b, pos)
+        pos += 8
+        locvars.append((vn, sp, ep))
+
+    sizeupname, pos = read_int(b, pos)
+    upvalnames = []
+    for _ in range(sizeupname):
+        un, pos = read_str(b, pos)
+        upvalnames.append(un)
+
+    extra_zero, pos = read_int(b, pos)
+
+    return {
+        "raw": b[start:pos],
+        "source": source,
+        "linedefined": linedefined,
+        "lastlinedefined": lastlinedefined,
+        "numparams": numparams,
+        "is_vararg": is_vararg,
+        "maxstacksize": maxstacksize,
+        "code": code,
+        "consts": consts,
+        "upvals": upvals,
+        "protos": protos,
+        "lineinfo": lineinfo,
+        "locvars": locvars,
+        "upvalnames": upvalnames,
+        "extra": extra_zero,
+    }, pos
+
+def serialize_proto(p: dict) -> bytes:
+    out = bytearray()
+    out += write_str(p["source"])
+    out += struct.pack("<iiBBB", p["linedefined"], p["lastlinedefined"], p["numparams"], p["is_vararg"], p["maxstacksize"])
+    out += struct.pack("<i", len(p["code"]))
+    if p["code"]:
+        out += struct.pack(f"<{len(p['code'])}I", *p["code"])
+    out += struct.pack("<i", len(p["consts"]))
+    for t, v in p["consts"]:
+        if t == "nil":
+            out.append(0)
+        elif t == "bool":
+            out.append(1)
+            out.append(1 if v else 0)
+        elif t == "flt":
+            out.append(3)
+            out += struct.pack("<d", v)
+        elif t == "int":
+            out.append(19)
+            out += struct.pack("<q", v)
+        elif t in ("str", "lngstr"):
+            tag = 4 if len(v) <= 40 else 20
+            out.append(tag)
+            out += write_str(v)
+        else:
+            raise ValueError(f"Unknown const type {t}")
+    out += struct.pack("<i", len(p["upvals"]))
+    for instack, idx in p["upvals"]:
+        out += bytes([instack, idx])
+    out += struct.pack("<i", len(p["protos"]))
+    for child in p["protos"]:
+        # Re-emit verbatim raw slice when unmodified so child protos stay exact
+        out += child["raw"] if "raw" in child else serialize_proto(child)
+    out += struct.pack("<i", len(p["lineinfo"]))
+    if p["lineinfo"]:
+        out += struct.pack(f"<{len(p['lineinfo'])}i", *p["lineinfo"])
+    out += struct.pack("<i", len(p["locvars"]))
+    for vn, sp, ep in p["locvars"]:
+        out += write_str(vn)
+        out += struct.pack("<ii", sp, ep)
+    out += struct.pack("<i", len(p["upvalnames"]))
+    for un in p["upvalnames"]:
+        out += write_str(un)
+    out += struct.pack("<i", p["extra"])
+    return bytes(out)
+
+def main() -> int:
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    cryo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    tpl_lua = os.path.join(
+        repo_root,
+        "PUBGHELP", "GODXOP", "files", "UE4Game", "ShadowTrackerExtra",
+        "ShadowTrackerExtra", "Saved", "Paks", "puffer_temp", "1.lua",
+    )
+    tpl_pak = os.path.join(
+        repo_root,
+        "PUBGHELP", "GODXOP", "files", "UE4Game", "ShadowTrackerExtra",
+        "ShadowTrackerExtra", "Saved", "Paks", "res_pufferpatch_jshF9Ad02_4.7.0.21799.pak",
+    )
+    core_lua_path = os.path.join(os.path.dirname(__file__), "cryonex_lua_core.lua")
+    out_dir = os.path.join(cryo_root, "app", "src", "main", "assets", "pak_mode")
+    os.makedirs(out_dir, exist_ok=True)
+
+    for p in (tpl_lua, tpl_pak, core_lua_path):
+        if not os.path.isfile(p):
+            print(f"[ERROR] Missing required input: {p}", file=sys.stderr)
+            return 1
+
+    raw_lua = open(tpl_lua, "rb").read()
+    header = raw_lua[:34]
+    root, endpos = parse_proto(raw_lua, 34)
+    trailing = raw_lua[endpos:]
+
+    core_src = open(core_lua_path, "rb").read()
+
+    # Keep only stock dec_ints (ch[0]) + stock BRPlayerCharacterBase methods (ch[10..47])
+    root["protos"] = root["protos"][:48]
+
+    def add_k_str(plain: bytes) -> int:
+        idx = len(root["consts"])
+        enc = xor_k32(plain)
+        root["consts"].append(("str" if len(enc) <= 40 else "lngstr", enc))
+        return idx
+
+    k_pcall = add_k_str(b"pcall")
+    k_load = add_k_str(b"load")
+    k_src = add_k_str(core_src)
+    k_name = add_k_str(b"@CryonexCore")
+
+    # pc=0..356 builds R(0) dec table, R(1) dec func, R(2) BRPlayerCharacterBase table
+    # Inject safe load(core_src, "@CryonexCore") under pcall, then set R(45) = R(2) and combine_class
+    loader_insts = [
+        enc_abx(OP_LOADK, 43, k_pcall),
+        enc_abc(OP_GETTABUP, 43, 0, 43),      # R(43) = _ENV["pcall"]
+        enc_abx(OP_LOADK, 44, k_load),
+        enc_abc(OP_GETTABUP, 44, 0, 44),      # R(44) = _ENV["load"]
+        enc_abx(OP_LOADK, 45, k_src),
+        enc_abx(OP_LOADK, 46, k_name),
+        enc_abc(OP_CALL, 44, 3, 2),           # R(44) = load(src, "@CryonexCore")
+        enc_abc(OP_CALL, 43, 2, 1),           # pcall(R(44))
+        enc_abc(OP_MOVE, 45, 2, 0),           # R(45) = BRPlayerCharacterBase table
+    ]
+
+    root["code"] = root["code"][:357] + loader_insts + root["code"][15219:]
+    root["lineinfo"] = []
+    root["locvars"] = []
+    root["maxstacksize"] = max(root["maxstacksize"], 220)
+
+    out_bytes = header + serialize_proto(root) + trailing
+    out_lua_path = os.path.join(out_dir, "1.lua")
+    with open(out_lua_path, "wb") as f:
+        f.write(out_bytes)
+
+    # Verify round-trip parse of generated 1.lua
+    verify_root, verify_end = parse_proto(out_bytes, 34)
+    assert len(verify_root["protos"]) == 48
+    assert verify_end + len(trailing) == len(out_bytes)
+
+    out_core_path = os.path.join(out_dir, "cryonex_core.lua")
+    shutil.copyfile(core_lua_path, out_core_path)
+
+    out_pak_path = os.path.join(out_dir, "res_pufferpatch_cryonex_4.7.0.21799.pak")
+    shutil.copyfile(tpl_pak, out_pak_path)
+
+    print(f"[OK] Built Cryonex pak_mode assets in {out_dir}")
+    print(f"     1.lua            : {len(out_bytes):,} bytes ({len(verify_root['code'])} insts, {len(verify_root['protos'])} protos)")
+    print(f"     cryonex_core.lua : {len(core_src):,} bytes")
+    print(f"     pak              : {os.path.getsize(out_pak_path):,} bytes")
+    return 0
+
+if __name__ == "__main__":
+    raise SystemExit(main())

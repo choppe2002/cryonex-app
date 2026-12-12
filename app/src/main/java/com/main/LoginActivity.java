@@ -239,11 +239,14 @@ public class LoginActivity extends AppCompatActivity {
     }
 
     private void openTelegramChannel() {
+        String url = SplashActivity.safeTelegramUrl();
         try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(SplashActivity.safeTelegramUrl())));
-        } catch (Exception e) {
-            AppUpdater.showBanner(this, "Telegram: https://t.me/CryonexPubg", AppUpdater.BANNER_INFO);
-        }
+            if (!url.isEmpty()) {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                return;
+            }
+        } catch (Exception ignored) {}
+        AppUpdater.showBanner(this, "Contact @CryonexPubg on Telegram", AppUpdater.BANNER_INFO);
     }
 
     private void togglePasswordVisibility() {

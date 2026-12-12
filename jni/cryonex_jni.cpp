@@ -59,6 +59,11 @@ struct EspSettings {
     std::atomic<bool> aimUseLead{true};
     std::atomic<bool> aimIgnoreBots{false};
     std::atomic<bool> aimIgnoreKnocked{true};
+    std::atomic<bool> aimSkipSmoke{true};
+    std::atomic<bool> perWeaponRecoil{true};
+    std::atomic<bool> hideOpenedCrates{false};
+    std::atomic<bool> hideLowLevelLoot{false};
+    std::atomic<bool> webRadarEnabled{false};
     std::atomic<int>  aimSmoothness{5};
     std::atomic<int>  touchRotMode{0};
     std::atomic<int>  touchAxisFlags{Proto::AXIS_PREFER_UINPUT};
@@ -199,6 +204,16 @@ void SendClientRequest(int fd, int screenW, int screenH) {
     req.touch.axisFlags     = static_cast<uint8_t>(gSettings.touchAxisFlags.load() & 0x0Fu);
     req.touch.calibCmd      = static_cast<uint8_t>(gSettings.touchCalibCmd.load() & 0xFF);
     req.touch.displayRot    = static_cast<uint8_t>(gSettings.displayRot.load() & 0xFF);
+    uint8_t af = 0;
+    if (gSettings.aimSkipSmoke.load())    af |= Proto::AIM_OPT_SKIP_SMOKE;
+    if (gSettings.perWeaponRecoil.load()) af |= Proto::AIM_OPT_PER_WEAPON_RECOIL;
+    uint8_t lf = 0;
+    if (gSettings.hideOpenedCrates.load()) lf |= Proto::LOOT_OPT_HIDE_OPENED_CRATES;
+    if (gSettings.hideLowLevelLoot.load()) lf |= Proto::LOOT_OPT_HIDE_LOW_LEVEL;
+    if (gSettings.webRadarEnabled.load())  lf |= Proto::LOOT_OPT_WEB_RADAR;
+    req.touch.aimFlags      = af;
+    req.touch.lootFlags     = lf;
+    req.touch.pad           = 0;
     req.touch.calibSeq      = gSettings.touchCalibSeq.load();
     req.touch.maxDist       = std::clamp(gSettings.aimRange.load(), 50, 400);
     req.touch.fovRadius     = static_cast<float>(std::clamp(gSettings.aimbotFov.load(), 40, 400));
@@ -736,6 +751,11 @@ Java_com_main_FloatLogo_SettingValue(JNIEnv*, jclass, jint code, jboolean value)
         case 14: gSettings.fightMode.store(v); NotifySettingsChanged(); break;
         case 15: gSettings.antiFlickerHold.store(v); NotifySettingsChanged(); break;
         case 16: gSettings.smoothTracking.store(v); NotifySettingsChanged(); break;
+        case 17: gSettings.aimSkipSmoke.store(v); NotifySettingsChanged(); break;
+        case 18: gSettings.perWeaponRecoil.store(v); NotifySettingsChanged(); break;
+        case 19: gSettings.hideOpenedCrates.store(v); NotifySettingsChanged(); break;
+        case 20: gSettings.hideLowLevelLoot.store(v); NotifySettingsChanged(); break;
+        case 21: gSettings.webRadarEnabled.store(v); NotifySettingsChanged(); break;
         default: break;
     }
 }
@@ -899,12 +919,14 @@ Java_com_main_AuthManager_nativeGetAuthUrl(JNIEnv* env, jclass) {
 
 JNIEXPORT jstring JNICALL
 Java_com_main_SplashActivity_versionCheckURL(JNIEnv* env, jclass) {
-    return env->NewStringUTF("https://raw.githubusercontent.com/choppe2002/cryonex-app/main/version.json");
+    std::string url = AuthConfig::GetVersionCheckUrl();
+    return env->NewStringUTF(url.c_str());
 }
 
 JNIEXPORT jstring JNICALL
 Java_com_main_SplashActivity_downloadlink(JNIEnv* env, jclass) {
-    return env->NewStringUTF("https://github.com/choppe2002/cryonex-app/releases/tag/v1.7");
+    std::string url = AuthConfig::GetReleasePageUrl();
+    return env->NewStringUTF(url.c_str());
 }
 
 JNIEXPORT jstring JNICALL
@@ -915,12 +937,14 @@ Java_com_main_SplashActivity_daemonBaseURL(JNIEnv* env, jclass) {
 
 JNIEXPORT jstring JNICALL
 Java_com_main_SplashActivity_telegram(JNIEnv* env, jclass) {
-    return env->NewStringUTF("https://t.me/CryonexPubg");
+    std::string url = AuthConfig::GetTelegramUrl();
+    return env->NewStringUTF(url.c_str());
 }
 
 JNIEXPORT jstring JNICALL
 Java_com_main_SplashActivity_website(JNIEnv* env, jclass) {
-    return env->NewStringUTF("https://github.com/choppe2002/cryonex-app");
+    std::string url = AuthConfig::GetWebsiteUrl();
+    return env->NewStringUTF(url.c_str());
 }
 
 } // extern "C"

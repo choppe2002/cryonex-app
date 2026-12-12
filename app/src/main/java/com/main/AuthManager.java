@@ -214,7 +214,7 @@ public final class AuthManager {
             String u = nativeGetAuthUrl();
             if (u != null && !u.isEmpty()) return u;
         } catch (Throwable ignored) {}
-        return "https://cryonex-auth.go.altare.global";
+        return "";
     }
 
     public static boolean isAuthorized() {
@@ -574,8 +574,19 @@ public final class AuthManager {
                     : new URL("https", ip, file);
             HttpsURLConnection https = (HttpsURLConnection) ipUrl.openConnection();
             https.setSSLSocketFactory(new SniSslSocketFactory(HttpsURLConnection.getDefaultSSLSocketFactory(), origHost));
-            https.setHostnameVerifier((hostname, session) ->
-                    HttpsURLConnection.getDefaultHostnameVerifier().verify(origHost, session));
+            https.setHostnameVerifier((hostname, session) -> {
+                if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(origHost, session)) return false;
+                try {
+                    java.security.cert.Certificate[] certs = session.getPeerCertificates();
+                    if (certs == null || certs.length == 0) return false;
+                    if (certs[0] instanceof java.security.cert.X509Certificate) {
+                        ((java.security.cert.X509Certificate) certs[0]).checkValidity();
+                    }
+                    return true;
+                } catch (Throwable t) {
+                    return false;
+                }
+            });
             https.setRequestProperty("Host", origHost);
             return https;
         }

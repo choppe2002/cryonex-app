@@ -1,3 +1,4 @@
-Aurora Glass theme applied to all bottom status messages
-Dynamic release notes shown for every new update
-Automatic zero-tap update installer & circular logo across all screens
+Non-Root Shizuku & Root Pak+Lua Mode with clean in-game UE4 ESP, Vis+Smoke Aimbot, Recoil & 165 FPS
+Smoke ray-sphere aim occlusion guard, Mortar HE hazard warnings & Smart Loot filtering
+Per-weapon & vehicle recoil profiles plus live 2D Web/LAN Tactical Radar (:27016)
+JSON Config Export/Import profiles, Trusted Overlay Privacy Guard & XOR-masked native URLs

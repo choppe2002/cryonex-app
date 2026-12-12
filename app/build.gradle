@@ -10,9 +10,9 @@ android {
         applicationId "com.cryonex.app"
         minSdk 23
         targetSdk 29
-        versionCode 47
-        versionName "1.7.10"
-        buildConfigField "String", "RELEASE_TAG", "\"v1.7\""
+        versionCode 48
+        versionName "1.8.0"
+        buildConfigField "String", "RELEASE_TAG", "\"v1.8\""
 
         ndk {
             abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'
@@ -69,6 +69,10 @@ android {
             useLegacyPackaging = true
         }
     }
+
+    androidResources {
+        noCompress += ['pak', 'lua']
+    }
 }
 
 dependencies {
@@ -76,4 +80,6 @@ dependencies {
     implementation 'androidx.appcompat:appcompat:1.6.1'
     implementation 'com.google.android.material:material:1.11.0'
     implementation 'androidx.cardview:cardview:1.0.0'
+    implementation 'dev.rikka.shizuku:api:13.1.5'
+    implementation 'dev.rikka.shizuku:provider:13.1.5'
 }

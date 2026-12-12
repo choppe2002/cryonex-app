@@ -12,6 +12,8 @@ import android.os.Build;
 import android.os.IBinder;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
+import android.view.SurfaceControl;
+import android.view.View;
 import android.view.WindowManager;
 
 import com.cryonex.app.R;
@@ -58,6 +60,57 @@ public class Overlay extends Service {
     private WindowManager windowManager;
     private WindowManager.LayoutParams overlayParams;
 
+    private static final int PRIVATE_FLAG_TRUSTED_OVERLAY = 0x20000000;
+
+    public static void configureLayoutParamsPrivacy(WindowManager.LayoutParams lp, boolean hide, boolean trusted) {
+        if (lp == null) return;
+        if (hide) {
+            lp.flags |= WindowManager.LayoutParams.FLAG_SECURE;
+        } else {
+            lp.flags &= ~WindowManager.LayoutParams.FLAG_SECURE;
+        }
+        try {
+            java.lang.reflect.Field pf = WindowManager.LayoutParams.class.getField("privateFlags");
+            int cur = pf.getInt(lp);
+            if (trusted) cur |= PRIVATE_FLAG_TRUSTED_OVERLAY;
+            else cur &= ~PRIVATE_FLAG_TRUSTED_OVERLAY;
+            pf.setInt(lp, cur);
+        } catch (Throwable ignored) {}
+    }
+
+    public static void applySurfaceControlPrivacy(View view, boolean trusted) {
+        if (view == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
+        try {
+            Object vri = View.class.getMethod("getViewRootImpl").invoke(view);
+            if (vri == null) return;
+            Object scObj = vri.getClass().getMethod("getSurfaceControl").invoke(vri);
+            if (scObj instanceof SurfaceControl && ((SurfaceControl) scObj).isValid()) {
+                SurfaceControl.Transaction tx = new SurfaceControl.Transaction();
+                SurfaceControl.Transaction.class.getMethod("setTrustedOverlay", SurfaceControl.class, boolean.class)
+                        .invoke(tx, scObj, trusted);
+                tx.apply();
+                tx.close();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public static void rebindWindowWithPrivacy(WindowManager wm, View view, WindowManager.LayoutParams lp,
+                                             boolean hide, boolean trusted) {
+        if (wm == null || view == null || lp == null) return;
+        configureLayoutParamsPrivacy(lp, hide, trusted);
+        try {
+            wm.removeViewImmediate(view);
+        } catch (Throwable t) {
+            try { wm.removeView(view); } catch (Throwable ignored) {}
+        }
+        try {
+            wm.addView(view, lp);
+        } catch (Throwable t) {
+            try { wm.updateViewLayout(view, lp); } catch (Throwable ignored) {}
+        }
+        view.post(() -> applySurfaceControlPrivacy(view, trusted));
+    }
+
     public static void applyCapturePrivacy(final boolean hide) {
         final Overlay inst = instance;
         if (inst == null || inst.overlayView == null || inst.windowManager == null || inst.overlayParams == null) {
@@ -65,21 +118,8 @@ public class Overlay extends Service {
         }
         inst.overlayView.post(() -> {
             if (inst.overlayView == null || inst.windowManager == null || inst.overlayParams == null) return;
-            if (hide) {
-                inst.overlayParams.flags |= WindowManager.LayoutParams.FLAG_SECURE;
-            } else {
-                inst.overlayParams.flags &= ~WindowManager.LayoutParams.FLAG_SECURE;
-            }
-            try {
-                inst.windowManager.removeViewImmediate(inst.overlayView);
-            } catch (Throwable t) {
-                try { inst.windowManager.removeView(inst.overlayView); } catch (Throwable ignored) {}
-            }
-            try {
-                inst.windowManager.addView(inst.overlayView, inst.overlayParams);
-            } catch (Throwable t) {
-                try { inst.windowManager.updateViewLayout(inst.overlayView, inst.overlayParams); } catch (Throwable ignored) {}
-            }
+            rebindWindowWithPrivacy(inst.windowManager, inst.overlayView, inst.overlayParams,
+                    hide, CryonexConfig.trustedOverlay);
         });
     }
 
@@ -213,12 +253,14 @@ public class Overlay extends Service {
             );
             overlayParams.dimAmount = 0f;
             overlayParams.setTitle("SurfaceOverlay");
+            configureLayoutParamsPrivacy(overlayParams, CryonexConfig.hideFromCapture, CryonexConfig.trustedOverlay);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 overlayParams.layoutInDisplayCutoutMode =
                         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             }
             overlayParams.gravity = Gravity.TOP | Gravity.START;
             windowManager.addView(overlayView, overlayParams);
+            overlayView.post(() -> applySurfaceControlPrivacy(overlayView, CryonexConfig.trustedOverlay));
             instance = this;
             isRunning = true;
             LiveTelemetry.start(this);

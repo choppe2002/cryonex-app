@@ -661,6 +661,21 @@ static ClassMeta ClassifyClassName(const std::string& nm) {
         return meta;
     }
 
+    if ((low.find("projmortar") != std::string::npos || low.find("mortarshell") != std::string::npos)
+        && low.find("wrapper") == std::string::npos) {
+        meta.kind = ActorKind::GRENADE; meta.category = 5;
+        strncpy(meta.label, "MORTAR", 18); return meta;
+    }
+    if (low.find("mortar_he") != std::string::npos || low.find("mortarammo") != std::string::npos) {
+        meta.kind = ActorKind::PICKUP; meta.category = 1; meta.itemId = 602901;
+        strncpy(meta.label, "Mortar HE", 18); return meta;
+    }
+    if (low.find("other_mortar_wrapper") != std::string::npos ||
+        (low.find("mortar") != std::string::npos && low.find("wrapper") != std::string::npos)) {
+        meta.kind = ActorKind::PICKUP; meta.category = 1; meta.itemId = 109001;
+        strncpy(meta.label, "Mortar", 18); return meta;
+    }
+
     if ((low.find("projgrenade") != std::string::npos || low.find("grenade_shoulei") != std::string::npos)
         && low.find("wrapper") == std::string::npos) {
         meta.kind = ActorKind::GRENADE; meta.category = 5;
@@ -912,6 +927,160 @@ static std::atomic<float> gCamX{0.0f}, gCamY{0.0f}, gCamZ{0.0f};
 static std::atomic<bool> gHasCamPos{false};
 static std::atomic<bool> gScanItems{true};
 static std::atomic<bool> gScanVehicles{true};
+static std::atomic<bool> gWebRadarEnabled{false};
+static std::mutex gWebRadarMtx;
+static std::string gWebRadarJson = "{\"active\":false,\"players\":[],\"vehicles\":[],\"grenades\":[]}";
+
+static bool RayIntersectsSphere(const Vec3& a, const Vec3& b, const Vec3& center, float radiusCm) {
+    float abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z;
+    float abLenSq = abx * abx + aby * aby + abz * abz;
+    if (abLenSq < 1.0f) return false;
+    float acx = center.x - a.x, acy = center.y - a.y, acz = center.z - a.z;
+    float t = std::clamp((acx * abx + acy * aby + acz * abz) / abLenSq, 0.0f, 1.0f);
+    float px = a.x + abx * t - center.x;
+    float py = a.y + aby * t - center.y;
+    float pz = a.z + abz * t - center.z;
+    return (px * px + py * py + pz * pz) <= (radiusCm * radiusCm);
+}
+
+static float GetWeaponRecoilMult(const char* wpnName, bool inVehicle) {
+    float mult = 1.0f;
+    if (wpnName && wpnName[0] != '\0') {
+        std::string w = ToLowerAscii(wpnName);
+        if (w.find("m762") != std::string::npos || w.find("beryl") != std::string::npos) mult = 1.24f;
+        else if (w.find("mk14") != std::string::npos) mult = 1.32f;
+        else if (w.find("groza") != std::string::npos) mult = 1.20f;
+        else if (w.find("akm") != std::string::npos) mult = 1.16f;
+        else if (w.find("mg3") != std::string::npos) mult = 1.18f;
+        else if (w.find("slr") != std::string::npos || w.find("sks") != std::string::npos) mult = 1.12f;
+        else if (w.find("mk47") != std::string::npos) mult = 1.10f;
+        else if (w.find("m249") != std::string::npos || w.find("dp28") != std::string::npos) mult = 0.96f;
+        else if (w.find("m416") != std::string::npos) mult = 0.92f;
+        else if (w.find("aug") != std::string::npos || w.find("scar") != std::string::npos ||
+                 w.find("qbz") != std::string::npos || w.find("g36") != std::string::npos ||
+                 w.find("famas") != std::string::npos || w.find("honey") != std::string::npos) mult = 0.86f;
+        else if (w.find("tommy") != std::string::npos || w.find("p90") != std::string::npos) mult = 0.82f;
+        else if (w.find("vector") != std::string::npos || w.find("uzi") != std::string::npos ||
+                 w.find("mini14") != std::string::npos || w.find("qbu") != std::string::npos) mult = 0.76f;
+        else if (w.find("ump") != std::string::npos || w.find("bizon") != std::string::npos ||
+                 w.find("pp-19") != std::string::npos || w.find("mp5") != std::string::npos ||
+                 w.find("vss") != std::string::npos) mult = 0.68f;
+    }
+    if (inVehicle) mult *= 1.20f;
+    return std::clamp(mult, 0.45f, 1.80f);
+}
+
+static bool IsBoxEmpty(pid_t pid, uintptr_t boxAddr) {
+    if (!Memory::IsValidPtr(boxAddr)) return false;
+    int32_t cnt = -1;
+    if (!Memory::Read(pid, boxAddr + Offsets::PickUpDataList + sizeof(uintptr_t), cnt)) return false;
+    return cnt == 0;
+}
+
+static bool IsLowLevelLoot(int32_t id, uint8_t /*cat*/, const char* label) {
+    switch (id) {
+        case 501001: case 501002: case 501004: case 501005: // Bag Lv1/Lv2
+        case 502001: case 502002: case 502005:              // Helmet Lv1/Lv2
+        case 503001: case 503002:                           // Vest Lv1/Lv2
+        case 601004: case 602005:                           // Bandage / Apple
+        case 301001: case 304001: case 305001: case 307001: // 9mm / 12G / .45 / Bolt
+        case 106001: case 106002: case 106003: case 106004:
+        case 106005: case 106006: case 106008: case 106010: // Pistols
+        case 107001: case 108001: case 108003: case 108004: // Melee
+        case 104001: case 104002: case 104003:              // Basic shotguns
+        case 201001: case 201012: case 204014: case 205004: // Choke/Duckbill/Loops/Quiver
+            return true;
+        default:
+            break;
+    }
+    if (label && label[0] != '\0') {
+        if (strstr(label, "Lv1") != nullptr || strstr(label, "Lv2") != nullptr ||
+            strcmp(label, "Bandage") == 0 || strcmp(label, "Crowbar") == 0 ||
+            strcmp(label, "Machete") == 0 || strcmp(label, "Sickle") == 0 ||
+            strcmp(label, "Pan") == 0 || strcmp(label, "9mm") == 0 ||
+            strcmp(label, ".45 ACP") == 0 || strcmp(label, "12 Gauge") == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void WebRadarThread() {
+    static constexpr const char kRadarHtml[] =
+        "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+        "<title>Cryonex Tactical Radar</title><style>body{margin:0;background:#0a0f18;color:#e5eefc;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;}"
+        "#bar{padding:8px 14px;font-size:13px;color:#7df9ff;letter-spacing:1px}canvas{background:#0f1726;border:1px solid #1e2d44;border-radius:10px;max-width:96vw;max-height:84vh}</style></head>"
+        "<body><div id=bar>CRYONEX 2D TACTICAL RADAR &bull; LAN :27016</div><canvas id=c width=640 height=640></canvas><script>"
+        "const c=document.getElementById('c'),x=c.getContext('2d'),b=document.getElementById('bar');"
+        "async function tick(){try{const r=await fetch('/api/radar');const d=await r.json();"
+        "x.clearRect(0,0,640,640);x.strokeStyle='#1c2a3e';x.lineWidth=1;"
+        "for(let rad of [80,160,240,300]){x.beginPath();x.arc(320,320,rad,0,7);x.stroke();}"
+        "x.beginPath();x.moveTo(320,20);x.lineTo(320,620);x.moveTo(20,320);x.lineTo(620,320);x.stroke();"
+        "x.fillStyle='#4ade80';x.beginPath();x.arc(320,320,5,0,7);x.fill();"
+        "if(d.active){const sc=300/200;b.textContent='CRYONEX RADAR | Players: '+d.players.length+' | Veh: '+d.vehicles.length+' | Danger: '+d.grenades.length;"
+        "for(const v of d.vehicles){const px=320+v.rx*300,py=320-v.ry*300;x.fillStyle='#38bdf8';x.fillRect(px-3,py-3,6,6);x.fillText(v.l,px+6,py+3);}"
+        "for(const g of d.grenades){const px=320+g.rx*300,py=320-g.ry*300;x.fillStyle='#facc15';x.beginPath();x.arc(px,py,5,0,7);x.fill();x.fillText(g.l,px+7,py+3);}"
+        "for(const p of d.players){const px=320+p.rx*300,py=320-p.ry*300;x.fillStyle=p.vis?'#ef4444':(p.bot?'#94a3b8':'#fb923c');x.beginPath();x.arc(px,py,5,0,7);x.fill();"
+        "x.fillStyle='#e2e8f0';x.fillText(Math.round(p.d)+'m',px+7,py+3);}"
+        "}else{b.textContent='CRYONEX RADAR | Waiting for match...';}}catch(e){}setTimeout(tick,120);}tick();</script></body></html>";
+
+    int listenFd = -1;
+    auto closeSrv = [&]() {
+        if (listenFd >= 0) { close(listenFd); listenFd = -1; }
+    };
+    while (gRunning.load()) {
+        if (!gWebRadarEnabled.load()) {
+            closeSrv();
+            usleep(200000);
+            continue;
+        }
+        if (listenFd < 0) {
+            listenFd = socket(AF_INET, SOCK_STREAM, 0);
+            if (listenFd >= 0) {
+                int opt = 1;
+                setsockopt(listenFd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+                struct timeval tv{0, 250000};
+                setsockopt(listenFd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+                sockaddr_in sin{};
+                sin.sin_family = AF_INET;
+                sin.sin_addr.s_addr = INADDR_ANY;
+                sin.sin_port = htons(27016);
+                if (bind(listenFd, reinterpret_cast<sockaddr*>(&sin), sizeof(sin)) != 0 ||
+                    listen(listenFd, 8) != 0) {
+                    closeSrv();
+                    usleep(500000);
+                    continue;
+                }
+            }
+        }
+        int cli = accept(listenFd, nullptr, nullptr);
+        if (cli < 0) continue;
+        char req[512]{};
+        ssize_t n = recv(cli, req, sizeof(req) - 1, 0);
+        if (n > 0) {
+            std::string resp;
+            if (strstr(req, "GET /api/radar") != nullptr) {
+                std::string body;
+                { std::lock_guard<std::mutex> lk(gWebRadarMtx); body = gWebRadarJson; }
+                resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\nContent-Length: " +
+                       std::to_string(body.size()) + "\r\n\r\n" + body;
+            } else {
+                size_t hLen = sizeof(kRadarHtml) - 1;
+                resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: " +
+                       std::to_string(hLen) + "\r\n\r\n";
+                resp.append(kRadarHtml, hLen);
+            }
+            size_t sent = 0;
+            while (sent < resp.size()) {
+                ssize_t w = send(cli, resp.data() + sent, resp.size() - sent, MSG_NOSIGNAL);
+                if (w <= 0) break;
+                sent += static_cast<size_t>(w);
+            }
+        }
+        close(cli);
+    }
+    closeSrv();
+}
 
 static void DumpClassesSnapshot(const std::unordered_map<std::string, std::pair<int, const char*>>& clsCounts,
                                 uintptr_t uWorld, int totalLevels, int dynLevels,
@@ -1620,6 +1789,8 @@ int main(int argc, char** argv) {
 
     std::thread scanner(ScannerThread);
     scanner.detach();
+    std::thread webRadar(WebRadarThread);
+    webRadar.detach();
 
     // Auto-exit after 90s with no connected client so orphaned daemons never accumulate in RAM
     struct timeval acceptTv{};
@@ -1744,6 +1915,8 @@ int main(int argc, char** argv) {
         uintptr_t cachedUe4 = 0;
         uintptr_t cachedGNames = 0;
         float localBulletSpeedMps = 780.0f;
+        char localWeaponName[24]{};
+        bool localInVehicle = false;
         bool smoothTrackingEnabled = true;
         bool antiFlickerEnabled = true;
         bool itemsEnabled = true;
@@ -1840,6 +2013,7 @@ int main(int argc, char** argv) {
                             }
                             visualAimEnabled = (creq.base.options.openState == 0);
                             touchCfg = creq.touch;
+                            gWebRadarEnabled.store((touchCfg.lootFlags & Proto::LOOT_OPT_WEB_RADAR) != 0);
                             touchAim.HandleCalibCommand(touchCfg.calibCmd, touchCfg.calibSeq, screenW, screenH);
                             if (touchCfg.enabled == 0 && !touchAim.IsCalibrating()) {
                                 touchAim.Close();
@@ -2006,16 +2180,31 @@ int main(int argc, char** argv) {
                 if (Memory::Read(pid, localChar + Offsets::bIsGunADS, ads) && ads != 0) {
                     frameFlags |= Proto::FLAG_LOCAL_ADS;
                 }
-                // Refresh actual equipped weapon projectile speed every 15 ticks (~150ms)
+                // Refresh actual equipped weapon projectile speed, weapon name & vehicle state every 15 ticks (~150ms)
                 if ((frameTick % 15) == 1) {
+                    uintptr_t localVeh = 0;
+                    localInVehicle = (Memory::Read(pid, localChar + Offsets::CurrentVehicle, localVeh) && Memory::IsValidPtr(localVeh));
                     uintptr_t lWpnMgr = 0, lCurWpn = 0, lEntity = 0;
                     float bSpeedCm = 0.0f;
                     if (Memory::Read(pid, localChar + Offsets::WeaponManagerComponent, lWpnMgr) && Memory::IsValidPtr(lWpnMgr) &&
-                        Memory::Read(pid, lWpnMgr + Offsets::CurrentWeaponReplicated, lCurWpn) && Memory::IsValidPtr(lCurWpn) &&
-                        Memory::Read(pid, lCurWpn + Offsets::ShootWeaponEntityComp, lEntity) && Memory::IsValidPtr(lEntity) &&
-                        Memory::Read(pid, lEntity + Offsets::BulletFireSpeed, bSpeedCm) &&
-                        std::isfinite(bSpeedCm) && bSpeedCm >= 15000.0f && bSpeedCm <= 150000.0f) {
-                        localBulletSpeedMps = bSpeedCm * 0.01f;
+                        Memory::Read(pid, lWpnMgr + Offsets::CurrentWeaponReplicated, lCurWpn) && Memory::IsValidPtr(lCurWpn)) {
+                        if (cachedGNames) {
+                            int32_t lwIdx = 0;
+                            if (Memory::Read(pid, lCurWpn + Offsets::UObjectName, lwIdx)) {
+                                std::string lwn = GetFName(pid, cachedGNames, lwIdx);
+                                if (!lwn.empty()) {
+                                    char tmpWpn[20]{};
+                                    CleanWeaponName(lwn, tmpWpn);
+                                    strncpy(localWeaponName, tmpWpn, sizeof(localWeaponName) - 1);
+                                    localWeaponName[sizeof(localWeaponName) - 1] = '\0';
+                                }
+                            }
+                        }
+                        if (Memory::Read(pid, lCurWpn + Offsets::ShootWeaponEntityComp, lEntity) && Memory::IsValidPtr(lEntity) &&
+                            Memory::Read(pid, lEntity + Offsets::BulletFireSpeed, bSpeedCm) &&
+                            std::isfinite(bSpeedCm) && bSpeedCm >= 15000.0f && bSpeedCm <= 150000.0f) {
+                            localBulletSpeedMps = bSpeedCm * 0.01f;
+                        }
                     }
                 }
             } else if (!hasLocalTeam) {
@@ -2299,6 +2488,7 @@ int main(int argc, char** argv) {
             pkt.fov = pov.fov;
             uintptr_t pktActorAddrs[Proto::MAX_PLAYERS]{};
             Vec3 pktTargetVel[Proto::MAX_PLAYERS]{};
+            Vec3 pktTargetWorldPos[Proto::MAX_PLAYERS]{};
             uint32_t outIdx = 0;
             for (uintptr_t actor : emitActors) {
                 if (outIdx >= Proto::MAX_PLAYERS) break;
@@ -2345,6 +2535,7 @@ int main(int argc, char** argv) {
                 }
 
                 pktActorAddrs[outIdx] = actor;
+                pktTargetWorldPos[outIdx] = tr.pos;
                 Proto::PlayerData& p = pkt.players[outIdx++];
                 p.health = tr.hp;
                 p.dist = dist;
@@ -2591,13 +2782,22 @@ int main(int argc, char** argv) {
             if (!allowItem) {
                 cachedItemWorld.clear();
             } else if (((frameTick % 20) == 1) || (cachedItemWorld.empty() && !localItems.empty())) {
+                bool hideEmptyCrates = (touchCfg.lootFlags & Proto::LOOT_OPT_HIDE_OPENED_CRATES) != 0;
+                bool hideLowLoot = (touchCfg.lootFlags & Proto::LOOT_OPT_HIDE_LOW_LEVEL) != 0;
                 cachedItemWorld.clear();
                 for (const auto& it : localItems) {
+                    if (hideLowLoot && !it.isBox && IsLowLevelLoot(it.itemId, it.category, it.label)) {
+                        continue;
+                    }
                     Vec3 pos{};
                     if (it.hasFixedPos) {
                         pos = it.fixedPos;
                     } else {
-                        if (!it.isBox && IsItemPickedUp(pid, it.addr)) continue;
+                        if (it.isBox) {
+                            if (hideEmptyCrates && IsBoxEmpty(pid, it.addr)) continue;
+                        } else if (IsItemPickedUp(pid, it.addr)) {
+                            continue;
+                        }
                         if (!ReadActorWorldPos(pid, it.addr, pos)) continue;
                     }
                     float dist = DistMeters(pov.location, pos);
@@ -2657,11 +2857,15 @@ int main(int argc, char** argv) {
             pkt.itemCount = iCnt;
 
             uint32_t gIdx = 0;
+            std::vector<Vec3> smokeWorlds;
             for (const auto& gr : localGrenades) {
                 if (gIdx >= Proto::MAX_GRENADES) break;
                 Vec3 pos{};
                 if (!ReadActorWorldPos(pid, gr.addr, pos)) continue;
                 float dist = DistMeters(pov.location, pos);
+                if (strcmp(gr.label, "SMOKE") == 0 && dist <= 220.0f) {
+                    smokeWorlds.push_back(pos);
+                }
                 if (dist > 120.0f) continue;
                 Vec2 scr{};
                 bool grBehind = false;
@@ -2673,6 +2877,53 @@ int main(int argc, char** argv) {
                 memcpy(wo.label, gr.label, sizeof(wo.label));
             }
             pkt.grenadeCount = gIdx;
+
+            if (gWebRadarEnabled.load() && (frameTick % 3) == 1) {
+                std::string j = "{\"active\":true,\"players\":[";
+                for (uint32_t i = 0; i < pkt.playerCount; ++i) {
+                    const auto& rp = pkt.players[i];
+                    if (i > 0) j += ',';
+                    char buf[96]{};
+                    snprintf(buf, sizeof(buf), "{\"rx\":%.3f,\"ry\":%.3f,\"d\":%.1f,\"vis\":%u,\"bot\":%u}",
+                             rp.radarX, rp.radarY, rp.dist, rp.isVisible, rp.isBot);
+                    j += buf;
+                }
+                j += "],\"vehicles\":[";
+                size_t vehRadarMax = std::min<size_t>(cachedVehWorld.size(), 16);
+                for (size_t i = 0; i < vehRadarMax; ++i) {
+                    float rx = 0.0f, ry = 0.0f;
+                    WorldToRadarLocal(cachedVehWorld[i].pos, pov, basis, rx, ry);
+                    if (i > 0) j += ',';
+                    char buf[96]{};
+                    snprintf(buf, sizeof(buf), "{\"rx\":%.3f,\"ry\":%.3f,\"l\":\"%.12s\"}", rx, ry, cachedVehWorld[i].label);
+                    j += buf;
+                }
+                j += "],\"grenades\":[";
+                bool firstG = true;
+                for (const auto& gr : localGrenades) {
+                    Vec3 gpos{};
+                    if (!ReadActorWorldPos(pid, gr.addr, gpos)) continue;
+                    float rx = 0.0f, ry = 0.0f;
+                    WorldToRadarLocal(gpos, pov, basis, rx, ry);
+                    if (!firstG) j += ',';
+                    firstG = false;
+                    char buf[96]{};
+                    snprintf(buf, sizeof(buf), "{\"rx\":%.3f,\"ry\":%.3f,\"l\":\"%.10s\"}", rx, ry, gr.label);
+                    j += buf;
+                }
+                j += "]}";
+                std::lock_guard<std::mutex> lk(gWebRadarMtx);
+                gWebRadarJson.swap(j);
+            }
+
+            bool skipSmokeTargets = (touchCfg.aimFlags & Proto::AIM_OPT_SKIP_SMOKE) != 0 && !smokeWorlds.empty();
+            auto isOccludedBySmoke = [&](const Vec3& targetPos) -> bool {
+                if (!skipSmokeTargets) return false;
+                for (const Vec3& sPos : smokeWorlds) {
+                    if (RayIntersectsSphere(pov.location, targetPos, sPos, 460.0f)) return true;
+                }
+                return false;
+            };
 
             // --- Authoritative Sticky Target Selection (100% synced between Visual Lock Line & Touch Aimbot) ---
             auto resolveAimPoint = [&](const Proto::PlayerData& pl, float& outX, float& outY) -> bool {
@@ -2727,7 +2978,8 @@ int main(int argc, char** argv) {
                         const auto& pl = pkt.players[i];
                         if (pl.isBehind != 0 || pl.dist > maxDistM ||
                             (touchCfg.ignoreKnocked != 0 && pl.isKnocked != 0) ||
-                            (touchCfg.ignoreBots != 0 && pl.isBot != 0)) {
+                            (touchCfg.ignoreBots != 0 && pl.isBot != 0) ||
+                            isOccludedBySmoke(pktTargetWorldPos[i])) {
                             targetTerminated = true;
                             break;
                         }
@@ -2769,6 +3021,7 @@ int main(int argc, char** argv) {
                         if (pl.isBehind != 0 || pl.dist > maxDistM) continue;
                         if (touchCfg.ignoreKnocked != 0 && pl.isKnocked != 0) continue;
                         if (touchCfg.ignoreBots != 0 && pl.isBot != 0) continue;
+                        if (isOccludedBySmoke(pktTargetWorldPos[i])) continue;
 
                         float tx = 0.0f, ty = 0.0f;
                         if (!resolveAimPoint(pl, tx, ty)) continue;
@@ -2843,9 +3096,12 @@ int main(int argc, char** argv) {
                         feedYawDeg   = (vRight / distCm) * kRad2DegTick;
                         feedPitchDeg = (vUp / distCm) * kRad2DegTick;
                     }
+                    float recMult = ((touchCfg.aimFlags & Proto::AIM_OPT_PER_WEAPON_RECOIL) != 0)
+                        ? GetWeaponRecoilMult(localWeaponName, localInVehicle)
+                        : 1.0f;
                     touchAim.AimStep(lockedAimX, lockedAimY, screenW * 0.5f, screenH * 0.5f,
                                      screenW, screenH, pov.fov, basis.projScale, touchCfg, firingNow,
-                                     feedYawDeg, feedPitchDeg);
+                                     feedYawDeg, feedPitchDeg, recMult);
                 } else {
                     touchAim.Release();
                 }

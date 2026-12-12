@@ -34,8 +34,6 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 
 public class SplashActivity extends AppCompatActivity {
-    public static final String TELEGRAM_URL = "https://t.me/CryonexPubg";
-
     static {
         try {
             System.loadLibrary("cryonex");
@@ -191,21 +189,18 @@ public class SplashActivity extends AppCompatActivity {
     public static String safeTelegramUrl() {
         try {
             String u = telegram();
-            return (u != null && !u.isEmpty()) ? u : TELEGRAM_URL;
+            return (u != null && !u.isEmpty()) ? u : "";
         } catch (Throwable t) {
-            return TELEGRAM_URL;
+            return "";
         }
     }
 
     public static String safeDaemonBaseUrl() {
-        String pinnedFallback = "https://github.com/choppe2002/cryonex-app/releases/download/"
-                + BuildConfig.RELEASE_TAG + "/";
         try {
             String u = daemonBaseURL();
-            return (u != null && !u.isEmpty()) ? u : pinnedFallback;
-        } catch (Throwable t) {
-            return pinnedFallback;
-        }
+            if (u != null && !u.isEmpty()) return u;
+        } catch (Throwable ignored) {}
+        return "";
     }
 
     private void openUrl(String url) {

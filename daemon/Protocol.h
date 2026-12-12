@@ -180,6 +180,17 @@ namespace Proto {
         AXIS_PREFER_UINPUT = 1u << 3,
     };
 
+    enum AimExtraBits : uint8_t {
+        AIM_OPT_SKIP_SMOKE        = 1u << 0,
+        AIM_OPT_PER_WEAPON_RECOIL = 1u << 1,
+    };
+
+    enum LootExtraBits : uint8_t {
+        LOOT_OPT_HIDE_OPENED_CRATES = 1u << 0,
+        LOOT_OPT_HIDE_LOW_LEVEL     = 1u << 1,
+        LOOT_OPT_WEB_RADAR          = 1u << 2,
+    };
+
 #pragma pack(push, 1)
     struct TouchAimConfig {
         uint8_t  enabled;       // 1 = active touch aimbot, 0 = visual overlay only
@@ -191,7 +202,9 @@ namespace Proto {
         uint8_t  axisFlags;     // TouchAxisBits bitmask
         uint8_t  calibCmd;      // 0=none, 1=auto-calibrate, 2=reset/cancel, 3=test swipe
         uint8_t  displayRot;    // Android Surface.ROTATION_* (0=0, 1=90, 2=180, 3=270, 255=unknown)
-        uint8_t  pad[3];
+        uint8_t  aimFlags;      // AimExtraBits bitmask (smoke skip, per-weapon recoil)
+        uint8_t  lootFlags;     // LootExtraBits bitmask (opened crates, low-level loot, web radar)
+        uint8_t  pad;
         uint32_t calibSeq;      // Monotonic sequence ID to edge-trigger calibCmd
         int32_t  maxDist;       // Max target lock distance in meters (50..400)
         float    fovRadius;     // FOV lock radius in screen pixels (40..400)

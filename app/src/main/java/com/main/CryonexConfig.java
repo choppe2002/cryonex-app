@@ -4,6 +4,8 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 
+import org.json.JSONObject;
+
 /**
  * Cryonex V1.6 central configuration — persisted in SharedPreferences.
  */
@@ -13,6 +15,7 @@ public final class CryonexConfig {
     // Execution modes
     public static final int MODE_ROOT    = 0;
     public static final int MODE_VM      = 1;
+    public static final int MODE_PAK_LUA = 2;
 
     // Cryonex Shield preset profiles
     public static final int SHIELD_PROFILE_BALANCED = 0;
@@ -86,6 +89,7 @@ public final class CryonexConfig {
     public static volatile boolean showRadar = true;
     public static volatile float radarRange = 150f;
     public static volatile int radarSize = 132;
+    public static volatile boolean webRadarEnabled = false;
 
     // 3. Color Settings
     public static volatile int colorAccent   = Color.parseColor("#FF8B5CF6");
@@ -112,6 +116,8 @@ public final class CryonexConfig {
     public static volatile boolean showRareItems = true;
     public static volatile boolean showMeds = true;
     public static volatile boolean showArmor = true;
+    public static volatile boolean hideOpenedCrates = false;
+    public static volatile boolean hideLowLevelLoot = false;
     public static volatile float itemMaxDistance = 150f;
 
     // 5. Vehicle Settings
@@ -129,6 +135,7 @@ public final class CryonexConfig {
     public static volatile boolean firewallEnabled = true;
     public static volatile boolean packetShieldEnabled = true;
     public static volatile boolean hideFromCapture = false;
+    public static volatile boolean trustedOverlay = true;
     public static volatile boolean virtualSpaceAutoLaunch = true;
     public static volatile int shieldProfile = SHIELD_PROFILE_BALANCED;
     public static volatile boolean shieldBlockDotQuic = false;
@@ -160,6 +167,8 @@ public final class CryonexConfig {
     public static volatile float aimMaxDist = 250f;
     public static volatile boolean aimIgnoreKnocked = true;
     public static volatile boolean aimIgnoreBots = false;
+    public static volatile boolean aimSkipSmoke = true;
+    public static volatile boolean perWeaponRecoil = true;
 
     // 9. Touch Aimbot & Calibration Settings
     public static volatile boolean touchAimEnabled = false;
@@ -248,6 +257,7 @@ public final class CryonexConfig {
         showRadar = p.getBoolean("showRadar", true);
         radarRange = p.getFloat("radarRange", 150f);
         radarSize = p.getInt("radarSize", 132);
+        webRadarEnabled = p.getBoolean("webRadarEnabled", false);
 
         colorBox = p.getInt("colorBox", Color.WHITE);
         colorVisible = p.getInt("colorVisible", Color.parseColor("#FFFACC15"));
@@ -267,6 +277,8 @@ public final class CryonexConfig {
         showRareItems = p.getBoolean("showRareItems", true);
         showMeds = p.getBoolean("showMeds", true);
         showArmor = p.getBoolean("showArmor", true);
+        hideOpenedCrates = p.getBoolean("hideOpenedCrates", false);
+        hideLowLevelLoot = p.getBoolean("hideLowLevelLoot", false);
         itemMaxDistance = p.getFloat("itemMaxDistance", 150f);
 
         showVehicles = p.getBoolean("showVehicles", true);
@@ -277,7 +289,8 @@ public final class CryonexConfig {
         targetFps = p.getInt("targetFps", 60);
         antiFlickerHold = p.getBoolean("antiFlickerHold", true);
         smoothTracking = p.getBoolean("smoothTracking", true);
-        execMode = MODE_ROOT;
+        int savedMode = p.getInt("execMode", MODE_ROOT);
+        execMode = (savedMode == MODE_PAK_LUA) ? MODE_PAK_LUA : MODE_ROOT;
         gameVersion = p.getInt("gameVersion", GAME_GLOBAL);
         if (gameVersion < GAME_GLOBAL || gameVersion > GAME_TW) gameVersion = GAME_GLOBAL;
         firewallEnabled = p.getBoolean("firewallEnabled", true);
@@ -291,6 +304,7 @@ public final class CryonexConfig {
         } else {
             hideFromCapture = p.getBoolean("hideFromCapture", false);
         }
+        trustedOverlay = p.getBoolean("trustedOverlay", true);
         virtualSpaceAutoLaunch = p.getBoolean("virtualSpaceAutoLaunch", true);
         shieldProfile = p.getInt("shieldProfile", SHIELD_PROFILE_BALANCED);
         if (shieldProfile < SHIELD_PROFILE_BALANCED || shieldProfile > SHIELD_PROFILE_CUSTOM) {
@@ -323,6 +337,8 @@ public final class CryonexConfig {
         aimMaxDist = p.getFloat("aimMaxDist", 250f);
         aimIgnoreKnocked = p.getBoolean("aimIgnoreKnocked", true);
         aimIgnoreBots = p.getBoolean("aimIgnoreBots", false);
+        aimSkipSmoke = p.getBoolean("aimSkipSmoke", true);
+        perWeaponRecoil = p.getBoolean("perWeaponRecoil", true);
 
         touchAimEnabled = p.getBoolean("touchAimEnabled", false);
         touchShowZone = p.getBoolean("touchShowZone", false);
@@ -371,6 +387,7 @@ public final class CryonexConfig {
                 .putBoolean("showRadar", showRadar)
                 .putFloat("radarRange", radarRange)
                 .putInt("radarSize", radarSize)
+                .putBoolean("webRadarEnabled", webRadarEnabled)
                 .putInt("colorBox", colorBox)
                 .putInt("colorVisible", colorVisible)
                 .putInt("colorBot", colorBot)
@@ -388,6 +405,8 @@ public final class CryonexConfig {
                 .putBoolean("showRareItems", showRareItems)
                 .putBoolean("showMeds", showMeds)
                 .putBoolean("showArmor", showArmor)
+                .putBoolean("hideOpenedCrates", hideOpenedCrates)
+                .putBoolean("hideLowLevelLoot", hideLowLevelLoot)
                 .putFloat("itemMaxDistance", itemMaxDistance)
                 .putBoolean("showVehicles", showVehicles)
                 .putBoolean("showVehicleStatus", showVehicleStatus)
@@ -401,6 +420,7 @@ public final class CryonexConfig {
                 .putBoolean("firewallEnabled", firewallEnabled)
                 .putBoolean("packetShieldEnabled", packetShieldEnabled)
                 .putBoolean("hideFromCapture", hideFromCapture)
+                .putBoolean("trustedOverlay", trustedOverlay)
                 .putBoolean("virtualSpaceAutoLaunch", virtualSpaceAutoLaunch)
                 .putInt("shieldProfile", shieldProfile)
                 .putBoolean("shieldBlockDotQuic", shieldBlockDotQuic)
@@ -428,6 +448,8 @@ public final class CryonexConfig {
                 .putFloat("aimMaxDist", aimMaxDist)
                 .putBoolean("aimIgnoreKnocked", aimIgnoreKnocked)
                 .putBoolean("aimIgnoreBots", aimIgnoreBots)
+                .putBoolean("aimSkipSmoke", aimSkipSmoke)
+                .putBoolean("perWeaponRecoil", perWeaponRecoil)
                 .putBoolean("touchAimEnabled", touchAimEnabled)
                 .putBoolean("touchShowZone", touchShowZone)
                 .putBoolean("touchCalibrated", touchCalibrated)
@@ -530,6 +552,165 @@ public final class CryonexConfig {
             shieldAutoCleanOnStop = true;
         }
         if (ctx != null) save(ctx);
+    }
+
+    public static String exportToJson() {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("schema", 2);
+            o.put("showBox", showBox);
+            o.put("cornerBox", cornerBox);
+            o.put("boxFill", boxFill);
+            o.put("showSkeleton", showSkeleton);
+            o.put("showLine", showLine);
+            o.put("lineFromBottom", lineFromBottom);
+            o.put("lineFromMiddle", lineFromMiddle);
+            o.put("showHead", showHead);
+            o.put("showHealth", showHealth);
+            o.put("hpBarTop", hpBarTop);
+            o.put("showDistance", showDistance);
+            o.put("showPlayerName", showPlayerName);
+            o.put("showTeamBadge", showTeamBadge);
+            o.put("showEnemyWeapon", showEnemyWeapon);
+            o.put("showAlert360", showAlert360);
+            o.put("showVisibleHighlight", showVisibleHighlight);
+            o.put("showGrenadeBanner", showGrenadeBanner);
+            o.put("fightMode", fightMode);
+            o.put("ignoreBotBox", ignoreBotBox);
+            o.put("ignoreBotSkeleton", ignoreBotSkeleton);
+            o.put("ignoreBotLine", ignoreBotLine);
+            o.put("ignoreBotHealth", ignoreBotHealth);
+            o.put("maxDistance", maxDistance);
+            o.put("showRadar", showRadar);
+            o.put("radarRange", radarRange);
+            o.put("radarSize", radarSize);
+            o.put("webRadarEnabled", webRadarEnabled);
+            o.put("showItems", showItems);
+            o.put("showItemIcons", showItemIcons);
+            o.put("showItemNames", showItemNames);
+            o.put("showWeapons", showWeapons);
+            o.put("showRareItems", showRareItems);
+            o.put("showMeds", showMeds);
+            o.put("showArmor", showArmor);
+            o.put("hideOpenedCrates", hideOpenedCrates);
+            o.put("hideLowLevelLoot", hideLowLevelLoot);
+            o.put("itemMaxDistance", itemMaxDistance);
+            o.put("showVehicles", showVehicles);
+            o.put("showVehicleStatus", showVehicleStatus);
+            o.put("showPassengerCount", showPassengerCount);
+            o.put("vehicleMaxDistance", vehicleMaxDistance);
+            o.put("targetFps", targetFps);
+            o.put("antiFlickerHold", antiFlickerHold);
+            o.put("smoothTracking", smoothTracking);
+            o.put("hideFromCapture", hideFromCapture);
+            o.put("trustedOverlay", trustedOverlay);
+            o.put("aimVisualEnabled", aimVisualEnabled);
+            o.put("aimShowFov", aimShowFov);
+            o.put("aimShowLine", aimShowLine);
+            o.put("aimShowLead", aimShowLead);
+            o.put("aimShowTelemetry", aimShowTelemetry);
+            o.put("aimTargetBone", aimTargetBone);
+            o.put("aimPriority", aimPriority);
+            o.put("aimTriggerMode", aimTriggerMode);
+            o.put("aimSmoothness", aimSmoothness);
+            o.put("aimFovRadius", aimFovRadius);
+            o.put("aimMaxDist", aimMaxDist);
+            o.put("aimIgnoreKnocked", aimIgnoreKnocked);
+            o.put("aimIgnoreBots", aimIgnoreBots);
+            o.put("aimSkipSmoke", aimSkipSmoke);
+            o.put("perWeaponRecoil", perWeaponRecoil);
+            o.put("touchAimEnabled", touchAimEnabled);
+            o.put("touchSensX", touchSensX);
+            o.put("touchSensY", touchSensY);
+            o.put("touchAnchorX", touchAnchorX);
+            o.put("touchAnchorY", touchAnchorY);
+            o.put("touchDragRadius", touchDragRadius);
+            o.put("touchRecoilComp", touchRecoilComp);
+            o.put("touchDeadzone", touchDeadzone);
+            return o.toString(2);
+        } catch (Throwable t) {
+            return "{}";
+        }
+    }
+
+    public static boolean importFromJson(Context ctx, String jsonStr) {
+        if (jsonStr == null || jsonStr.trim().isEmpty()) return false;
+        try {
+            JSONObject o = new JSONObject(jsonStr.trim());
+            showBox = o.optBoolean("showBox", showBox);
+            cornerBox = o.optBoolean("cornerBox", cornerBox);
+            boxFill = o.optBoolean("boxFill", boxFill);
+            showSkeleton = o.optBoolean("showSkeleton", showSkeleton);
+            showLine = o.optBoolean("showLine", showLine);
+            lineFromBottom = o.optBoolean("lineFromBottom", lineFromBottom);
+            lineFromMiddle = o.optBoolean("lineFromMiddle", lineFromMiddle);
+            showHead = o.optBoolean("showHead", showHead);
+            showHealth = o.optBoolean("showHealth", showHealth);
+            hpBarTop = o.optBoolean("hpBarTop", hpBarTop);
+            showDistance = o.optBoolean("showDistance", showDistance);
+            showPlayerName = o.optBoolean("showPlayerName", showPlayerName);
+            showTeamBadge = o.optBoolean("showTeamBadge", showTeamBadge);
+            showEnemyWeapon = o.optBoolean("showEnemyWeapon", showEnemyWeapon);
+            showAlert360 = o.optBoolean("showAlert360", showAlert360);
+            showVisibleHighlight = o.optBoolean("showVisibleHighlight", showVisibleHighlight);
+            showGrenadeBanner = o.optBoolean("showGrenadeBanner", showGrenadeBanner);
+            fightMode = o.optBoolean("fightMode", fightMode);
+            ignoreBotBox = o.optBoolean("ignoreBotBox", ignoreBotBox);
+            ignoreBotSkeleton = o.optBoolean("ignoreBotSkeleton", ignoreBotSkeleton);
+            ignoreBotLine = o.optBoolean("ignoreBotLine", ignoreBotLine);
+            ignoreBotHealth = o.optBoolean("ignoreBotHealth", ignoreBotHealth);
+            maxDistance = Math.max(50f, Math.min(500f, (float) o.optDouble("maxDistance", maxDistance)));
+            showRadar = o.optBoolean("showRadar", showRadar);
+            radarRange = Math.max(40f, Math.min(350f, (float) o.optDouble("radarRange", radarRange)));
+            radarSize = Math.max(80, Math.min(200, o.optInt("radarSize", radarSize)));
+            webRadarEnabled = o.optBoolean("webRadarEnabled", webRadarEnabled);
+            showItems = o.optBoolean("showItems", showItems);
+            showItemIcons = o.optBoolean("showItemIcons", showItemIcons);
+            showItemNames = o.optBoolean("showItemNames", showItemNames);
+            showWeapons = o.optBoolean("showWeapons", showWeapons);
+            showRareItems = o.optBoolean("showRareItems", showRareItems);
+            showMeds = o.optBoolean("showMeds", showMeds);
+            showArmor = o.optBoolean("showArmor", showArmor);
+            hideOpenedCrates = o.optBoolean("hideOpenedCrates", hideOpenedCrates);
+            hideLowLevelLoot = o.optBoolean("hideLowLevelLoot", hideLowLevelLoot);
+            itemMaxDistance = Math.max(20f, Math.min(250f, (float) o.optDouble("itemMaxDistance", itemMaxDistance)));
+            showVehicles = o.optBoolean("showVehicles", showVehicles);
+            showVehicleStatus = o.optBoolean("showVehicleStatus", showVehicleStatus);
+            showPassengerCount = o.optBoolean("showPassengerCount", showPassengerCount);
+            vehicleMaxDistance = Math.max(50f, Math.min(500f, (float) o.optDouble("vehicleMaxDistance", vehicleMaxDistance)));
+            targetFps = Math.max(30, Math.min(120, o.optInt("targetFps", targetFps)));
+            antiFlickerHold = o.optBoolean("antiFlickerHold", antiFlickerHold);
+            smoothTracking = o.optBoolean("smoothTracking", smoothTracking);
+            hideFromCapture = o.optBoolean("hideFromCapture", hideFromCapture);
+            trustedOverlay = o.optBoolean("trustedOverlay", trustedOverlay);
+            aimVisualEnabled = o.optBoolean("aimVisualEnabled", aimVisualEnabled);
+            aimShowFov = o.optBoolean("aimShowFov", aimShowFov);
+            aimShowLine = o.optBoolean("aimShowLine", aimShowLine);
+            aimShowLead = o.optBoolean("aimShowLead", aimShowLead);
+            aimShowTelemetry = o.optBoolean("aimShowTelemetry", aimShowTelemetry);
+            aimTargetBone = Math.max(0, Math.min(3, o.optInt("aimTargetBone", aimTargetBone)));
+            aimPriority = Math.max(0, Math.min(2, o.optInt("aimPriority", aimPriority)));
+            aimTriggerMode = Math.max(0, Math.min(3, o.optInt("aimTriggerMode", aimTriggerMode)));
+            aimSmoothness = Math.max(1, Math.min(20, o.optInt("aimSmoothness", aimSmoothness)));
+            aimFovRadius = Math.max(40f, Math.min(400f, (float) o.optDouble("aimFovRadius", aimFovRadius)));
+            aimMaxDist = Math.max(50f, Math.min(400f, (float) o.optDouble("aimMaxDist", aimMaxDist)));
+            aimIgnoreKnocked = o.optBoolean("aimIgnoreKnocked", aimIgnoreKnocked);
+            aimIgnoreBots = o.optBoolean("aimIgnoreBots", aimIgnoreBots);
+            aimSkipSmoke = o.optBoolean("aimSkipSmoke", aimSkipSmoke);
+            perWeaponRecoil = o.optBoolean("perWeaponRecoil", perWeaponRecoil);
+            touchAimEnabled = o.optBoolean("touchAimEnabled", touchAimEnabled);
+            touchSensX = Math.max(0.10f, Math.min(5.0f, (float) o.optDouble("touchSensX", touchSensX)));
+            touchSensY = Math.max(0.10f, Math.min(5.0f, (float) o.optDouble("touchSensY", touchSensY)));
+            touchAnchorX = Math.max(0.12f, Math.min(0.92f, (float) o.optDouble("touchAnchorX", touchAnchorX)));
+            touchAnchorY = Math.max(0.15f, Math.min(0.88f, (float) o.optDouble("touchAnchorY", touchAnchorY)));
+            touchDragRadius = Math.max(50f, Math.min(280f, (float) o.optDouble("touchDragRadius", touchDragRadius)));
+            touchRecoilComp = Math.max(0f, Math.min(30f, (float) o.optDouble("touchRecoilComp", touchRecoilComp)));
+            touchDeadzone = Math.max(0f, Math.min(15f, (float) o.optDouble("touchDeadzone", touchDeadzone)));
+            if (ctx != null) save(ctx);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     public static void reset(Context ctx) {

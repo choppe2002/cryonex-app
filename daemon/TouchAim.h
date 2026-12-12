@@ -393,7 +393,8 @@ public:
     void AimStep(float targetX, float targetY, float cx, float cy,
                  float screenW, float screenH, float povFov, float projScale,
                  const Proto::TouchAimConfig& cfg, bool isFiring,
-                 float feedYawDegPerTick = 0.0f, float feedPitchDegPerTick = 0.0f) {
+                 float feedYawDegPerTick = 0.0f, float feedPitchDegPerTick = 0.0f,
+                 float weaponRecoilMult = 1.0f) {
         if (IsCalibrating()) return;
         if (!EnsureInit(screenW, screenH)) return;
         if (mWarmupTicks > 0) {
@@ -432,14 +433,16 @@ public:
 
         // Scope/FOV-invariant manual recoil pull + gentle firing-only adaptive spray-hold integral
         // Only accumulates integral when horizontally aligned (< 3.5 deg) so snapping never dives downward
+        float recMult = std::clamp(weaponRecoilMult, 0.45f, 1.85f);
         float manualRecoilDeg = 0.0f;
         if (isFiring) {
             if (cfg.recoilComp > 0.05f) {
-                manualRecoilDeg = std::clamp(cfg.recoilComp, 0.0f, 30.0f) * 0.032f;
+                manualRecoilDeg = std::clamp(cfg.recoilComp, 0.0f, 30.0f) * 0.032f * recMult;
             }
+            float maxSprayCap = 0.45f * recMult;
             if (std::fabs(rawYawDeg) < 3.5f) {
                 if (rawDownDeg > 0.08f) {
-                    mSprayIntDegY = std::clamp(mSprayIntDegY + rawDownDeg * 0.06f, 0.0f, 0.45f);
+                    mSprayIntDegY = std::clamp(mSprayIntDegY + rawDownDeg * 0.06f * recMult, 0.0f, maxSprayCap);
                 } else if (rawDownDeg < -0.08f) {
                     mSprayIntDegY = std::max(0.0f, mSprayIntDegY + rawDownDeg * 0.25f);
                 }
