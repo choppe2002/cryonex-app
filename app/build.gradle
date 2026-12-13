@@ -10,7 +10,7 @@ android {
         applicationId "com.cryonex.app"
         minSdk 23
         targetSdk 29
-        versionCode 53
+        versionCode 54
         versionName "1.8.5"
         buildConfigField "String", "RELEASE_TAG", "\"v1.8\""
 

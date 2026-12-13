@@ -626,7 +626,7 @@
                         android:layout_marginEnd="6dp"
                         android:layout_weight="1"
                         android:background="@drawable/btn_primary"
-                        android:text="ROOT DAEMON"
+                        android:text="ROOT ENGINE"
                         android:textAllCaps="true"
                         android:textColor="@color/cx_white"
                         android:textSize="11sp"

@@ -86,7 +86,7 @@ public final class ArchiveExtractor {
                 outFile.delete();
             }
             if (!tmpFile.renameTo(outFile)) {
-                throw new IOException("Failed to install downloaded daemon");
+                throw new IOException("Failed to prepare Cryonex Engine");
             }
             //noinspection ResultOfMethodCallIgnored
             outFile.setExecutable(true, false);

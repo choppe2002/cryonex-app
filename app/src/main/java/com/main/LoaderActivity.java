@@ -143,7 +143,7 @@ public class LoaderActivity extends AppCompatActivity {
         card.addView(title);
 
         statusText = new TextView(this);
-        statusText.setText("Preparing native engine...");
+        statusText.setText("Preparing Engine...");
         statusText.setTextColor(Color.parseColor("#FFA78BFA"));
         statusText.setTextSize(12.5f);
         statusText.setTypeface(null, Typeface.BOLD);
@@ -199,14 +199,14 @@ public class LoaderActivity extends AppCompatActivity {
         boolean ready = false;
 
         try {
-            setStatus("Downloading " + assetName + " (" + tag + ")...");
+            setStatus("Downloading Cryonex Engine...");
             File downloaded = ArchiveExtractor.downloadExecutable(this, remoteUrl, assetName,
                     (pct, dl, total) -> ui.post(() -> {
                         if (cancelled || isFinishing() || isDestroyed()) return;
                         if (pct >= 0) {
                             progressBar.setIndeterminate(false);
                             progressBar.setProgress(pct);
-                            statusText.setText("Downloading " + assetName + " (" + pct + "%)...");
+                            statusText.setText("Downloading Cryonex Engine (" + pct + "%)...");
                         }
                     }));
             MainActivity.daemonPath = downloaded.getAbsolutePath();
@@ -229,7 +229,7 @@ public class LoaderActivity extends AppCompatActivity {
                 .putString("daemonSource", ready ? sourceTag : "Not Synced")
                 .apply();
 
-        final String finalMsg = ready ? ("Engine synced (" + tag + ")") : "Sync required — tap Sync Engine after login";
+        final String finalMsg = ready ? "Engine ready" : "Tap Sync Engine after login";
         ui.postDelayed(() -> {
             if (cancelled || isFinishing() || isDestroyed()) return;
             progressBar.setIndeterminate(false);

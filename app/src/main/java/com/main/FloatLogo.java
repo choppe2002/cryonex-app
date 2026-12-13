@@ -2091,7 +2091,7 @@ public class FloatLogo extends Service {
             bin = new File(getFilesDir(), defaultBin);
         }
         if (!bin.exists() || bin.length() < 1024) {
-            AppUpdater.showOverlayBanner(this, "Engine binary not synced — tap SYNC ENGINE in Cryonex app.", AppUpdater.BANNER_ERROR);
+            AppUpdater.showOverlayBanner(this, "Cryonex Engine not synced — tap SYNC ENGINE in Cryonex app.", AppUpdater.BANNER_ERROR);
             return;
         }
         final String binPath = bin.getAbsolutePath();

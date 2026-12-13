@@ -203,14 +203,7 @@ public class LoginActivity extends AppCompatActivity {
 
     private void bindInputFocusHighlight(EditText editText, LinearLayout container) {
         if (editText == null || container == null) return;
-        editText.setOnFocusChangeListener((v, hasFocus) -> {
-            container.setSelected(hasFocus);
-            container.animate()
-                    .scaleX(hasFocus ? 1.012f : 1.0f)
-                    .scaleY(hasFocus ? 1.012f : 1.0f)
-                    .setDuration(140L)
-                    .start();
-        });
+        editText.setOnFocusChangeListener((v, hasFocus) -> container.setSelected(hasFocus));
     }
 
     private void attachPressScale(View target) {

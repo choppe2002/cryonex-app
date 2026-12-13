@@ -670,7 +670,7 @@ public class MainActivity extends AppCompatActivity {
         String cachedVer = prefs.getString("daemonVersion", "");
         File daemonFile = new File(getFilesDir(), assetName);
         if (!getExpectedDaemonBuildStamp().equals(cachedVer) || !daemonFile.exists() || daemonFile.length() < 1024) {
-            AppUpdater.showBanner(this, "Remote engine (" + assetName + " v" + BuildConfig.VERSION_NAME + ") not synced! Tap SYNC ENGINE first.", AppUpdater.BANNER_ERROR);
+            AppUpdater.showBanner(this, "Cryonex Engine not synced. Tap SYNC ENGINE first.", AppUpdater.BANNER_ERROR);
             return;
         }
         //noinspection ResultOfMethodCallIgnored
@@ -1485,13 +1485,13 @@ public class MainActivity extends AppCompatActivity {
                     btnUpdateDaemon.setText("SYNC ENGINE");
                     txtDaemon.setText("Remote (" + tag + ")");
                     txtDaemon.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
-                    AppUpdater.showBanner(this, "Synced " + assetName + " (" + tag + " / v" + BuildConfig.VERSION_NAME + ")!", AppUpdater.BANNER_SUCCESS);
+                    AppUpdater.showBanner(this, "Cryonex Engine synced!", AppUpdater.BANNER_SUCCESS);
                 });
             } catch (Exception e) {
                 String rawErr = e.getMessage() != null ? e.getMessage() : "Network error";
                 String hint = rawErr.contains("404")
-                        ? ("HTTP 404: Publish GitHub release tag '" + tag + "' with '" + assetName + "'")
-                        : ("Sync failed (" + tag + "): " + rawErr);
+                        ? "Engine update unavailable right now. Try again later."
+                        : "Engine sync failed. Check internet and retry.";
                 runOnUiThread(() -> {
                     btnUpdateDaemon.setEnabled(true);
                     btnUpdateDaemon.setText("SYNC ENGINE");
