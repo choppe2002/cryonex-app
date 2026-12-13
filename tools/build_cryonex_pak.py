@@ -279,43 +279,35 @@ def main() -> int:
         return idx
 
     k_pcall = add_k_str(b"pcall")
-    k_load = add_k_str(b"load")
-    k_table = add_k_str(b"table")
-    k_concat = add_k_str(b"concat")
-    k_name = add_k_str(b"@CryonexCore")
+    k_dofile = add_k_str(b"dofile")
 
-    # Split core_src into <= 200-byte chunks so zero 0xFF long-string headers are needed
-    chunks = [core_src[i : i + 200] for i in range(0, len(core_src), 200)]
+    # Multi-version PUBG Mobile package list (Global, Flash, KR, BGMI, VN, TW + relative fallback).
+    # Tencent slua blocks/fails `load(source)` at runtime, whereas `pcall(dofile, path)` executes
+    # `puffer_temp/cryonex_core.lua` natively across all 6 variants (`_G.__CRYONEX_LUA_ACTIVE` guards re-entry).
+    core_paths = [
+        f"/storage/emulated/0/Android/data/{pkg}/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/Paks/puffer_temp/cryonex_core.lua".encode("utf-8")
+        for pkg in (
+            "com.tencent.ig",
+            "com.tencent.igfit",
+            "com.pubg.krmobile",
+            "com.pubg.imobile",
+            "com.vng.pubgmobile",
+            "com.rekoo.pubgm",
+        )
+    ] + [b"Saved/Paks/puffer_temp/cryonex_core.lua"]
 
-    # R(43) = table.concat ; R(44) = {} ; fill R(44)[1..N] via 1-based int constants, then load(concat(R(44)), "@CryonexCore")
-    loader_insts = [
-        enc_abx(OP_LOADK, 43, k_table),
-        enc_abc(OP_GETTABUP, 43, 0, 43),      # R(43) = _ENV["table"]
-        enc_abx(OP_LOADK, 44, k_concat),
-        enc_abc(OP_GETTABLE, 43, 43, 44),     # R(43) = table.concat
-        enc_abc(OP_NEWTABLE, 44, 0, 0),       # R(44) = chunks table
-    ]
-    for idx_1, chunk in enumerate(chunks, start=1):
-        k_idx = len(root["consts"])
-        root["consts"].append(("int", idx_1))
-        k_ch = add_k_str(chunk)
+    loader_insts = []
+    for path_bytes in core_paths:
+        k_path = add_k_str(path_bytes)
         loader_insts.extend([
-            enc_abx(OP_LOADK, 45, k_idx),
-            enc_abx(OP_LOADK, 46, k_ch),
-            enc_abc(OP_SETTABLE, 44, 45, 46), # R(44)[idx_1] = chunk
+            enc_abx(OP_LOADK, 43, k_pcall),
+            enc_abc(OP_GETTABUP, 43, 0, 43),      # R(43) = _ENV["pcall"]
+            enc_abx(OP_LOADK, 44, k_dofile),
+            enc_abc(OP_GETTABUP, 44, 0, 44),      # R(44) = _ENV["dofile"]
+            enc_abx(OP_LOADK, 45, k_path),        # R(45) = cryonex_core.lua path
+            enc_abc(OP_CALL, 43, 3, 1),           # pcall(dofile, path)
         ])
-    loader_insts.extend([
-        enc_abc(OP_CALL, 43, 2, 2),           # R(43) = table.concat(R(44))
-        enc_abx(OP_LOADK, 44, k_pcall),
-        enc_abc(OP_GETTABUP, 44, 0, 44),      # R(44) = _ENV["pcall"]
-        enc_abx(OP_LOADK, 45, k_load),
-        enc_abc(OP_GETTABUP, 45, 0, 45),      # R(45) = _ENV["load"]
-        enc_abc(OP_MOVE, 46, 43, 0),          # R(46) = src
-        enc_abx(OP_LOADK, 47, k_name),        # R(47) = "@CryonexCore"
-        enc_abc(OP_CALL, 45, 3, 2),           # R(45) = load(src, "@CryonexCore")
-        enc_abc(OP_CALL, 44, 2, 1),           # pcall(R(45))
-        enc_abc(OP_MOVE, 45, 2, 0),           # R(45) = BRPlayerCharacterBase table
-    ])
+    loader_insts.append(enc_abc(OP_MOVE, 45, 2, 0))  # R(45) = BRPlayerCharacterBase table
 
     root["code"] = root["code"][:357] + loader_insts + root["code"][15219:]
     root["lineinfo"] = []

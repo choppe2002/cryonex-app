@@ -6,7 +6,7 @@ end
 _G.__CRYONEX_LUA_ACTIVE = true
 
 local Cryonex = {
-    Version = "1.8.1",
+    Version = "1.8.3",
     State = {
         initialized = false,
         pawns = {},
@@ -128,8 +128,41 @@ local function isValidObj(obj)
     return true
 end
 
+local function detectActivePkg()
+    local pkg = nil
+    pcall(function()
+        local cf = io.open("/proc/self/cmdline", "rb")
+        if cf then
+            local raw = cf:read(128)
+            cf:close()
+            if type(raw) == "string" then
+                pkg = raw:match("^([%w_.]+)")
+            end
+        end
+    end)
+    return pkg
+end
+
 local function detectCfgDir()
     if Cryonex.State.cfgDir then return Cryonex.State.cfgDir end
+    local activePkg = detectActivePkg()
+    if activePkg and activePkg ~= "" then
+        local exactBase = "/storage/emulated/0/Android/data/" .. activePkg
+            .. "/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/Paks/puffer_temp/"
+        local f = io.open(exactBase .. "1.lua", "rb")
+        if f then
+            f:close()
+            Cryonex.State.cfgDir = exactBase
+            return exactBase
+        end
+        local w = io.open(exactBase .. "cryonex_lua_probe.tmp", "wb")
+        if w then
+            w:close()
+            os.remove(exactBase .. "cryonex_lua_probe.tmp")
+            Cryonex.State.cfgDir = exactBase
+            return exactBase
+        end
+    end
     for _, base in ipairs(PAK_BASES) do
         local f = io.open(base .. "1.lua", "rb")
         if f then
@@ -818,7 +851,7 @@ function Cryonex.ApplyOutfitUnlocker()
 end
 
 local CRYONEX_LOC_STRINGS = {
-    [999000] = "CRYONEX v1.8.1",
+    [999000] = "CRYONEX v1.8.3",
     [999001] = "CRYONEX ESP",
     [999002] = "AIM & MAGIC",
     [999003] = "RECOIL & SPEED",
