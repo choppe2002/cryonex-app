@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 """
-Cryonex V1.6 Auth & Subscription Server + PC Admin Panel
+CryonexApp/auth-server/server.py
+Cryonex v1.8.5 Key-Based Auth Server & Admin Panel
 Zero external dependencies (Python 3 stdlib only: http.server, sqlite3, hmac, hashlib, secrets).
+- Built-in Free Key: CX-FREE2026-PV47 (always active, multi-device, toggleable by admin)
+- Paid Keys: Admin-generated with custom valid-until expiry date, per-key disable/enable, global pause, device lock
+- Admin Key: Always valid at any time (bypasses expiry, device lock, and pause toggles)
+- Zero email/OTP system, zero live user watching/telemetry
 """
 import base64
+import datetime
 import hashlib
 import hmac
 import json
@@ -18,7 +24,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -27,21 +32,17 @@ DB_PATH = os.environ.get("CRYONEX_DB_PATH", "/data/cryonex.db")
 HOST = os.environ.get("CRYONEX_HOST", "0.0.0.0")
 PORT = int(os.environ.get("SERVER_PORT", os.environ.get("PORT", os.environ.get("CRYONEX_PORT", "8787"))))
 ADMIN_PASSWORD = os.environ.get("CRYONEX_ADMIN_PASS", "").strip()
-TRIAL_DAYS = 7
 
-# Email OTP Verification — supports Resend + Brevo with automatic failover
-RESEND_API_KEY = os.environ.get("RESEND_API_KEY", "").strip()
-RESEND_FROM_EMAIL = os.environ.get("RESEND_FROM_EMAIL", "Cryonex Auth <onboarding@resend.dev>").strip()
-BREVO_API_KEY = os.environ.get("BREVO_API_KEY", "").strip()
-BREVO_FROM_EMAIL = os.environ.get("BREVO_FROM_EMAIL", "").strip()
-OTP_PROVIDER = os.environ.get("CRYONEX_OTP_PROVIDER", "resend").strip().lower()  # "resend" or "brevo"
-OTP_TTL_SECONDS = int(os.environ.get("CRYONEX_OTP_TTL", "600"))
-OTP_COOLDOWN_SECONDS = int(os.environ.get("CRYONEX_OTP_COOLDOWN", "60"))
-OTP_MAX_ATTEMPTS = 5
+# Key System Constants
+FREE_KEY_CODE = "CX-FREE2026-PV47"
+ENV_ADMIN_KEY = os.environ.get("CRYONEX_ADMIN_KEY", "").strip().upper()
+DEFAULT_ADMIN_KEY = ENV_ADMIN_KEY or "CX-ADMIN-2026-MASTER"
+KEY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+KEY_RE = re.compile(r"^[A-Z0-9][A-Z0-9_\-]{3,63}$")
 
 # Automatic Private GitHub Repo DB Backup + Auto-Restore on Empty DB Boot
 GITHUB_BACKUP_TOKEN = os.environ.get("GITHUB_BACKUP_TOKEN", "").strip()
-GITHUB_BACKUP_REPO = os.environ.get("GITHUB_BACKUP_REPO", "").strip()  # e.g. "choppe2002/cryonex-backups"
+GITHUB_BACKUP_REPO = os.environ.get("GITHUB_BACKUP_REPO", "").strip()
 GITHUB_BACKUP_PATH = os.environ.get("GITHUB_BACKUP_PATH", "cryonex_backup.json").strip().lstrip("/") or "cryonex_backup.json"
 GITHUB_BACKUP_BRANCH = os.environ.get("GITHUB_BACKUP_BRANCH", "main").strip() or "main"
 GITHUB_BACKUP_COOLDOWN = int(os.environ.get("CRYONEX_BACKUP_COOLDOWN", "20"))
@@ -49,58 +50,24 @@ _GH_BACKUP_LOCK = threading.Lock()
 _LAST_GH_BACKUP_TS = 0
 _GH_BACKUP_DEFERRED = False
 
-
-def otp_enabled() -> bool:
-    return bool(RESEND_API_KEY or BREVO_API_KEY)
-
-
-def github_backup_enabled() -> bool:
-    return bool(GITHUB_BACKUP_TOKEN and GITHUB_BACKUP_REPO and "/" in GITHUB_BACKUP_REPO)
-
-
-def parse_sender_name_email(raw: str) -> tuple:
-    s = (raw or "").strip()
-    m = re.match(r"^(.*?)<([^<>@\s]+@[^<>@\s]+)>$", s)
-    if m:
-        name = m.group(1).strip().strip('"') or "Cryonex Auth"
-        return name, m.group(2).strip()
-    if "@" in s:
-        return "Cryonex Auth", s
-    return "Cryonex Auth", "noreply@digispot.web.id"
-
-DEFAULT_ALLOWED_DOMAINS = {
-    "gmail.com", "googlemail.com",
-    "outlook.com", "hotmail.com", "live.com", "msn.com",
-    "yahoo.com", "ymail.com", "rocketmail.com",
-    "icloud.com", "me.com", "mac.com",
-    "proton.me", "protonmail.com",
-    "zoho.com", "gmx.com", "mail.com", "yandex.com",
-}
-_ENV_DOMAINS = os.environ.get("CRYONEX_ALLOWED_DOMAINS", "").strip()
-if _ENV_DOMAINS == "*":
-    ALLOWED_EMAIL_DOMAINS = {"*"}
-elif _ENV_DOMAINS:
-    ALLOWED_EMAIL_DOMAINS = {d.strip().lower() for d in _ENV_DOMAINS.split(",") if d.strip()}
-else:
-    ALLOWED_EMAIL_DOMAINS = DEFAULT_ALLOWED_DOMAINS
-
-# Provided via encrypted environment variable (must match CryonexApp/jni/auth_config.h)
+# Provided via environment variable (must match CryonexApp/jni/auth_config.h)
 _HMAC_HEX = os.environ.get("CRYONEX_HMAC_SECRET", "").strip()
 HMAC_KEY = bytes.fromhex(_HMAC_HEX) if len(_HMAC_HEX) == 64 else b""
 
-# Optional asymmetric Ed25519 signing seed (64 hex chars = 32-byte RFC 8032 private seed).
-# When configured, v1.6.23+ clients receive unforgeable Ed25519 tokens (`ed2:<b64url>`);
-# legacy clients automatically continue receiving HMAC-SHA256 tokens during OTA rollout.
+# Optional asymmetric Ed25519 signing seed (64 hex chars = 32-byte RFC 8032 private seed)
 _ED25519_HEX = os.environ.get("CRYONEX_ED25519_PRIV", "").strip()
 ED25519_SEED = bytes.fromhex(_ED25519_HEX) if len(_ED25519_HEX) == 64 else b""
 
-EMAIL_RE = re.compile(r"^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$")
 DB_LOCK = threading.Lock()
 ADMIN_TOKENS = {}  # token -> expiry_epoch
 ADMIN_AUTH_LOCK = threading.Lock()
 ADMIN_LOGIN_ATTEMPTS = {}  # client_ip -> list[failure_epoch]
 ADMIN_LOGIN_MAX_FAILS = 5
 ADMIN_LOGIN_WINDOW_SEC = 900  # 15 minutes
+
+
+def github_backup_enabled() -> bool:
+    return bool(GITHUB_BACKUP_TOKEN and GITHUB_BACKUP_REPO and "/" in GITHUB_BACKUP_REPO)
 
 
 # ------------------------------------------------------------------
@@ -196,6 +163,7 @@ DEFAULT_APP_CONFIG = {
     "game_tw": True,
 }
 
+KEY_SETTINGS_KEYS = ("free_key_enabled", "paid_keys_enabled", "admin_key")
 SHIELD_RULES_SETTING_KEY = "shield_rules_json"
 
 DEFAULT_SHIELD_RULES = {
@@ -243,39 +211,25 @@ def init_db() -> None:
     db_dir = os.path.dirname(os.path.abspath(DB_PATH))
     if db_dir:
         os.makedirs(db_dir, exist_ok=True)
+    ts = now_epoch()
     with DB_LOCK:
         conn = get_db()
         try:
             conn.executescript(
                 """
-                CREATE TABLE IF NOT EXISTS users (
+                CREATE TABLE IF NOT EXISTS license_keys (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    email TEXT UNIQUE NOT NULL,
-                    password_hash TEXT NOT NULL DEFAULT '',
-                    salt TEXT NOT NULL DEFAULT '',
-                    device_id TEXT NOT NULL DEFAULT '',
-                    plan TEXT NOT NULL DEFAULT 'none',
+                    key_code TEXT UNIQUE NOT NULL,
+                    key_type TEXT NOT NULL DEFAULT 'paid',
                     expires_at INTEGER NOT NULL DEFAULT 0,
-                    banned INTEGER NOT NULL DEFAULT 0,
+                    disabled INTEGER NOT NULL DEFAULT 0,
+                    device_lock INTEGER NOT NULL DEFAULT 1,
+                    device_id TEXT NOT NULL DEFAULT '',
                     session_key TEXT NOT NULL DEFAULT '',
                     app_version TEXT NOT NULL DEFAULT '',
                     created_at INTEGER NOT NULL,
-                    last_seen INTEGER NOT NULL DEFAULT 0,
-                    notes TEXT NOT NULL DEFAULT '',
-                    exec_mode TEXT NOT NULL DEFAULT '',
-                    game_client TEXT NOT NULL DEFAULT '',
-                    play_state TEXT NOT NULL DEFAULT 'offline',
-                    last_heartbeat INTEGER NOT NULL DEFAULT 0,
-                    matches_played INTEGER NOT NULL DEFAULT 0,
-                    shield_active INTEGER NOT NULL DEFAULT 0,
-                    shield_blocked INTEGER NOT NULL DEFAULT 0,
-                    live_players INTEGER NOT NULL DEFAULT 0
-                );
-
-                CREATE TABLE IF NOT EXISTS used_trial_devices (
-                    device_id TEXT PRIMARY KEY,
-                    first_email TEXT NOT NULL,
-                    claimed_at INTEGER NOT NULL
+                    last_used INTEGER NOT NULL DEFAULT 0,
+                    notes TEXT NOT NULL DEFAULT ''
                 );
 
                 CREATE TABLE IF NOT EXISTS audit_logs (
@@ -287,329 +241,85 @@ def init_db() -> None:
                     detail TEXT NOT NULL DEFAULT ''
                 );
 
-                CREATE TABLE IF NOT EXISTS email_otps (
-                    email TEXT PRIMARY KEY,
-                    code_hash TEXT NOT NULL,
-                    device_id TEXT NOT NULL,
-                    expires_at INTEGER NOT NULL,
-                    sent_at INTEGER NOT NULL,
-                    attempts INTEGER NOT NULL DEFAULT 0
-                );
-
                 CREATE TABLE IF NOT EXISTS app_settings (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL,
                     updated_at INTEGER NOT NULL DEFAULT 0
                 );
 
-                CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
-                CREATE INDEX IF NOT EXISTS idx_users_device ON users(device_id);
-                CREATE INDEX IF NOT EXISTS idx_otps_device ON email_otps(device_id);
+                CREATE INDEX IF NOT EXISTS idx_keys_code ON license_keys(key_code);
+                CREATE INDEX IF NOT EXISTS idx_keys_device ON license_keys(device_id);
                 """
             )
-            # Zero-downtime column migrations for existing SQLite databases
-            existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
-            migrations = [
-                ("exec_mode", "TEXT NOT NULL DEFAULT ''"),
-                ("game_client", "TEXT NOT NULL DEFAULT ''"),
-                ("play_state", "TEXT NOT NULL DEFAULT 'offline'"),
-                ("last_heartbeat", "INTEGER NOT NULL DEFAULT 0"),
-                ("matches_played", "INTEGER NOT NULL DEFAULT 0"),
-                ("shield_active", "INTEGER NOT NULL DEFAULT 0"),
-                ("shield_blocked", "INTEGER NOT NULL DEFAULT 0"),
-                ("live_players", "INTEGER NOT NULL DEFAULT 0"),
+            # Seed default key settings if missing
+            defaults = [
+                ("free_key_enabled", "1"),
+                ("paid_keys_enabled", "1"),
+                ("admin_key", DEFAULT_ADMIN_KEY),
             ]
-            for col_name, col_def in migrations:
-                if col_name not in existing_cols:
-                    conn.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}")
+            for k, v in defaults:
+                conn.execute(
+                    "INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)",
+                    (k, v, ts),
+                )
             conn.commit()
         finally:
             conn.close()
-
-
-def hash_password(password: str, salt_hex: str) -> str:
-    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), 120_000)
-    return dk.hex()
-
-
-def verify_password(password: str, salt_hex: str, stored_hash: str) -> bool:
-    if not salt_hex or not stored_hash:
-        return False
-    calc = hash_password(password, salt_hex)
-    return hmac.compare_digest(calc, stored_hash)
 
 
 def clean_field(s: str, max_len: int) -> str:
     return (s or "").replace("|", "").replace("\r", "").replace("\n", "").strip()[:max_len]
 
 
-def canonicalize_email(email: str) -> str:
-    em = clean_field(email.lower(), 96)
-    if "@" not in em:
-        return em
-    local, domain = em.rsplit("@", 1)
-    if domain in ("gmail.com", "googlemail.com"):
-        domain = "gmail.com"
-        if "+" in local:
-            local = local.split("+", 1)[0]
-        local = local.replace(".", "")
-    return f"{local}@{domain}"
+def normalize_key(raw: str) -> str:
+    return re.sub(r"\s+", "", clean_field(str(raw or ""), 64)).upper()
 
 
-def validate_email_policy(email: str) -> tuple:
-    if not EMAIL_RE.match(email):
-        return False, "Enter a valid email address."
-    local, domain = email.rsplit("@", 1)
-    if "*" not in ALLOWED_EMAIL_DOMAINS and domain not in ALLOWED_EMAIL_DOMAINS:
-        return False, "Use a real email provider (Gmail, Outlook, Yahoo, iCloud, or Proton)."
-    alnum = re.sub(r"[^a-z0-9]", "", local)
-    if len(alnum) < 3 or (len(alnum) >= 4 and len(set(alnum)) <= 2):
-        return False, "Please enter your real email address."
-    return True, ""
+def generate_paid_key_code() -> str:
+    parts = ["".join(secrets.choice(KEY_ALPHABET) for _ in range(4)) for _ in range(3)]
+    return f"CX-{parts[0]}-{parts[1]}-{parts[2]}"
 
 
-def hash_otp(email: str, code: str) -> str:
-    key = HMAC_KEY if HMAC_KEY else b"cryonex-otp-fallback"
-    return hmac.new(key, f"otp:{email.lower()}:{code}".encode("utf-8"), hashlib.sha256).hexdigest()
+def make_stateless_session_key(prefix: str, key_code: str, device_id: str) -> str:
+    mac = hmac.new(
+        HMAC_KEY or b"cryonex-session-key",
+        f"{prefix}:{key_code}:{device_id}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()[:36]
+    return f"{prefix}:{mac}"
 
 
-def format_remaining_human(sec: int) -> str:
-    if sec <= 0:
-        return "expired"
-    days = sec // 86400
-    hrs = (sec % 86400) // 3600
-    mins = (sec % 3600) // 60
-    if days > 0:
-        return f"{days}d {hrs}h left"
-    if hrs > 0:
-        return f"{hrs}h {mins}m left"
-    return f"{max(1, mins)}m left"
+def verify_stateless_session_key(session_key: str, prefix: str, key_code: str, device_id: str) -> bool:
+    if not session_key:
+        return False
+    expected = make_stateless_session_key(prefix, key_code, device_id)
+    return hmac.compare_digest(session_key, expected)
 
 
-def get_device_trial_hint(conn: sqlite3.Connection, device_id: str, ts: int) -> dict:
-    if not device_id or len(device_id) < 8:
-        return {
-            "has_prior_trial": False,
-            "trial_active": False,
-            "hint_email": "",
-            "hint_remaining": "",
-            "hint_message": "",
-        }
-
-    trial_row = conn.execute(
-        "SELECT first_email, claimed_at FROM used_trial_devices WHERE device_id = ?",
-        (device_id,),
-    ).fetchone()
-
-    active_row = None
-    if trial_row is not None:
-        first_user = conn.execute(
-            "SELECT email, plan, expires_at, banned FROM users WHERE email = ?",
-            (trial_row["first_email"],),
-        ).fetchone()
-        if first_user is not None and not first_user["banned"] and int(first_user["expires_at"]) > ts:
-            active_row = first_user
-
-    if active_row is None:
-        other_active = conn.execute(
-            "SELECT email, plan, expires_at, banned FROM users WHERE device_id = ? AND banned = 0 AND expires_at > ? ORDER BY expires_at DESC LIMIT 1",
-            (device_id, ts),
-        ).fetchone()
-        if other_active is not None:
-            active_row = other_active
-
-    if active_row is not None:
-        hint_email = active_row["email"]
-        rem_str = format_remaining_human(int(active_row["expires_at"]) - ts)
-        msg = f"Trial already claimed on this device under {hint_email} ({rem_str}). Sign in with that email."
-        return {
-            "has_prior_trial": True,
-            "trial_active": True,
-            "hint_email": hint_email,
-            "hint_remaining": rem_str,
-            "hint_message": msg,
-        }
-
-    if trial_row is not None:
-        hint_email = trial_row["first_email"]
-        msg = f"Free trial already claimed on this device under {hint_email}. Purchase a plan on Telegram."
-        return {
-            "has_prior_trial": True,
-            "trial_active": False,
-            "hint_email": hint_email,
-            "hint_remaining": "",
-            "hint_message": msg,
-        }
-
-    return {
-        "has_prior_trial": False,
-        "trial_active": False,
-        "hint_email": "",
-        "hint_remaining": "",
-        "hint_message": "",
-    }
+def derive_pak_lease_key() -> bytes:
+    return hashlib.sha256((HMAC_KEY or b"") + b"|cx-pak-lease-v1").digest()
 
 
-def build_otp_email_bodies(code: str) -> tuple:
-    html_body = (
-        "<div style='font-family:Segoe UI,Arial,sans-serif;background:#070a12;color:#f1f5f9;"
-        "padding:28px;border-radius:12px;max-width:460px;margin:auto;border:1px solid #1e2c49;'>"
-        "<h2 style='margin:0 0 8px;color:#38bdf8;letter-spacing:2px;'>CRYONEX</h2>"
-        "<p style='color:#94a3b8;font-size:14px;margin:0 0 20px;'>Use the 6-digit verification code below to complete your account registration:</p>"
-        f"<div style='background:#0e1424;border:1px solid #38bdf8;border-radius:10px;padding:16px;text-align:center;"
-        f"font-size:32px;font-weight:800;letter-spacing:10px;color:#ffffff;'>{code}</div>"
-        "<p style='color:#94a3b8;font-size:12px;margin:18px 0 0;'>This code expires in 10 minutes. If you did not request this, ignore this email.</p>"
-        "</div>"
-    )
-    text_body = f"CRYONEX Verification Code: {code}\n\nThis code expires in 10 minutes."
-    return html_body, text_body
+def sign_pak_lease(game_pkg: str, game_uid: int, expires_at: int) -> str:
+    safe_pkg = re.sub(r"[^a-zA-Z0-9._]", "", str(game_pkg or ""))[:64]
+    uid_int = max(0, int(game_uid or 0))
+    nonce = secrets.token_hex(8)
+    payload = f"cxl1|{safe_pkg}|{uid_int}|{int(expires_at)}|{nonce}"
+    sig = hmac.new(derive_pak_lease_key(), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{payload}|{sig}"
 
 
-def send_otp_via_resend(to_email: str, code: str) -> tuple:
-    if not RESEND_API_KEY:
-        return False, "Resend API key not configured."
-
-    html_body, text_body = build_otp_email_bodies(code)
-    payload = json.dumps(
-        {
-            "from": RESEND_FROM_EMAIL,
-            "to": [to_email],
-            "subject": f"Cryonex Verification Code: {code}",
-            "html": html_body,
-            "text": text_body,
-        }
-    ).encode("utf-8")
-
-    req = urllib.request.Request(
-        "https://api.resend.com/emails",
-        data=payload,
-        method="POST",
-        headers={
-            "Authorization": f"Bearer {RESEND_API_KEY}",
-            "Content-Type": "application/json",
-            "User-Agent": "CryonexAuth/1.6",
-        },
-    )
-    try:
-        ctx = ssl.create_default_context()
-        with urllib.request.urlopen(req, timeout=12, context=ctx) as resp:
-            status = getattr(resp, "status", 200)
-            if 200 <= status < 300:
-                return True, ""
-            return False, f"Resend returned HTTP {status}."
-    except urllib.error.HTTPError as e:
-        err_body = ""
-        try:
-            err_body = e.read().decode("utf-8", errors="replace")[:300]
-        except Exception:
-            pass
-        sys.stderr.write(f"[RESEND ERROR] HTTP {e.code} to={to_email}: {err_body}\n")
-        sys.stderr.flush()
-        if e.code == 403:
-            return False, "Email sender domain not verified on Resend."
-        if e.code == 429:
-            return False, "Resend rate limit reached."
-        return False, "Failed to send verification email via Resend."
-    except Exception as e:
-        sys.stderr.write(f"[RESEND EXCEPTION] to={to_email}: {e}\n")
-        sys.stderr.flush()
-        return False, "Resend temporarily unreachable."
-
-
-def send_otp_via_brevo(to_email: str, code: str) -> tuple:
-    if not BREVO_API_KEY:
-        return False, "Brevo API key not configured."
-
-    html_body, text_body = build_otp_email_bodies(code)
-    sender_name, sender_email = parse_sender_name_email(BREVO_FROM_EMAIL or RESEND_FROM_EMAIL)
-    payload = json.dumps(
-        {
-            "sender": {"name": sender_name, "email": sender_email},
-            "to": [{"email": to_email}],
-            "subject": f"Cryonex Verification Code: {code}",
-            "htmlContent": html_body,
-            "textContent": text_body,
-        }
-    ).encode("utf-8")
-
-    req = urllib.request.Request(
-        "https://api.brevo.com/v3/smtp/email",
-        data=payload,
-        method="POST",
-        headers={
-            "api-key": BREVO_API_KEY,
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "User-Agent": "CryonexAuth/1.6",
-        },
-    )
-    try:
-        ctx = ssl.create_default_context()
-        with urllib.request.urlopen(req, timeout=12, context=ctx) as resp:
-            status = getattr(resp, "status", 200)
-            if 200 <= status < 300:
-                return True, ""
-            return False, f"Brevo returned HTTP {status}."
-    except urllib.error.HTTPError as e:
-        err_body = ""
-        try:
-            err_body = e.read().decode("utf-8", errors="replace")[:300]
-        except Exception:
-            pass
-        sys.stderr.write(f"[BREVO ERROR] HTTP {e.code} to={to_email}: {err_body}\n")
-        sys.stderr.flush()
-        if e.code in (401, 403):
-            return False, "Brevo API key or sender not verified."
-        if e.code == 429:
-            return False, "Brevo rate limit reached."
-        return False, "Failed to send verification email via Brevo."
-    except Exception as e:
-        sys.stderr.write(f"[BREVO EXCEPTION] to={to_email}: {e}\n")
-        sys.stderr.flush()
-        return False, "Brevo temporarily unreachable."
-
-
-def send_otp_email(to_email: str, code: str) -> tuple:
-    """Send 6-digit OTP via primary provider with automatic failover to backup provider."""
-    providers = []
-    if OTP_PROVIDER == "brevo":
-        if BREVO_API_KEY:
-            providers.append(("brevo", send_otp_via_brevo))
-        if RESEND_API_KEY:
-            providers.append(("resend", send_otp_via_resend))
-    else:
-        if RESEND_API_KEY:
-            providers.append(("resend", send_otp_via_resend))
-        if BREVO_API_KEY:
-            providers.append(("brevo", send_otp_via_brevo))
-
-    if not providers:
-        return False, "OTP service not configured on server.", ""
-
-    last_err = "Failed to send verification email."
-    for pname, fn in providers:
-        ok, err = fn(to_email, code)
-        if ok:
-            return True, "", pname
-        last_err = err
-        sys.stderr.write(f"[OTP FAILOVER] provider={pname} failed for {to_email}: {err}\n")
-        sys.stderr.flush()
-    return False, last_err, ""
-
-
-def sign_token(email: str, device_id: str, plan: str, expires_at: int, server_now: int, prefer_ed25519: bool = False) -> str:
+def sign_token(subject: str, device_id: str, plan: str, expires_at: int, server_now: int, prefer_ed25519: bool = False) -> str:
     """
     Matches CryonexApp/jni/auth_crypto.h VerifySignedToken() byte-for-byte:
-      - Ed25519 (when CRYONEX_ED25519_PRIV is set & client requests ed25519):
-          email|deviceId|plan|expiresAt|serverNow|nonce|ed2:<86-char-b64url>
-      - Legacy HMAC-SHA256 fallback:
-          email|deviceId|plan|expiresAt|serverNow|nonce|hmacHex64
+      - Ed25519: subject|deviceId|plan|expiresAt|serverNow|nonce|ed2:<86-char-b64url>
+      - Legacy:  subject|deviceId|plan|expiresAt|serverNow|nonce|hmacHex64
     """
-    em = clean_field(email.lower(), 64)
+    sub = clean_field(subject.lower(), 64)
     dev = clean_field(device_id, 64)
-    pl = clean_field(plan, 20) or "pro"
-    nonce = secrets.token_hex(6)  # 12 hex chars
-    payload = f"{em}|{dev}|{pl}|{int(expires_at)}|{int(server_now)}|{nonce}"
+    pl = clean_field(plan, 20) or "PAID"
+    nonce = secrets.token_hex(6)
+    payload = f"{sub}|{dev}|{pl}|{int(expires_at)}|{int(server_now)}|{nonce}"
     if prefer_ed25519 and len(ED25519_SEED) == 32:
         raw_sig = ed25519_sign(ED25519_SEED, payload.encode("utf-8"))
         b64_sig = base64.urlsafe_b64encode(raw_sig).decode("ascii").rstrip("=")
@@ -618,10 +328,58 @@ def sign_token(email: str, device_id: str, plan: str, expires_at: int, server_no
     return f"{payload}|{sig}"
 
 
-def log_audit(conn: sqlite3.Connection, actor: str, action: str, target_email: str = "", detail: str = "") -> None:
+def parse_valid_until(body: dict, ts: int) -> tuple:
+    """
+    Parses expiry timestamp from either:
+      - `expires_at` (epoch seconds)
+      - `valid_date` ("YYYY-MM-DD" -> end of that day UTC 23:59:59, or "YYYY-MM-DDTHH:MM")
+      - `days` (float days from now)
+    Returns (ok, expires_at_int, err_msg).
+    """
+    if body.get("expires_at") is not None and str(body.get("expires_at")).strip() != "":
+        try:
+            exp = int(float(body["expires_at"]))
+            if exp <= ts:
+                return False, 0, "Expiry date must be in the future."
+            if exp > ts + 3650 * 86400:
+                return False, 0, "Expiry date cannot exceed 10 years."
+            return True, exp, ""
+        except (TypeError, ValueError):
+            return False, 0, "Invalid expires_at timestamp."
+
+    valid_date = str(body.get("valid_date", "") or "").strip()
+    if valid_date:
+        try:
+            if "T" in valid_date:
+                fmt = "%Y-%m-%dT%H:%M:%S" if valid_date.count(":") >= 2 else "%Y-%m-%dT%H:%M"
+                dt = datetime.datetime.strptime(valid_date[:19], fmt)
+                dt = dt.replace(tzinfo=datetime.timezone.utc)
+            else:
+                dt = datetime.datetime.strptime(valid_date[:10], "%Y-%m-%d").replace(
+                    hour=23, minute=59, second=59, tzinfo=datetime.timezone.utc
+                )
+            exp = int(dt.timestamp())
+            if exp <= ts:
+                return False, 0, "Selected valid date must be in the future."
+            if exp > ts + 3650 * 86400:
+                return False, 0, "Selected valid date cannot exceed 10 years."
+            return True, exp, ""
+        except ValueError:
+            return False, 0, "Invalid valid_date format (expected YYYY-MM-DD or YYYY-MM-DDTHH:MM)."
+
+    try:
+        days = float(body.get("days", 0) or 0)
+    except (TypeError, ValueError):
+        days = 0.0
+    if days <= 0 or days > 3650:
+        return False, 0, "Select a valid expiry date (or days between 1 and 3650)."
+    return True, ts + int(days * 86400), ""
+
+
+def log_audit(conn: sqlite3.Connection, actor: str, action: str, target_key: str = "", detail: str = "") -> None:
     conn.execute(
         "INSERT INTO audit_logs (ts, actor, action, target_email, detail) VALUES (?, ?, ?, ?, ?)",
-        (now_epoch(), actor, action, target_email, detail[:250]),
+        (now_epoch(), actor, action, target_key[:96], detail[:250]),
     )
 
 
@@ -633,6 +391,49 @@ def get_app_config(conn: sqlite3.Connection) -> dict:
         if k in cfg:
             cfg[k] = str(r["value"]).strip().lower() in ("1", "true", "yes", "on")
     return cfg
+
+
+def get_key_settings(conn: sqlite3.Connection) -> dict:
+    res = {
+        "free_key_code": FREE_KEY_CODE,
+        "free_key_enabled": True,
+        "paid_keys_enabled": True,
+        "admin_key": DEFAULT_ADMIN_KEY,
+    }
+    rows = conn.execute(
+        "SELECT key, value FROM app_settings WHERE key IN ('free_key_enabled', 'paid_keys_enabled', 'admin_key')"
+    ).fetchall()
+    for r in rows:
+        k = r["key"]
+        if k == "free_key_enabled":
+            res["free_key_enabled"] = str(r["value"]).strip().lower() in ("1", "true", "yes", "on")
+        elif k == "paid_keys_enabled":
+            res["paid_keys_enabled"] = str(r["value"]).strip().lower() in ("1", "true", "yes", "on")
+        elif k == "admin_key":
+            v = normalize_key(r["value"])
+            if v:
+                res["admin_key"] = v
+    return res
+
+
+def is_admin_key_match(key_code: str, ks: dict) -> bool:
+    if not key_code:
+        return False
+    db_adm = normalize_key(ks.get("admin_key", ""))
+    if db_adm and hmac.compare_digest(key_code, db_adm):
+        return True
+    if ENV_ADMIN_KEY and hmac.compare_digest(key_code, ENV_ADMIN_KEY):
+        return True
+    return False
+
+
+def compute_key_status(row: sqlite3.Row, ts: int) -> str:
+    if int(row["disabled"] or 0):
+        return "disabled"
+    exp = int(row["expires_at"] or 0)
+    if exp > 0 and exp <= ts:
+        return "expired"
+    return "active"
 
 
 def sanitize_shield_rules(raw: dict, base_version: int = 1) -> dict:
@@ -653,8 +454,7 @@ def sanitize_shield_rules(raw: dict, base_version: int = 1) -> dict:
         except (TypeError, ValueError):
             pass
     if isinstance(raw.get("domains"), list):
-        doms = []
-        seen = set()
+        doms, seen = [], set()
         for d in raw["domains"]:
             s = re.sub(r"[^a-zA-Z0-9._-]", "", str(d or "").strip().lower())
             if len(s) >= 4 and "." in s and s not in seen:
@@ -662,8 +462,7 @@ def sanitize_shield_rules(raw: dict, base_version: int = 1) -> dict:
                 doms.append(s[:128])
         res["domains"] = doms[:64]
     if isinstance(raw.get("ips"), list):
-        ips = []
-        seen = set()
+        ips, seen = [], set()
         for ip in raw["ips"]:
             s = re.sub(r"[^0-9a-fA-F.:/]", "", str(ip or "").strip())
             if s and len(s) <= 64 and s not in seen:
@@ -672,8 +471,7 @@ def sanitize_shield_rules(raw: dict, base_version: int = 1) -> dict:
         res["ips"] = ips[:64]
     for key in ("deny_tcp_ports", "deny_udp_ports"):
         if isinstance(raw.get(key), list):
-            ports = []
-            seen = set()
+            ports, seen = [], set()
             for p in raw[key]:
                 try:
                     pi = int(p)
@@ -684,8 +482,7 @@ def sanitize_shield_rules(raw: dict, base_version: int = 1) -> dict:
                     ports.append(pi)
             res[key] = ports[:64]
     if isinstance(raw.get("lua_packets"), list):
-        pkts = []
-        seen = set()
+        pkts, seen = [], set()
         for pk in raw["lua_packets"]:
             s = re.sub(r"[^a-zA-Z0-9_.-]", "", str(pk or "").strip())
             if s and s.lower() not in seen:
@@ -717,51 +514,39 @@ def build_backup_snapshot() -> dict:
     with DB_LOCK:
         conn = get_db()
         try:
-            users = [dict(r) for r in conn.execute("SELECT * FROM users ORDER BY id ASC").fetchall()]
-            trials = [dict(r) for r in conn.execute("SELECT * FROM used_trial_devices ORDER BY claimed_at ASC").fetchall()]
+            keys = [dict(r) for r in conn.execute("SELECT * FROM license_keys ORDER BY id ASC").fetchall()]
             settings = [dict(r) for r in conn.execute("SELECT * FROM app_settings ORDER BY key ASC").fetchall()]
         finally:
             conn.close()
 
-    active_paid = 0
-    active_trial = 0
-    for u in users:
-        st = compute_user_status(u, ts)
-        if st == "active":
-            active_paid += 1
-        elif st == "trial":
-            active_trial += 1
-
+    active_paid = sum(1 for k in keys if compute_key_status(k, ts) == "active")
+    disabled_paid = sum(1 for k in keys if int(k.get("disabled") or 0))
     return {
         "ok": True,
-        "format": "cryonex-backup-v1",
+        "format": "cryonex-backup-v2",
         "exported_at": ts,
         "summary": {
-            "total_users": len(users),
-            "active_paid": active_paid,
-            "active_trial": active_trial,
-            "trial_devices": len(trials),
+            "total_keys": len(keys),
+            "active_keys": active_paid,
+            "disabled_keys": disabled_paid,
             "app_settings": len(settings),
         },
-        "users": users,
-        "used_trial_devices": trials,
+        "license_keys": keys,
         "app_settings": settings,
     }
 
 
 def restore_backup_snapshot(payload: dict, mode: str = "merge") -> tuple:
-    if not isinstance(payload, dict) or payload.get("format") != "cryonex-backup-v1":
-        return False, "Invalid backup file (expected cryonex-backup-v1 JSON).", {}
+    if not isinstance(payload, dict) or payload.get("format") not in ("cryonex-backup-v2", "cryonex-backup-v1"):
+        return False, "Invalid backup file (expected cryonex-backup-v2 JSON).", {}
 
-    users = payload.get("users")
-    trials = payload.get("used_trial_devices", [])
+    keys = payload.get("license_keys", [])
     settings = payload.get("app_settings", [])
-    if not isinstance(users, list) or not isinstance(trials, list) or not isinstance(settings, list):
+    if not isinstance(keys, list) or not isinstance(settings, list):
         return False, "Backup file structure is corrupted.", {}
 
     replace_all = (mode == "replace")
-    restored_users = 0
-    restored_trials = 0
+    restored_keys = 0
     restored_settings = 0
     ts = now_epoch()
 
@@ -770,78 +555,50 @@ def restore_backup_snapshot(payload: dict, mode: str = "merge") -> tuple:
         try:
             conn.execute("BEGIN IMMEDIATE")
             if replace_all:
-                conn.execute("DELETE FROM users")
-                conn.execute("DELETE FROM used_trial_devices")
+                conn.execute("DELETE FROM license_keys")
                 conn.execute("DELETE FROM app_settings")
 
-            for u in users:
-                if not isinstance(u, dict):
+            for k in keys:
+                if not isinstance(k, dict):
                     continue
-                email = clean_field(str(u.get("email", "")).lower(), 96)
-                if not email or "@" not in email:
+                code = normalize_key(str(k.get("key_code", "")))
+                if not code or not KEY_RE.match(code):
                     continue
                 conn.execute(
-                    """INSERT INTO users (email, password_hash, salt, device_id, plan, expires_at,
-                       banned, session_key, app_version, created_at, last_seen, notes,
-                       exec_mode, game_client, matches_played)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                       ON CONFLICT(email) DO UPDATE SET
-                           password_hash = excluded.password_hash,
-                           salt = excluded.salt,
-                           device_id = excluded.device_id,
-                           plan = excluded.plan,
+                    """INSERT INTO license_keys (key_code, key_type, expires_at, disabled, device_lock,
+                       device_id, session_key, app_version, created_at, last_used, notes)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(key_code) DO UPDATE SET
+                           key_type = excluded.key_type,
                            expires_at = excluded.expires_at,
-                           banned = excluded.banned,
+                           disabled = excluded.disabled,
+                           device_lock = excluded.device_lock,
+                           device_id = excluded.device_id,
                            session_key = excluded.session_key,
                            app_version = excluded.app_version,
-                           created_at = excluded.created_at,
-                           last_seen = excluded.last_seen,
-                           notes = excluded.notes,
-                           exec_mode = CASE WHEN excluded.exec_mode != '' THEN excluded.exec_mode ELSE users.exec_mode END,
-                           game_client = CASE WHEN excluded.game_client != '' THEN excluded.game_client ELSE users.game_client END,
-                           matches_played = MAX(users.matches_played, excluded.matches_played)""",
+                           last_used = MAX(license_keys.last_used, excluded.last_used),
+                           notes = excluded.notes""",
                     (
-                        email,
-                        str(u.get("password_hash", "")),
-                        str(u.get("salt", "")),
-                        clean_field(str(u.get("device_id", "")), 64),
-                        clean_field(str(u.get("plan", "none")), 20),
-                        int(u.get("expires_at", 0) or 0),
-                        1 if u.get("banned") else 0,
-                        clean_field(str(u.get("session_key", "")), 96),
-                        clean_field(str(u.get("app_version", "")), 16),
-                        int(u.get("created_at", ts) or ts),
-                        int(u.get("last_seen", 0) or 0),
-                        clean_field(str(u.get("notes", "")), 200),
-                        clean_field(str(u.get("exec_mode", "")), 16),
-                        clean_field(str(u.get("game_client", "")), 16),
-                        max(0, int(u.get("matches_played", 0) or 0)),
+                        code,
+                        clean_field(str(k.get("key_type", "paid")), 16) or "paid",
+                        int(k.get("expires_at", 0) or 0),
+                        1 if k.get("disabled") else 0,
+                        1 if k.get("device_lock", 1) else 0,
+                        clean_field(str(k.get("device_id", "")), 64),
+                        clean_field(str(k.get("session_key", "")), 96),
+                        clean_field(str(k.get("app_version", "")), 16),
+                        int(k.get("created_at", ts) or ts),
+                        int(k.get("last_used", 0) or 0),
+                        clean_field(str(k.get("notes", "")), 200),
                     ),
                 )
-                restored_users += 1
-
-            for t in trials:
-                if not isinstance(t, dict):
-                    continue
-                dev = clean_field(str(t.get("device_id", "")), 64)
-                first_em = clean_field(str(t.get("first_email", "")).lower(), 96)
-                if not dev or not first_em:
-                    continue
-                conn.execute(
-                    """INSERT INTO used_trial_devices (device_id, first_email, claimed_at)
-                       VALUES (?, ?, ?)
-                       ON CONFLICT(device_id) DO UPDATE SET
-                           first_email = excluded.first_email,
-                           claimed_at = excluded.claimed_at""",
-                    (dev, first_em, int(t.get("claimed_at", ts) or ts)),
-                )
-                restored_trials += 1
+                restored_keys += 1
 
             for s in settings:
                 if not isinstance(s, dict):
                     continue
-                k = str(s.get("key", "")).strip()
-                if k == SHIELD_RULES_SETTING_KEY:
+                sk = str(s.get("key", "")).strip()
+                if sk == SHIELD_RULES_SETTING_KEY:
                     try:
                         parsed_sr = json.loads(str(s.get("value", "{}")))
                         clean_sr = sanitize_shield_rules(parsed_sr, int(parsed_sr.get("version", 1) or 1))
@@ -849,30 +606,34 @@ def restore_backup_snapshot(payload: dict, mode: str = "merge") -> tuple:
                             """INSERT INTO app_settings (key, value, updated_at)
                                VALUES (?, ?, ?)
                                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at""",
-                            (k, json.dumps(clean_sr), int(s.get("updated_at", ts) or ts)),
+                            (sk, json.dumps(clean_sr), int(s.get("updated_at", ts) or ts)),
                         )
                         restored_settings += 1
                     except Exception:
                         pass
                     continue
-                if k not in DEFAULT_APP_CONFIG:
+                if sk == "admin_key":
+                    ak = normalize_key(str(s.get("value", "")))
+                    if ak and KEY_RE.match(ak):
+                        conn.execute(
+                            """INSERT INTO app_settings (key, value, updated_at)
+                               VALUES (?, ?, ?)
+                               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at""",
+                            (sk, ak, int(s.get("updated_at", ts) or ts)),
+                        )
+                        restored_settings += 1
                     continue
-                v = "1" if str(s.get("value", "0")).strip().lower() in ("1", "true", "yes", "on") else "0"
-                conn.execute(
-                    """INSERT INTO app_settings (key, value, updated_at)
-                       VALUES (?, ?, ?)
-                       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at""",
-                    (k, v, int(s.get("updated_at", ts) or ts)),
-                )
-                restored_settings += 1
+                if sk in DEFAULT_APP_CONFIG or sk in ("free_key_enabled", "paid_keys_enabled"):
+                    v = "1" if str(s.get("value", "0")).strip().lower() in ("1", "true", "yes", "on") else "0"
+                    conn.execute(
+                        """INSERT INTO app_settings (key, value, updated_at)
+                           VALUES (?, ?, ?)
+                           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at""",
+                        (sk, v, int(s.get("updated_at", ts) or ts)),
+                    )
+                    restored_settings += 1
 
-            log_audit(
-                conn,
-                "admin",
-                "RESTORE_BACKUP",
-                "",
-                f"mode={mode} users={restored_users} trials={restored_trials} settings={restored_settings}",
-            )
+            log_audit(conn, "admin", "RESTORE_BACKUP", "", f"mode={mode} keys={restored_keys} settings={restored_settings}")
             conn.commit()
         except Exception as e:
             conn.rollback()
@@ -880,8 +641,8 @@ def restore_backup_snapshot(payload: dict, mode: str = "merge") -> tuple:
         finally:
             conn.close()
 
-    stats = {"users": restored_users, "trial_devices": restored_trials, "app_settings": restored_settings}
-    return True, f"Restored {restored_users} user(s), {restored_trials} device lock(s), {restored_settings} setting(s)!", stats
+    stats = {"keys": restored_keys, "app_settings": restored_settings}
+    return True, f"Restored {restored_keys} key(s) and {restored_settings} setting(s)!", stats
 
 
 def _github_api_headers() -> dict:
@@ -889,7 +650,7 @@ def _github_api_headers() -> dict:
         "Authorization": f"Bearer {GITHUB_BACKUP_TOKEN}",
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "CryonexAuth/1.6.1",
+        "User-Agent": "CryonexAuth/1.8.5",
         "Content-Type": "application/json",
     }
 
@@ -922,17 +683,8 @@ def fetch_github_backup() -> tuple:
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return False, f"No backup file found yet at {GITHUB_BACKUP_REPO}/{GITHUB_BACKUP_PATH}.", {}
-        err_txt = ""
-        try:
-            err_txt = e.read().decode("utf-8", errors="replace")[:200]
-        except Exception:
-            pass
-        sys.stderr.write(f"[GH RESTORE ERROR] HTTP {e.code}: {err_txt}\n")
-        sys.stderr.flush()
-        return False, f"GitHub API error (HTTP {e.code}). Check token permissions & repo name.", {}
+        return False, f"GitHub API error (HTTP {e.code})."
     except Exception as e:
-        sys.stderr.write(f"[GH RESTORE EXCEPTION] {e}\n")
-        sys.stderr.flush()
         return False, f"GitHub restore failed: {e}", {}
 
 
@@ -1006,10 +758,7 @@ def push_github_backup(reason: str = "manual", force: bool = False) -> tuple:
         snap = build_backup_snapshot()
         raw_bytes = json.dumps(snap, indent=2).encode("utf-8")
         s = snap["summary"]
-        commit_msg = (
-            f"Cryonex backup ({reason}): {s['total_users']} users, "
-            f"{s['active_paid']} paid, {s['active_trial']} trials"
-        )
+        commit_msg = f"Cryonex backup ({reason}): {s['total_keys']} keys ({s['active_keys']} active)"
 
         ctx = ssl.create_default_context()
         existing_sha = ""
@@ -1024,17 +773,8 @@ def push_github_backup(reason: str = "manual", force: bool = False) -> tuple:
                 existing_sha = str(meta.get("sha", ""))
         except urllib.error.HTTPError as e:
             if e.code != 404:
-                err_txt = ""
-                try:
-                    err_txt = e.read().decode("utf-8", errors="replace")[:200]
-                except Exception:
-                    pass
-                sys.stderr.write(f"[GH BACKUP GET ERROR] HTTP {e.code}: {err_txt}\n")
-                sys.stderr.flush()
-                return False, f"GitHub API error (HTTP {e.code}). Check token & repo."
+                return False, f"GitHub API error (HTTP {e.code})."
         except Exception as e:
-            sys.stderr.write(f"[GH BACKUP GET EXCEPTION] {e}\n")
-            sys.stderr.flush()
             return False, f"GitHub unreachable: {e}"
 
         put_body = {
@@ -1055,20 +795,11 @@ def push_github_backup(reason: str = "manual", force: bool = False) -> tuple:
             with urllib.request.urlopen(put_req, timeout=15, context=ctx) as resp:
                 if 200 <= getattr(resp, "status", 200) < 300:
                     _LAST_GH_BACKUP_TS = now_epoch()
-                    return True, f"Backed up to GitHub {GITHUB_BACKUP_REPO}/{GITHUB_BACKUP_PATH} ({s['total_users']} users)!"
+                    return True, f"Backed up to GitHub ({s['total_keys']} keys)!"
                 return False, f"GitHub returned HTTP {getattr(resp, 'status', 500)}."
         except urllib.error.HTTPError as e:
-            err_txt = ""
-            try:
-                err_txt = e.read().decode("utf-8", errors="replace")[:200]
-            except Exception:
-                pass
-            sys.stderr.write(f"[GH BACKUP PUT ERROR] HTTP {e.code}: {err_txt}\n")
-            sys.stderr.flush()
-            return False, f"GitHub push failed (HTTP {e.code}). Ensure token has Contents: Read & Write."
+            return False, f"GitHub push failed (HTTP {e.code})."
         except Exception as e:
-            sys.stderr.write(f"[GH BACKUP PUT EXCEPTION] {e}\n")
-            sys.stderr.flush()
             return False, f"GitHub backup failed: {e}"
 
 
@@ -1111,46 +842,19 @@ def auto_restore_from_github_if_empty() -> None:
     with DB_LOCK:
         conn = get_db()
         try:
-            user_cnt = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+            key_cnt = conn.execute("SELECT COUNT(*) FROM license_keys").fetchone()[0]
         finally:
             conn.close()
-    if user_cnt > 0:
+    if key_cnt > 0:
         return
 
-    print(f"  [AUTO-RESTORE] Local DB is empty — checking GitHub {GITHUB_BACKUP_REPO}/{GITHUB_BACKUP_PATH}...")
+    print(f"  [AUTO-RESTORE] Local key DB is empty — checking GitHub {GITHUB_BACKUP_REPO}/{GITHUB_BACKUP_PATH}...")
     ok, msg, snap = fetch_github_backup()
     if not ok:
         print(f"  [AUTO-RESTORE] {msg}")
         return
     r_ok, r_msg, _ = restore_backup_snapshot(snap, mode="merge")
     print(f"  [AUTO-RESTORE] {'SUCCESS: ' if r_ok else 'FAILED: '}{r_msg}")
-
-
-def compute_user_status(row: sqlite3.Row, ts: int) -> str:
-    if row["banned"]:
-        return "banned"
-    if not row["password_hash"]:
-        return "pending" if row["expires_at"] > ts else "expired"
-    if row["expires_at"] > ts:
-        return "trial" if row["plan"] == "trial" else "active"
-    return "expired"
-
-
-def format_plan_label(days: float, custom_label: str = "") -> str:
-    if custom_label:
-        return clean_field(custom_label, 16)
-    d_int = int(round(days))
-    if abs(days - d_int) < 0.01:
-        if d_int == 1:
-            return "1D_PRO"
-        if d_int == 3:
-            return "3D_PRO"
-        if d_int == 7:
-            return "7D_PRO"
-        if d_int == 30:
-            return "30D_PRO"
-        return f"{d_int}D_PRO"
-    return "PRO"
 
 
 def get_lan_ip() -> str:
@@ -1171,7 +875,7 @@ class CryonexHTTPServer(ThreadingHTTPServer):
 
 
 class CryonexHandler(BaseHTTPRequestHandler):
-    server_version = "CryonexAuth/1.6"
+    server_version = "CryonexAuth/1.8.5"
 
     def setup(self) -> None:
         super().setup()
@@ -1274,7 +978,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
             return
 
         if path in ("/health", "/api/health"):
-            self._send_json(200, {"ok": True, "service": "CryonexAuth", "version": "1.6.1", "server_now": now_epoch()})
+            self._send_json(200, {"ok": True, "service": "CryonexAuth", "version": "1.8.5", "server_now": now_epoch()})
             return
 
         if path == "/api/app-config":
@@ -1282,44 +986,38 @@ class CryonexHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/admin/api/app-config":
-            if not self._require_admin():
-                return
-            self._handle_public_app_config()
+            if self._require_admin():
+                self._handle_public_app_config()
             return
 
         if path == "/admin/api/shield-rules":
-            if not self._require_admin():
-                return
-            self._handle_admin_get_shield_rules()
+            if self._require_admin():
+                self._handle_admin_get_shield_rules()
             return
 
         if path == "/admin/api/stats":
-            if not self._require_admin():
-                return
-            self._handle_admin_stats()
+            if self._require_admin():
+                self._handle_admin_stats()
             return
 
-        if path == "/admin/api/users":
-            if not self._require_admin():
-                return
-            qs = parse_qs(parsed.query)
-            q = (qs.get("q", [""])[0] or "").strip().lower()
-            status_filter = (qs.get("status", ["all"])[0] or "all").strip().lower()
-            self._handle_admin_users(q, status_filter)
+        if path == "/admin/api/keys":
+            if self._require_admin():
+                qs = parse_qs(parsed.query)
+                q = (qs.get("q", [""])[0] or "").strip().lower()
+                status_filter = (qs.get("status", ["all"])[0] or "all").strip().lower()
+                self._handle_admin_keys(q, status_filter)
             return
 
         if path == "/admin/api/logs":
-            if not self._require_admin():
-                return
-            self._handle_admin_logs()
+            if self._require_admin():
+                self._handle_admin_logs()
             return
 
         if path == "/admin/api/backup":
-            if not self._require_admin():
-                return
-            qs = parse_qs(parsed.query)
-            as_download = (qs.get("download", ["0"])[0] == "1")
-            self._handle_admin_backup(as_download)
+            if self._require_admin():
+                qs = parse_qs(parsed.query)
+                as_download = (qs.get("download", ["0"])[0] == "1")
+                self._handle_admin_backup(as_download)
             return
 
         self._send_json(404, {"ok": False, "message": "Not found"})
@@ -1339,37 +1037,34 @@ class CryonexHandler(BaseHTTPRequestHandler):
         max_len = 8 * 1024 * 1024 if path == "/admin/api/restore" else 65536
         body = self._read_json(max_bytes=max_len)
 
-        if path == "/api/device-status":
-            self._handle_device_status(body)
-        elif path == "/api/send-otp":
-            self._handle_send_otp(body)
-        elif path == "/api/register":
-            self._handle_register(body)
-        elif path == "/api/login":
-            self._handle_login(body)
+        if path in ("/api/key-login", "/api/login"):
+            self._handle_key_login(body)
         elif path == "/api/verify":
             self._handle_verify(body)
-        elif path == "/api/heartbeat":
-            self._handle_heartbeat(body)
+        elif path == "/api/pak-lease":
+            self._handle_pak_lease(body)
         elif path == "/api/submit-offsets":
             self._handle_submit_offsets(body)
         elif path == "/admin/api/login":
             self._handle_admin_login(body)
-        elif path == "/admin/api/grant":
+        elif path == "/admin/api/keys/create":
             if self._require_admin():
-                self._handle_admin_grant(body)
-        elif path == "/admin/api/revoke":
+                self._handle_admin_create_key(body)
+        elif path == "/admin/api/keys/toggle":
             if self._require_admin():
-                self._handle_admin_revoke(body)
-        elif path == "/admin/api/ban":
+                self._handle_admin_toggle_key(body)
+        elif path == "/admin/api/keys/update-expiry":
             if self._require_admin():
-                self._handle_admin_ban(body)
-        elif path == "/admin/api/reset-device":
+                self._handle_admin_update_expiry(body)
+        elif path == "/admin/api/keys/reset-device":
             if self._require_admin():
                 self._handle_admin_reset_device(body)
-        elif path == "/admin/api/delete-user":
+        elif path == "/admin/api/keys/delete":
             if self._require_admin():
-                self._handle_admin_delete_user(body)
+                self._handle_admin_delete_key(body)
+        elif path == "/admin/api/key-settings":
+            if self._require_admin():
+                self._handle_admin_key_settings(body)
         elif path == "/admin/api/app-config":
             if self._require_admin():
                 self._handle_admin_update_app_config(body)
@@ -1389,7 +1084,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"ok": False, "message": "Endpoint not found"})
 
     # ------------------------------------------------------------------
-    # Client Auth Endpoints
+    # Client Key-Auth Endpoints
     # ------------------------------------------------------------------
     def _handle_public_app_config(self) -> None:
         ts = now_epoch()
@@ -1402,662 +1097,189 @@ class CryonexHandler(BaseHTTPRequestHandler):
                 conn.close()
         self._send_json(200, {"ok": True, "config": cfg, "shield_rules": shield_rules, "server_now": ts})
 
-    def _handle_heartbeat(self, body: dict) -> None:
-        email = clean_field(str(body.get("email", "")).lower(), 96)
-        session_key = clean_field(str(body.get("session_key", "")), 96)
-        if not email or not session_key:
-            self._send_json(401, {"ok": False, "message": "Invalid session."})
-            return
-
-        app_ver = clean_field(str(body.get("app_version", "")), 16)
-        raw_mode = clean_field(str(body.get("exec_mode", "")).upper(), 16)
-        exec_mode = "ROOT" if raw_mode == "ROOT" else ("NON-ROOT" if raw_mode in ("NON-ROOT", "NONROOT", "VM") else "")
-        game_client = clean_field(str(body.get("game_client", "")), 16)
-        raw_state = clean_field(str(body.get("play_state", "idle")).lower(), 16)
-        play_state = raw_state if raw_state in ("in_match", "lobby", "idle", "offline") else "idle"
-        try:
-            match_delta = max(0, min(1, int(body.get("match_delta", 0) or 0)))
-        except (TypeError, ValueError):
-            match_delta = 0
-        shield_active = 1 if body.get("shield_active") else 0
-        try:
-            shield_blocked = max(0, int(body.get("shield_blocked", 0) or 0))
-        except (TypeError, ValueError):
-            shield_blocked = 0
-        try:
-            live_players = max(0, min(200, int(body.get("live_players", 0) or 0)))
-        except (TypeError, ValueError):
-            live_players = 0
-
-        ts = now_epoch()
-        hb_ts = 0 if play_state == "offline" else ts
-
-        with DB_LOCK:
-            conn = get_db()
-            try:
-                user = conn.execute(
-                    "SELECT id, session_key, banned FROM users WHERE email = ?", (email,)
-                ).fetchone()
-                if user is None or not user["session_key"] or not hmac.compare_digest(user["session_key"], session_key):
-                    self._send_json(401, {"ok": False, "message": "Session expired."})
-                    return
-                if user["banned"]:
-                    self._send_json(403, {"ok": False, "banned": True, "message": "Account suspended."})
-                    return
-
-                conn.execute(
-                    """UPDATE users SET
-                           app_version = CASE WHEN ? != '' THEN ? ELSE app_version END,
-                           exec_mode = CASE WHEN ? != '' THEN ? ELSE exec_mode END,
-                           game_client = CASE WHEN ? != '' THEN ? ELSE game_client END,
-                           play_state = ?,
-                           last_heartbeat = ?,
-                           last_seen = ?,
-                           matches_played = matches_played + ?,
-                           shield_active = ?,
-                           shield_blocked = ?,
-                           live_players = ?
-                       WHERE id = ?""",
-                    (
-                        app_ver, app_ver,
-                        exec_mode, exec_mode,
-                        game_client, game_client,
-                        play_state, hb_ts, ts, match_delta,
-                        shield_active, shield_blocked, live_players,
-                        user["id"],
-                    ),
-                )
-                conn.commit()
-            finally:
-                conn.close()
-
-        self._send_json(200, {"ok": True, "server_now": ts})
-
-    def _handle_submit_offsets(self, body: dict) -> None:
-        email = canonicalize_email(clean_field(str(body.get("email", "")), 96))
-        session_key = str(body.get("session_key", "")).strip()
-        device_id = str(body.get("device_id", "")).strip()
-        if not email or not session_key:
-            self._send_json(401, {"ok": False, "message": "Sign in required to upload offsets."})
-            return
-
-        with DB_LOCK:
-            conn = get_db()
-            try:
-                user = conn.execute(
-                    "SELECT email, session_key, banned FROM users WHERE email = ?", (email,)
-                ).fetchone()
-            finally:
-                conn.close()
-
-        if not user or user["banned"] or not hmac.compare_digest(str(user["session_key"] or ""), session_key):
-            self._send_json(401, {"ok": False, "message": "Invalid or expired session."})
-            return
-
-        pkg = str(body.get("package_name", "")).strip()[:64]
-        game_ver = str(body.get("game_version", "")).strip()[:32]
-        abi = str(body.get("abi", "")).strip()[:32]
-        ge = str(body.get("gengine", "")).strip()[:32]
-        go = str(body.get("gobjects", "")).strip()[:32]
-        gn = str(body.get("gnames", "")).strip()[:32]
-        lua_rvas = str(body.get("lua_rvas", "")).strip()[:4096]
-        raw_report = str(body.get("raw_report", "")).strip()[:16384]
-
-        if not pkg:
-            self._send_json(400, {"ok": False, "message": "Missing package_name."})
-            return
-
-        payload = {
-            "package_name": pkg,
-            "game_version": game_ver,
-            "abi": abi,
-            "gengine": ge,
-            "gobjects": go,
-            "gnames": gn,
-            "lua_rvas": lua_rvas,
-            "submitted_by": email,
-            "device_id": device_id[:32],
-            "submitted_at": now_epoch(),
-            "submitted_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "raw_report": raw_report,
-        }
-        ok, msg = push_github_offset_dump(pkg, game_ver or "unknown", payload)
-        with DB_LOCK:
-            conn = get_db()
-            try:
-                log_audit(conn, "client", "SUBMIT_OFFSETS", email, f"pkg={pkg} ver={game_ver} ok={ok} ip={self._client_ip()}")
-                conn.commit()
-            finally:
-                conn.close()
-        self._send_json(200 if ok else 502, {"ok": ok, "message": msg})
-
-    def _handle_device_status(self, body: dict) -> None:
+    def _handle_key_login(self, body: dict) -> None:
+        raw_key = body.get("license_key") or body.get("key") or body.get("email") or ""
+        key_code = normalize_key(str(raw_key))
         device_id = clean_field(str(body.get("device_id", "")), 64)
         legacy_device_id = clean_field(str(body.get("legacy_device_id", "")), 64)
+        app_ver = clean_field(str(body.get("app_version", "")), 16)
+        prefer_ed25519 = str(body.get("token_alg", "")).strip().lower() == "ed25519"
+
+        if not key_code or len(device_id) < 8:
+            self._send_json(400, {"ok": False, "message": "Enter a valid license key."})
+            return
+
         ts = now_epoch()
         with DB_LOCK:
             conn = get_db()
             try:
-                hint = get_device_trial_hint(conn, device_id, ts)
-                if not hint["has_prior_trial"] and legacy_device_id and len(legacy_device_id) >= 8 and legacy_device_id != device_id:
-                    leg_hint = get_device_trial_hint(conn, legacy_device_id, ts)
-                    if leg_hint["has_prior_trial"]:
-                        hint = leg_hint
+                ks = get_key_settings(conn)
                 app_cfg = get_app_config(conn)
-            finally:
-                conn.close()
 
-        self._send_json(
-            200,
-            {
-                "ok": True,
-                "otp_required": otp_enabled(),
-                "has_prior_trial": hint["has_prior_trial"],
-                "trial_active_hint": hint["trial_active"],
-                "hint_email": hint["hint_email"],
-                "hint_remaining": hint["hint_remaining"],
-                "hint_message": hint["hint_message"],
-                "app_config": app_cfg,
-                "message": hint["hint_message"] if hint["trial_active"] else "OK",
-                "server_now": ts,
-            },
-        )
-
-    def _handle_send_otp(self, body: dict) -> None:
-        email = clean_field(str(body.get("email", "")).lower(), 96)
-        device_id = clean_field(str(body.get("device_id", "")), 64)
-
-        ok_em, em_err = validate_email_policy(email)
-        if not ok_em:
-            self._send_json(400, {"ok": False, "message": em_err})
-            return
-        if len(device_id) < 8:
-            self._send_json(400, {"ok": False, "message": "Invalid device identifier."})
-            return
-
-        ts = now_epoch()
-        canon = canonicalize_email(email)
-
-        with DB_LOCK:
-            conn = get_db()
-            try:
-                existing = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
-                is_preprovisioned = False
-                if existing is not None:
-                    if existing["password_hash"]:
-                        self._send_json(409, {"ok": False, "message": "Account already exists. Please Sign In."})
-                        return
-                    if existing["banned"]:
-                        self._send_json(403, {"ok": False, "banned": True, "email": email, "message": "Account suspended."})
-                        return
-                    is_preprovisioned = True
-
-                # Check canonical Gmail duplicates (e.g. a.b+1@gmail.com == ab@gmail.com)
-                if not is_preprovisioned and canon.endswith("@gmail.com"):
-                    all_gmail = conn.execute("SELECT email, password_hash FROM users WHERE email LIKE '%@gmail.com' OR email LIKE '%@googlemail.com'").fetchall()
-                    for r in all_gmail:
-                        if canonicalize_email(r["email"]) == canon and r["email"] != email:
-                            self._send_json(409, {"ok": False, "message": "This Gmail address is already registered. Please Sign In."})
-                            return
-
-                # Fetch device trial hint (still allow creating a new verified account without a 2nd trial)
-                hint = get_device_trial_hint(conn, device_id, ts) if not is_preprovisioned else {
-                    "has_prior_trial": False,
-                    "trial_active": False,
-                    "hint_email": "",
-                    "hint_remaining": "",
-                    "hint_message": "",
-                }
-
-                # If neither Resend nor Brevo API key is configured, let client register directly without OTP
-                if not otp_enabled():
+                # 1. Admin Key — always works at any time, bypasses all pauses/locks/expiry
+                if is_admin_key_match(key_code, ks):
+                    tok_exp = ts + 365 * 86400
+                    skey = make_stateless_session_key("adm", key_code, device_id)
+                    tok = sign_token("admin", device_id, "ADMIN", tok_exp, ts, prefer_ed25519=prefer_ed25519)
                     self._send_json(
                         200,
                         {
                             "ok": True,
-                            "otp_required": False,
-                            "trial_active_hint": hint["trial_active"],
-                            "hint_email": hint["hint_email"],
-                            "hint_remaining": hint["hint_remaining"],
-                            "hint_message": hint["hint_message"],
-                            "message": "Proceed to create account.",
+                            "license_key": key_code,
+                            "key_type": "admin",
+                            "plan": "ADMIN",
+                            "expires_at": 0,
+                            "token_expires_at": tok_exp,
                             "server_now": ts,
+                            "session_key": skey,
+                            "token": tok,
+                            "app_config": app_cfg,
+                            "message": "Admin access granted!",
                         },
                     )
                     return
 
-                # Cooldown per email (60s) & per device rate limit (max 5 OTPs / hour)
-                prev_otp = conn.execute("SELECT sent_at FROM email_otps WHERE email = ?", (email,)).fetchone()
-                if prev_otp is not None:
-                    wait_sec = OTP_COOLDOWN_SECONDS - (ts - int(prev_otp["sent_at"]))
-                    if wait_sec > 0:
-                        self._send_json(
-                            429,
-                            {"ok": False, "otp_required": True, "message": f"Please wait {wait_sec}s before requesting another code."},
-                        )
-                        return
-
-                recent_dev_otps = conn.execute(
-                    "SELECT COUNT(*) FROM email_otps WHERE device_id = ? AND sent_at > ?",
-                    (device_id, ts - 3600),
-                ).fetchone()[0]
-                if recent_dev_otps >= 5:
-                    self._send_json(429, {"ok": False, "otp_required": True, "message": "Too many verification emails sent. Try again later."})
-                    return
-
-                code = f"{secrets.randbelow(1_000_000):06d}"
-                code_hash = hash_otp(email, code)
-            finally:
-                conn.close()
-
-        # Send email via Resend / Brevo (with automatic failover) OUTSIDE DB_LOCK
-        sent_ok, send_err, used_provider = send_otp_email(email, code)
-        if not sent_ok:
-            self._send_json(502, {"ok": False, "otp_required": True, "message": send_err})
-            return
-
-        with DB_LOCK:
-            conn = get_db()
-            try:
-                conn.execute(
-                    """INSERT INTO email_otps (email, code_hash, device_id, expires_at, sent_at, attempts)
-                       VALUES (?, ?, ?, ?, ?, 0)
-                       ON CONFLICT(email) DO UPDATE SET
-                           code_hash = excluded.code_hash,
-                           device_id = excluded.device_id,
-                           expires_at = excluded.expires_at,
-                           sent_at = excluded.sent_at,
-                           attempts = 0""",
-                    (email, code_hash, device_id, ts + OTP_TTL_SECONDS, ts),
-                )
-                log_audit(conn, "client", "SEND_OTP", email, f"via={used_provider} device={device_id[:12]}")
-                conn.commit()
-            finally:
-                conn.close()
-
-        self._send_json(
-            200,
-            {
-                "ok": True,
-                "otp_required": True,
-                "trial_active_hint": hint["trial_active"],
-                "hint_email": hint["hint_email"],
-                "hint_remaining": hint["hint_remaining"],
-                "hint_message": hint["hint_message"],
-                "message": f"6-digit verification code sent to {email}. Check Inbox or Spam.",
-                "server_now": ts,
-            },
-        )
-
-    def _handle_register(self, body: dict) -> None:
-        email = clean_field(str(body.get("email", "")).lower(), 96)
-        password = str(body.get("password", ""))
-        device_id = clean_field(str(body.get("device_id", "")), 64)
-        app_ver = clean_field(str(body.get("app_version", "")), 16)
-        otp_code = clean_field(str(body.get("otp_code", "")), 12)
-
-        ok_em, em_err = validate_email_policy(email)
-        if not ok_em:
-            self._send_json(400, {"ok": False, "message": em_err})
-            return
-        if len(password) < 6 or len(password) > 128:
-            self._send_json(400, {"ok": False, "message": "Password must be 6-128 characters."})
-            return
-        if len(device_id) < 8:
-            self._send_json(400, {"ok": False, "message": "Invalid device identifier."})
-            return
-
-        ts = now_epoch()
-        canon = canonicalize_email(email)
-        # Hash password OUTSIDE DB_LOCK so PBKDF2 never stalls concurrent requests
-        salt = secrets.token_hex(16)
-        pw_hash = hash_password(password, salt)
-        session_key = secrets.token_hex(24)
-
-        with DB_LOCK:
-            conn = get_db()
-            try:
-                existing = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
-                is_preprovisioned = False
-                if existing is not None:
-                    if existing["password_hash"]:
-                        self._send_json(409, {"ok": False, "message": "Account already exists. Please Sign In."})
-                        return
-                    if existing["banned"]:
-                        self._send_json(403, {"ok": False, "banned": True, "email": email, "message": "Account suspended."})
-                        return
-                    is_preprovisioned = True
-
-                # Block canonical Gmail duplicates
-                if not is_preprovisioned and canon.endswith("@gmail.com"):
-                    all_gmail = conn.execute("SELECT email FROM users WHERE email LIKE '%@gmail.com' OR email LIKE '%@googlemail.com'").fetchall()
-                    for r in all_gmail:
-                        if canonicalize_email(r["email"]) == canon and r["email"] != email:
-                            self._send_json(409, {"ok": False, "message": "This Gmail address is already registered. Please Sign In."})
-                            return
-
-                # Verify 6-digit Email OTP when Resend or Brevo is active (always required for real email ownership)
-                if otp_enabled():
-                    if not otp_code or not otp_code.isdigit() or len(otp_code) != 6:
-                        self._send_json(400, {"ok": False, "otp_required": True, "message": "Enter the 6-digit verification code sent to your email."})
-                        return
-                    otp_row = conn.execute("SELECT * FROM email_otps WHERE email = ?", (email,)).fetchone()
-                    if otp_row is None:
-                        self._send_json(400, {"ok": False, "otp_required": True, "message": "No verification code found. Tap Send Code first."})
-                        return
-                    if int(otp_row["expires_at"]) < ts:
-                        conn.execute("DELETE FROM email_otps WHERE email = ?", (email,))
-                        conn.commit()
-                        self._send_json(400, {"ok": False, "otp_required": True, "message": "Verification code expired. Request a new code."})
-                        return
-                    if otp_row["device_id"] != device_id:
-                        self._send_json(403, {"ok": False, "otp_required": True, "message": "Verification code must be used on the same device."})
-                        return
-                    if int(otp_row["attempts"]) >= OTP_MAX_ATTEMPTS:
-                        conn.execute("DELETE FROM email_otps WHERE email = ?", (email,))
-                        conn.commit()
-                        self._send_json(429, {"ok": False, "otp_required": True, "message": "Too many wrong codes. Request a new code."})
-                        return
-                    expected_hash = hash_otp(email, otp_code)
-                    if not hmac.compare_digest(expected_hash, otp_row["code_hash"]):
-                        conn.execute("UPDATE email_otps SET attempts = attempts + 1 WHERE email = ?", (email,))
-                        conn.commit()
-                        left = OTP_MAX_ATTEMPTS - (int(otp_row["attempts"]) + 1)
-                        self._send_json(400, {"ok": False, "otp_required": True, "message": f"Invalid 6-digit code ({max(0, left)} attempts left)."})
-                        return
-                    # OTP verified -> consume it
-                    conn.execute("DELETE FROM email_otps WHERE email = ?", (email,))
-
-                # Pre-provisioned by admin before user created a password -> complete setup seamlessly
-                if is_preprovisioned:
-                    conn.execute(
-                        """UPDATE users SET password_hash = ?, salt = ?, device_id = ?, session_key = ?,
-                           app_version = ?, last_seen = ? WHERE email = ?""",
-                        (pw_hash, salt, device_id, session_key, app_ver, ts, email),
-                    )
-                    log_audit(conn, "client", "CLAIM_PREPROVISION", email, f"device={device_id[:12]}")
-                    conn.commit()
-                    trigger_auto_backup(f"claim:{email}")
-                    exp = int(existing["expires_at"])
-                    plan = existing["plan"]
-                    if exp > ts:
-                        prefer_ed = str(body.get("token_alg", "")).strip().lower() == "ed25519"
-                        tok = sign_token(email, device_id, plan, exp, ts, prefer_ed25519=prefer_ed)
-                        app_cfg = get_app_config(conn)
-                        self._send_json(
-                            200,
-                            {
-                                "ok": True,
-                                "email": email,
-                                "plan": plan,
-                                "expires_at": exp,
-                                "server_now": ts,
-                                "session_key": session_key,
-                                "token": tok,
-                                "app_config": app_cfg,
-                                "message": "Pre-activated subscription ready!",
-                            },
-                        )
-                    else:
+                # 2. Built-in Free Key (CX-FREE2026-PV47) — always works for all users unless paused
+                if hmac.compare_digest(key_code, FREE_KEY_CODE):
+                    if not ks["free_key_enabled"]:
                         self._send_json(
                             403,
                             {
                                 "ok": False,
-                                "expired": True,
-                                "email": email,
-                                "plan": plan,
-                                "expires_at": exp,
+                                "disabled": True,
+                                "license_key": FREE_KEY_CODE,
+                                "plan": "FREE",
                                 "server_now": ts,
-                                "session_key": session_key,
-                                "message": "Subscription expired. Renew on Telegram.",
+                                "message": "Free key login is currently paused.",
                             },
                         )
+                        return
+                    tok_exp = ts + 365 * 86400
+                    skey = make_stateless_session_key("free", FREE_KEY_CODE, device_id)
+                    tok = sign_token(FREE_KEY_CODE.lower(), device_id, "FREE", tok_exp, ts, prefer_ed25519=prefer_ed25519)
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "license_key": FREE_KEY_CODE,
+                            "key_type": "free",
+                            "plan": "FREE",
+                            "expires_at": 0,
+                            "token_expires_at": tok_exp,
+                            "server_now": ts,
+                            "session_key": skey,
+                            "token": tok,
+                            "app_config": app_cfg,
+                            "message": "Access unlocked!",
+                        },
+                    )
                     return
 
-                # Check device trial lock (both stable hardware ID & legacy pre-v1.6.23 ID)
-                legacy_device_id = clean_field(str(body.get("legacy_device_id", "")), 64)
-                prefer_ed25519 = str(body.get("token_alg", "")).strip().lower() == "ed25519"
-                hint = get_device_trial_hint(conn, device_id, ts)
-                if not hint["has_prior_trial"] and legacy_device_id and len(legacy_device_id) >= 8 and legacy_device_id != device_id:
-                    leg_hint = get_device_trial_hint(conn, legacy_device_id, ts)
-                    if leg_hint["has_prior_trial"]:
-                        hint = leg_hint
-                        conn.execute(
-                            "UPDATE OR IGNORE used_trial_devices SET device_id = ? WHERE device_id = ?",
-                            (device_id, legacy_device_id),
-                        )
-                if hint["has_prior_trial"]:
-                    prior_email = hint["hint_email"]
-                    conn.execute(
-                        """INSERT INTO users (email, password_hash, salt, device_id, plan, expires_at,
-                           banned, session_key, app_version, created_at, last_seen, notes)
-                           VALUES (?, ?, ?, ?, 'none', 0, 0, ?, ?, ?, ?, ?)""",
-                        (
-                            email,
-                            pw_hash,
-                            salt,
-                            device_id,
-                            session_key,
-                            app_ver,
-                            ts,
-                            ts,
-                            f"Trial already used by {prior_email}",
-                        ),
+                # 3. Admin-Generated Paid Key
+                row = conn.execute("SELECT * FROM license_keys WHERE key_code = ?", (key_code,)).fetchone()
+                if row is None:
+                    self._send_json(401, {"ok": False, "message": "Invalid license key."})
+                    return
+
+                if not ks["paid_keys_enabled"]:
+                    self._send_json(
+                        403,
+                        {
+                            "ok": False,
+                            "disabled": True,
+                            "license_key": key_code,
+                            "plan": "PAID",
+                            "expires_at": int(row["expires_at"] or 0),
+                            "server_now": ts,
+                            "message": "Paid key logins are currently paused by admin.",
+                        },
                     )
-                    log_audit(
-                        conn,
-                        "client",
-                        "TRIAL_BLOCKED",
-                        email,
-                        f"device={device_id[:12]} prior={prior_email}",
+                    return
+
+                if int(row["disabled"] or 0):
+                    self._send_json(
+                        403,
+                        {
+                            "ok": False,
+                            "disabled": True,
+                            "license_key": key_code,
+                            "plan": "PAID",
+                            "expires_at": int(row["expires_at"] or 0),
+                            "server_now": ts,
+                            "message": "This key has been disabled by admin.",
+                        },
                     )
-                    conn.commit()
+                    return
+
+                exp = int(row["expires_at"] or 0)
+                if exp > 0 and exp <= ts:
                     self._send_json(
                         403,
                         {
                             "ok": False,
                             "expired": True,
-                            "trial_blocked": True,
-                            "trial_active_hint": hint["trial_active"],
-                            "hint_email": prior_email,
-                            "hint_remaining": hint["hint_remaining"],
-                            "hint_message": hint["hint_message"],
-                            "email": email,
-                            "plan": "none",
-                            "expires_at": 0,
+                            "license_key": key_code,
+                            "plan": "PAID",
+                            "expires_at": exp,
                             "server_now": ts,
-                            "session_key": session_key,
-                            "message": hint["hint_message"],
+                            "message": "License key expired.",
                         },
                     )
                     return
 
-                # Eligible for 7-day free trial!
-                exp = ts + TRIAL_DAYS * 86400
-                plan = "trial"
+                dev_lock = bool(int(row["device_lock"] if row["device_lock"] is not None else 1))
+                bound_dev = str(row["device_id"] or "")
+                migrated = bool(bound_dev and legacy_device_id and len(legacy_device_id) >= 8 and bound_dev == legacy_device_id and bound_dev != device_id)
+                if dev_lock and bound_dev and bound_dev != device_id and not migrated:
+                    self._send_json(
+                        403,
+                        {
+                            "ok": False,
+                            "license_key": key_code,
+                            "message": "Key is bound to another device. Contact admin to reset device lock.",
+                        },
+                    )
+                    return
+
+                skey = secrets.token_hex(24) if dev_lock else make_stateless_session_key("paid", key_code, device_id)
+                new_dev = device_id if dev_lock else bound_dev
                 conn.execute(
-                    """INSERT INTO users (email, password_hash, salt, device_id, plan, expires_at,
-                       banned, session_key, app_version, created_at, last_seen)
-                       VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)""",
-                    (email, pw_hash, salt, device_id, plan, exp, session_key, app_ver, ts, ts),
+                    "UPDATE license_keys SET device_id = ?, session_key = ?, app_version = ?, last_used = ? WHERE id = ?",
+                    (new_dev, skey if dev_lock else "", app_ver, ts, row["id"]),
                 )
-                conn.execute(
-                    "INSERT INTO used_trial_devices (device_id, first_email, claimed_at) VALUES (?, ?, ?)",
-                    (device_id, email, ts),
-                )
-                log_audit(conn, "client", "REGISTER_TRIAL", email, f"7d trial device={device_id[:12]}")
                 conn.commit()
-                trigger_auto_backup(f"register:{email}")
-                tok = sign_token(email, device_id, plan, exp, ts, prefer_ed25519=prefer_ed25519)
-                app_cfg = get_app_config(conn)
+
+                tok_exp = exp if exp > 0 else (ts + 365 * 86400)
+                tok = sign_token(key_code.lower(), device_id, "PAID", tok_exp, ts, prefer_ed25519=prefer_ed25519)
                 self._send_json(
                     200,
                     {
                         "ok": True,
-                        "email": email,
-                        "plan": plan,
+                        "license_key": key_code,
+                        "key_type": "paid",
+                        "plan": "PAID",
                         "expires_at": exp,
+                        "token_expires_at": tok_exp,
                         "server_now": ts,
-                        "session_key": session_key,
+                        "session_key": skey,
                         "token": tok,
                         "app_config": app_cfg,
-                        "message": "Email verified! 7-Day Free Trial activated!",
+                        "message": "Access unlocked!",
                     },
                 )
             finally:
                 conn.close()
-
-    def _handle_login(self, body: dict) -> None:
-        email = clean_field(str(body.get("email", "")).lower(), 96)
-        password = str(body.get("password", ""))
-        device_id = clean_field(str(body.get("device_id", "")), 64)
-        legacy_device_id = clean_field(str(body.get("legacy_device_id", "")), 64)
-        app_ver = clean_field(str(body.get("app_version", "")), 16)
-        prefer_ed25519 = str(body.get("token_alg", "")).strip().lower() == "ed25519"
-
-        if not email or not password or len(device_id) < 8:
-            self._send_json(400, {"ok": False, "message": "Email, password, and device ID required."})
-            return
-
-        ts = now_epoch()
-        # Step 1: Read user + device trial hint quickly inside DB_LOCK
-        with DB_LOCK:
-            conn = get_db()
-            try:
-                user = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
-                hint = None
-                if user is None:
-                    hint = get_device_trial_hint(conn, device_id, ts)
-                    if not hint["has_prior_trial"] and legacy_device_id and len(legacy_device_id) >= 8 and legacy_device_id != device_id:
-                        leg_hint = get_device_trial_hint(conn, legacy_device_id, ts)
-                        if leg_hint["has_prior_trial"]:
-                            hint = leg_hint
-            finally:
-                conn.close()
-
-        if user is None:
-            if hint and hint["trial_active"]:
-                self._send_json(
-                    401,
-                    {
-                        "ok": False,
-                        "trial_active_hint": True,
-                        "hint_email": hint["hint_email"],
-                        "hint_remaining": hint["hint_remaining"],
-                        "hint_message": hint["hint_message"],
-                        "message": f"Account not found. {hint['hint_message']}",
-                    },
-                )
-            else:
-                self._send_json(401, {"ok": False, "message": "Account not found. Tap New Account."})
-            return
-
-        if not user["password_hash"]:
-            self._send_json(
-                403,
-                {
-                    "ok": False,
-                    "message": "Pre-activated account found! Switch to New Account to set your password.",
-                },
-            )
-            return
-
-        # Step 2: Verify PBKDF2 password OUTSIDE DB_LOCK so concurrent requests never stall
-        if not verify_password(password, user["salt"], user["password_hash"]):
-            self._send_json(401, {"ok": False, "message": "Incorrect email or password."})
-            return
-
-        if user["banned"]:
-            self._send_json(
-                403,
-                {
-                    "ok": False,
-                    "banned": True,
-                    "email": email,
-                    "plan": user["plan"],
-                    "expires_at": int(user["expires_at"]),
-                    "server_now": ts,
-                    "message": "Account suspended by administrator.",
-                },
-            )
-            return
-
-        bound_dev = user["device_id"]
-        migrated_from_legacy = bool(bound_dev and legacy_device_id and len(legacy_device_id) >= 8 and bound_dev == legacy_device_id and bound_dev != device_id)
-        if bound_dev and bound_dev != device_id and not migrated_from_legacy:
-            self._send_json(
-                403,
-                {
-                    "ok": False,
-                    "email": email,
-                    "message": "Account is locked to another device. Ask admin on Telegram to reset Device ID.",
-                },
-            )
-            return
-
-        # Step 3: Commit new session quickly inside DB_LOCK
-        session_key = secrets.token_hex(24)
-        with DB_LOCK:
-            conn = get_db()
-            try:
-                conn.execute(
-                    "UPDATE users SET device_id = ?, session_key = ?, app_version = ?, last_seen = ? WHERE id = ?",
-                    (device_id, session_key, app_ver, ts, user["id"]),
-                )
-                if migrated_from_legacy:
-                    conn.execute(
-                        "UPDATE OR IGNORE used_trial_devices SET device_id = ? WHERE device_id = ?",
-                        (device_id, legacy_device_id),
-                    )
-                    log_audit(conn, "system", "MIGRATE_DEVICE_ID", email, f"{legacy_device_id[:10]}->{device_id[:10]}")
-                conn.commit()
-                app_cfg = get_app_config(conn)
-            finally:
-                conn.close()
-
-        exp = int(user["expires_at"])
-        plan = user["plan"]
-        if exp <= ts:
-            self._send_json(
-                403,
-                {
-                    "ok": False,
-                    "expired": True,
-                    "email": email,
-                    "plan": plan,
-                    "expires_at": exp,
-                    "server_now": ts,
-                    "session_key": session_key,
-                    "message": "Subscription expired. Purchase 1D / 3D / 7D / 30D on Telegram.",
-                },
-            )
-            return
-
-        tok = sign_token(email, device_id, plan, exp, ts, prefer_ed25519=prefer_ed25519)
-        self._send_json(
-            200,
-            {
-                "ok": True,
-                "email": email,
-                "plan": plan,
-                "expires_at": exp,
-                "server_now": ts,
-                "session_key": session_key,
-                "token": tok,
-                "app_config": app_cfg,
-                "message": "Welcome back!",
-            },
-        )
 
     def _handle_verify(self, body: dict) -> None:
-        email = clean_field(str(body.get("email", "")).lower(), 96)
+        raw_key = body.get("license_key") or body.get("key") or body.get("email") or ""
+        key_code = normalize_key(str(raw_key))
         session_key = clean_field(str(body.get("session_key", "")), 96)
         device_id = clean_field(str(body.get("device_id", "")), 64)
         legacy_device_id = clean_field(str(body.get("legacy_device_id", "")), 64)
         app_ver = clean_field(str(body.get("app_version", "")), 16)
         prefer_ed25519 = str(body.get("token_alg", "")).strip().lower() == "ed25519"
 
-        if not email or not session_key or len(device_id) < 8:
+        if not key_code or not session_key or len(device_id) < 8:
             self._send_json(401, {"ok": False, "message": "Invalid session."})
             return
 
@@ -2065,72 +1287,121 @@ class CryonexHandler(BaseHTTPRequestHandler):
         with DB_LOCK:
             conn = get_db()
             try:
-                user = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
-                if user is None or not user["session_key"] or not hmac.compare_digest(user["session_key"], session_key):
-                    self._send_json(401, {"ok": False, "message": "Session expired. Please Sign In again."})
-                    return
+                ks = get_key_settings(conn)
+                app_cfg = get_app_config(conn)
 
-                if user["banned"]:
+                # 1. Admin Key
+                if is_admin_key_match(key_code, ks):
+                    if not verify_stateless_session_key(session_key, "adm", key_code, device_id):
+                        self._send_json(401, {"ok": False, "message": "Session expired. Please unlock again."})
+                        return
+                    tok_exp = ts + 365 * 86400
+                    tok = sign_token("admin", device_id, "ADMIN", tok_exp, ts, prefer_ed25519=prefer_ed25519)
                     self._send_json(
-                        403,
+                        200,
                         {
-                            "ok": False,
-                            "banned": True,
-                            "email": email,
-                            "plan": user["plan"],
-                            "expires_at": int(user["expires_at"]),
+                            "ok": True,
+                            "license_key": key_code,
+                            "key_type": "admin",
+                            "plan": "ADMIN",
+                            "expires_at": 0,
+                            "token_expires_at": tok_exp,
                             "server_now": ts,
-                            "message": "Account suspended.",
+                            "token": tok,
+                            "app_config": app_cfg,
+                            "message": "Verified",
                         },
                     )
                     return
 
-                bound_dev = user["device_id"]
-                migrated_from_legacy = bool(bound_dev and legacy_device_id and len(legacy_device_id) >= 8 and bound_dev == legacy_device_id and bound_dev != device_id)
-                if bound_dev and bound_dev != device_id and not migrated_from_legacy:
-                    self._send_json(403, {"ok": False, "message": "Device mismatch. Please Sign In again."})
+                # 2. Free Key
+                if hmac.compare_digest(key_code, FREE_KEY_CODE):
+                    if not ks["free_key_enabled"]:
+                        self._send_json(403, {"ok": False, "disabled": True, "license_key": FREE_KEY_CODE, "message": "Free key login is currently paused."})
+                        return
+                    if not verify_stateless_session_key(session_key, "free", FREE_KEY_CODE, device_id):
+                        self._send_json(401, {"ok": False, "message": "Session expired. Please unlock again."})
+                        return
+                    tok_exp = ts + 365 * 86400
+                    tok = sign_token(FREE_KEY_CODE.lower(), device_id, "FREE", tok_exp, ts, prefer_ed25519=prefer_ed25519)
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "license_key": FREE_KEY_CODE,
+                            "key_type": "free",
+                            "plan": "FREE",
+                            "expires_at": 0,
+                            "token_expires_at": tok_exp,
+                            "server_now": ts,
+                            "token": tok,
+                            "app_config": app_cfg,
+                            "message": "Verified",
+                        },
+                    )
                     return
 
-                if migrated_from_legacy:
-                    conn.execute(
-                        "UPDATE users SET device_id = ?, app_version = ?, last_seen = ? WHERE id = ?",
-                        (device_id, app_ver, ts, user["id"]),
-                    )
-                    conn.execute(
-                        "UPDATE OR IGNORE used_trial_devices SET device_id = ? WHERE device_id = ?",
-                        (device_id, legacy_device_id),
-                    )
-                    log_audit(conn, "system", "MIGRATE_DEVICE_ID", email, f"{legacy_device_id[:10]}->{device_id[:10]}")
-                else:
-                    conn.execute("UPDATE users SET app_version = ?, last_seen = ? WHERE id = ?", (app_ver, ts, user["id"]))
-                conn.commit()
+                # 3. Paid Key
+                row = conn.execute("SELECT * FROM license_keys WHERE key_code = ?", (key_code,)).fetchone()
+                if row is None:
+                    self._send_json(401, {"ok": False, "message": "Key not found. Please unlock again."})
+                    return
 
-                exp = int(user["expires_at"])
-                plan = user["plan"]
-                if exp <= ts:
+                if not ks["paid_keys_enabled"]:
+                    self._send_json(403, {"ok": False, "disabled": True, "license_key": key_code, "message": "Paid key logins are currently paused by admin."})
+                    return
+
+                if int(row["disabled"] or 0):
+                    self._send_json(403, {"ok": False, "disabled": True, "license_key": key_code, "message": "This key has been disabled by admin."})
+                    return
+
+                dev_lock = bool(int(row["device_lock"] if row["device_lock"] is not None else 1))
+                if dev_lock:
+                    if not row["session_key"] or not hmac.compare_digest(str(row["session_key"]), session_key):
+                        self._send_json(401, {"ok": False, "message": "Session expired. Please unlock again."})
+                        return
+                    bound_dev = str(row["device_id"] or "")
+                    migrated = bool(bound_dev and legacy_device_id and len(legacy_device_id) >= 8 and bound_dev == legacy_device_id and bound_dev != device_id)
+                    if bound_dev and bound_dev != device_id and not migrated:
+                        self._send_json(403, {"ok": False, "message": "Device mismatch. Please unlock again."})
+                        return
+                    if migrated:
+                        conn.execute("UPDATE license_keys SET device_id = ?, app_version = ?, last_used = ? WHERE id = ?", (device_id, app_ver, ts, row["id"]))
+                    else:
+                        conn.execute("UPDATE license_keys SET app_version = ?, last_used = ? WHERE id = ?", (app_ver, ts, row["id"]))
+                    conn.commit()
+                else:
+                    if not verify_stateless_session_key(session_key, "paid", key_code, device_id):
+                        self._send_json(401, {"ok": False, "message": "Session expired. Please unlock again."})
+                        return
+
+                exp = int(row["expires_at"] or 0)
+                if exp > 0 and exp <= ts:
                     self._send_json(
                         403,
                         {
                             "ok": False,
                             "expired": True,
-                            "email": email,
-                            "plan": plan,
+                            "license_key": key_code,
+                            "plan": "PAID",
                             "expires_at": exp,
                             "server_now": ts,
-                            "message": "Subscription expired.",
+                            "message": "License key expired.",
                         },
                     )
                     return
 
-                tok = sign_token(email, device_id, plan, exp, ts, prefer_ed25519=prefer_ed25519)
-                app_cfg = get_app_config(conn)
+                tok_exp = exp if exp > 0 else (ts + 365 * 86400)
+                tok = sign_token(key_code.lower(), device_id, "PAID", tok_exp, ts, prefer_ed25519=prefer_ed25519)
                 self._send_json(
                     200,
                     {
                         "ok": True,
-                        "email": email,
-                        "plan": plan,
+                        "license_key": key_code,
+                        "key_type": "paid",
+                        "plan": "PAID",
                         "expires_at": exp,
+                        "token_expires_at": tok_exp,
                         "server_now": ts,
                         "token": tok,
                         "app_config": app_cfg,
@@ -2140,8 +1411,152 @@ class CryonexHandler(BaseHTTPRequestHandler):
             finally:
                 conn.close()
 
+    def _handle_pak_lease(self, body: dict) -> None:
+        raw_key = body.get("license_key") or body.get("key") or ""
+        key_code = normalize_key(str(raw_key))
+        session_key = clean_field(str(body.get("session_key", "")), 96)
+        device_id = clean_field(str(body.get("device_id", "")), 64)
+        game_pkg = re.sub(r"[^a-zA-Z0-9._]", "", str(body.get("game_pkg", "") or ""))[:64]
+        try:
+            game_uid = max(0, int(body.get("game_uid", 0) or 0))
+        except (TypeError, ValueError):
+            game_uid = 0
+
+        if not key_code or not session_key or len(device_id) < 8 or not game_pkg:
+            self._send_json(400, {"ok": False, "message": "Invalid lease request."})
+            return
+
+        ts = now_epoch()
+        lease_ttl = 180  # 3-minute one-time launch token (consumed on PUBG startup)
+        with DB_LOCK:
+            conn = get_db()
+            try:
+                ks = get_key_settings(conn)
+
+                # 1. Admin Key — always allowed
+                if is_admin_key_match(key_code, ks):
+                    if not verify_stateless_session_key(session_key, "adm", key_code, device_id):
+                        self._send_json(401, {"ok": False, "message": "Session expired. Please unlock again."})
+                        return
+                    exp = ts + lease_ttl
+                    self._send_json(200, {"ok": True, "lease": sign_pak_lease(game_pkg, game_uid, exp), "expires_at": exp, "server_now": ts})
+                    return
+
+                # 2. Free Key
+                if hmac.compare_digest(key_code, FREE_KEY_CODE):
+                    if not ks["free_key_enabled"]:
+                        self._send_json(403, {"ok": False, "disabled": True, "message": "Free key login is currently paused."})
+                        return
+                    if not verify_stateless_session_key(session_key, "free", FREE_KEY_CODE, device_id):
+                        self._send_json(401, {"ok": False, "message": "Session expired. Please unlock again."})
+                        return
+                    exp = ts + lease_ttl
+                    self._send_json(200, {"ok": True, "lease": sign_pak_lease(game_pkg, game_uid, exp), "expires_at": exp, "server_now": ts})
+                    return
+
+                # 3. Paid Key
+                row = conn.execute("SELECT * FROM license_keys WHERE key_code = ?", (key_code,)).fetchone()
+                if row is None:
+                    self._send_json(401, {"ok": False, "message": "Invalid license key."})
+                    return
+                if not ks["paid_keys_enabled"]:
+                    self._send_json(403, {"ok": False, "disabled": True, "message": "Paid keys are currently paused by admin."})
+                    return
+                if int(row["disabled"] or 0):
+                    self._send_json(403, {"ok": False, "disabled": True, "message": "This key has been disabled by admin."})
+                    return
+                key_exp = int(row["expires_at"] or 0)
+                if key_exp > 0 and key_exp <= ts:
+                    self._send_json(403, {"ok": False, "expired": True, "message": "License key expired."})
+                    return
+
+                dev_lock = bool(int(row["device_lock"] if row["device_lock"] is not None else 1))
+                if dev_lock:
+                    if not row["session_key"] or not hmac.compare_digest(str(row["session_key"]), session_key):
+                        self._send_json(401, {"ok": False, "message": "Session expired. Please unlock again."})
+                        return
+                    bound_dev = str(row["device_id"] or "")
+                    if bound_dev and bound_dev != device_id:
+                        self._send_json(403, {"ok": False, "message": "Device mismatch."})
+                        return
+                else:
+                    if not verify_stateless_session_key(session_key, "paid", key_code, device_id):
+                        self._send_json(401, {"ok": False, "message": "Session expired. Please unlock again."})
+                        return
+
+                exp = ts + lease_ttl
+                self._send_json(200, {"ok": True, "lease": sign_pak_lease(game_pkg, game_uid, exp), "expires_at": exp, "server_now": ts})
+            finally:
+                conn.close()
+
+    def _handle_submit_offsets(self, body: dict) -> None:
+        raw_key = body.get("license_key") or body.get("key") or body.get("email") or ""
+        key_code = normalize_key(str(raw_key))
+        session_key = clean_field(str(body.get("session_key", "")), 96)
+        device_id = clean_field(str(body.get("device_id", "")), 64)
+        if not key_code or not session_key:
+            self._send_json(401, {"ok": False, "message": "Active key session required."})
+            return
+
+        ts = now_epoch()
+        authed = False
+        with DB_LOCK:
+            conn = get_db()
+            try:
+                ks = get_key_settings(conn)
+                if is_admin_key_match(key_code, ks) and verify_stateless_session_key(session_key, "adm", key_code, device_id):
+                    authed = True
+                elif hmac.compare_digest(key_code, FREE_KEY_CODE) and ks["free_key_enabled"] and verify_stateless_session_key(session_key, "free", FREE_KEY_CODE, device_id):
+                    authed = True
+                else:
+                    row = conn.execute("SELECT disabled, expires_at, device_lock, session_key FROM license_keys WHERE key_code = ?", (key_code,)).fetchone()
+                    if row and not int(row["disabled"] or 0):
+                        exp = int(row["expires_at"] or 0)
+                        if exp == 0 or exp > ts:
+                            dev_lock = bool(int(row["device_lock"] if row["device_lock"] is not None else 1))
+                            if dev_lock and row["session_key"] and hmac.compare_digest(str(row["session_key"]), session_key):
+                                authed = True
+                            elif not dev_lock and verify_stateless_session_key(session_key, "paid", key_code, device_id):
+                                authed = True
+            finally:
+                conn.close()
+
+        if not authed:
+            self._send_json(401, {"ok": False, "message": "Invalid or expired session."})
+            return
+
+        pkg = str(body.get("package_name", "")).strip()[:64]
+        game_ver = str(body.get("game_version", "")).strip()[:32]
+        if not pkg:
+            self._send_json(400, {"ok": False, "message": "Missing package_name."})
+            return
+
+        payload = {
+            "package_name": pkg,
+            "game_version": game_ver,
+            "abi": str(body.get("abi", "")).strip()[:32],
+            "gengine": str(body.get("gengine", "")).strip()[:32],
+            "gobjects": str(body.get("gobjects", "")).strip()[:32],
+            "gnames": str(body.get("gnames", "")).strip()[:32],
+            "lua_rvas": str(body.get("lua_rvas", "")).strip()[:4096],
+            "submitted_by": key_code,
+            "device_id": device_id[:32],
+            "submitted_at": ts,
+            "submitted_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "raw_report": str(body.get("raw_report", "")).strip()[:16384],
+        }
+        ok, msg = push_github_offset_dump(pkg, game_ver or "unknown", payload)
+        with DB_LOCK:
+            conn = get_db()
+            try:
+                log_audit(conn, "client", "SUBMIT_OFFSETS", key_code, f"pkg={pkg} ver={game_ver} ok={ok}")
+                conn.commit()
+            finally:
+                conn.close()
+        self._send_json(200 if ok else 502, {"ok": ok, "message": msg})
+
     # ------------------------------------------------------------------
-    # Admin API Endpoints
+    # Admin API Endpoints (Key Management Only — No User Watching)
     # ------------------------------------------------------------------
     def _handle_admin_login(self, body: dict) -> None:
         client_ip = self._client_ip() or "unknown"
@@ -2150,7 +1565,6 @@ class CryonexHandler(BaseHTTPRequestHandler):
 
         with ADMIN_AUTH_LOCK:
             self._prune_admin_tokens_locked(ts)
-            # Prune stale IP buckets periodically
             if len(ADMIN_LOGIN_ATTEMPTS) > 256:
                 stale_ips = [ip for ip, arr in ADMIN_LOGIN_ATTEMPTS.items() if not arr or arr[-1] < cutoff]
                 for ip in stale_ips:
@@ -2159,14 +1573,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
             ADMIN_LOGIN_ATTEMPTS[client_ip] = fails
             if len(fails) >= ADMIN_LOGIN_MAX_FAILS:
                 retry_after = max(1, (fails[0] + ADMIN_LOGIN_WINDOW_SEC) - ts)
-                self._send_json(
-                    429,
-                    {
-                        "ok": False,
-                        "retry_after": retry_after,
-                        "message": f"Too many failed admin login attempts. Try again in {retry_after}s.",
-                    },
-                )
+                self._send_json(429, {"ok": False, "retry_after": retry_after, "message": f"Too many failed attempts. Try again in {retry_after}s."})
                 return
 
         pw = str(body.get("password", ""))
@@ -2176,13 +1583,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
                 fails.append(ts)
                 ADMIN_LOGIN_ATTEMPTS[client_ip] = fails
                 remaining = max(0, ADMIN_LOGIN_MAX_FAILS - len(fails))
-            self._send_json(
-                401,
-                {
-                    "ok": False,
-                    "message": f"Invalid admin password ({remaining} attempts left).",
-                },
-            )
+            self._send_json(401, {"ok": False, "message": f"Invalid admin password ({remaining} attempts left)."})
             return
 
         tok = secrets.token_hex(32)
@@ -2193,61 +1594,25 @@ class CryonexHandler(BaseHTTPRequestHandler):
 
     def _handle_admin_stats(self) -> None:
         ts = now_epoch()
-        online_cutoff = ts - 55
         with DB_LOCK:
             conn = get_db()
             try:
-                rows = conn.execute(
-                    """SELECT plan, expires_at, banned, password_hash,
-                              exec_mode, play_state, last_heartbeat, matches_played
-                       FROM users"""
-                ).fetchall()
-                trial_devices = conn.execute("SELECT COUNT(*) FROM used_trial_devices").fetchone()[0]
+                rows = conn.execute("SELECT expires_at, disabled FROM license_keys").fetchall()
+                ks = get_key_settings(conn)
             finally:
                 conn.close()
 
-        total = len(rows)
-        active_paid = 0
-        active_trial = 0
+        active = 0
+        disabled = 0
         expired = 0
-        banned = 0
-        pending = 0
-        online_now = 0
-        in_match_now = 0
-        in_lobby_now = 0
-        in_idle_now = 0
-        root_online = 0
-        nonroot_online = 0
-        total_matches = 0
         for r in rows:
-            st = compute_user_status(r, ts)
-            if st == "banned":
-                banned += 1
-            elif st == "active":
-                active_paid += 1
-            elif st == "trial":
-                active_trial += 1
-            elif st == "pending":
-                pending += 1
+            st = compute_key_status(r, ts)
+            if st == "active":
+                active += 1
+            elif st == "disabled":
+                disabled += 1
             else:
                 expired += 1
-
-            total_matches += int(r["matches_played"] or 0)
-            hb = int(r["last_heartbeat"] or 0)
-            ps = str(r["play_state"] or "offline")
-            if hb >= online_cutoff and ps != "offline":
-                online_now += 1
-                if ps == "in_match":
-                    in_match_now += 1
-                elif ps == "lobby":
-                    in_lobby_now += 1
-                else:
-                    in_idle_now += 1
-                em = str(r["exec_mode"] or "").upper()
-                if em == "ROOT":
-                    root_online += 1
-                elif em == "NON-ROOT":
-                    nonroot_online += 1
 
         self._send_json(
             200,
@@ -2257,227 +1622,257 @@ class CryonexHandler(BaseHTTPRequestHandler):
                 "lan_url": f"http://{get_lan_ip()}:{PORT}",
                 "github_backup_enabled": github_backup_enabled(),
                 "github_backup_repo": GITHUB_BACKUP_REPO if github_backup_enabled() else "",
+                "key_settings": ks,
                 "stats": {
-                    "total_users": total,
-                    "active_total": active_paid + active_trial + pending,
-                    "active_paid": active_paid,
-                    "active_trial": active_trial,
-                    "pending": pending,
-                    "expired": expired,
-                    "banned": banned,
-                    "trial_devices": trial_devices,
-                    "online_now": online_now,
-                    "in_match_now": in_match_now,
-                    "in_lobby_now": in_lobby_now,
-                    "in_idle_now": in_idle_now,
-                    "root_online": root_online,
-                    "nonroot_online": nonroot_online,
-                    "total_matches_played": total_matches,
+                    "total_keys": len(rows),
+                    "active_keys": active,
+                    "disabled_keys": disabled,
+                    "expired_keys": expired,
                 },
             },
         )
 
-    def _handle_admin_users(self, q: str, status_filter: str) -> None:
+    def _handle_admin_keys(self, q: str, status_filter: str) -> None:
         ts = now_epoch()
-        online_cutoff = ts - 55
         with DB_LOCK:
             conn = get_db()
             try:
-                rows = conn.execute(
-                    "SELECT * FROM users ORDER BY last_heartbeat DESC, last_seen DESC, id DESC"
-                ).fetchall()
+                rows = conn.execute("SELECT * FROM license_keys ORDER BY id DESC").fetchall()
             finally:
                 conn.close()
 
-        users = []
+        keys = []
         for r in rows:
-            st = compute_user_status(r, ts)
-            hb = int(r["last_heartbeat"] or 0)
-            raw_ps = str(r["play_state"] or "offline")
-            is_online = (hb >= online_cutoff and raw_ps != "offline")
-            live_state = raw_ps if is_online else "offline"
-            exec_mode = str(r["exec_mode"] or "")
-            game_client = str(r["game_client"] or "")
-
-            if status_filter == "online":
-                if not is_online:
-                    continue
-            elif status_filter == "in_match":
-                if live_state != "in_match":
-                    continue
-            elif status_filter == "lobby":
-                if live_state != "lobby":
-                    continue
-            elif status_filter == "root":
-                if exec_mode.upper() != "ROOT":
-                    continue
-            elif status_filter == "nonroot":
-                if exec_mode.upper() != "NON-ROOT":
-                    continue
-            elif status_filter != "all" and st != status_filter:
+            st = compute_key_status(r, ts)
+            if status_filter != "all" and st != status_filter:
                 continue
-
             if (
                 q
-                and q not in r["email"].lower()
-                and q not in r["device_id"].lower()
-                and q not in r["notes"].lower()
-                and q not in game_client.lower()
-                and q not in exec_mode.lower()
+                and q not in r["key_code"].lower()
+                and q not in str(r["notes"] or "").lower()
+                and q not in str(r["device_id"] or "").lower()
             ):
                 continue
-
-            rem = max(0, int(r["expires_at"]) - ts)
-            users.append(
+            exp = int(r["expires_at"] or 0)
+            rem = max(0, exp - ts) if exp > 0 else -1
+            keys.append(
                 {
                     "id": r["id"],
-                    "email": r["email"],
-                    "device_id": r["device_id"],
-                    "plan": r["plan"],
+                    "key_code": r["key_code"],
+                    "key_type": r["key_type"],
                     "status": st,
-                    "expires_at": int(r["expires_at"]),
+                    "expires_at": exp,
                     "remaining_sec": rem,
-                    "banned": bool(r["banned"]),
-                    "app_version": r["app_version"],
-                    "created_at": int(r["created_at"]),
-                    "last_seen": int(r["last_seen"]),
+                    "disabled": bool(r["disabled"]),
+                    "device_lock": bool(r["device_lock"]),
+                    "device_id": r["device_id"],
+                    "created_at": int(r["created_at"] or 0),
+                    "last_used": int(r["last_used"] or 0),
                     "notes": r["notes"],
-                    "has_password": bool(r["password_hash"]),
-                    "is_online": is_online,
-                    "live_state": live_state,
-                    "exec_mode": exec_mode,
-                    "game_client": game_client,
-                    "matches_played": int(r["matches_played"] or 0),
-                    "shield_active": bool(r["shield_active"]),
-                    "shield_blocked": int(r["shield_blocked"] or 0),
-                    "live_players": int(r["live_players"] or 0),
-                    "last_heartbeat": hb,
-                    "seconds_since_hb": max(0, ts - hb) if hb > 0 else -1,
                 }
             )
+        self._send_json(200, {"ok": True, "server_now": ts, "keys": keys})
 
-        self._send_json(200, {"ok": True, "server_now": ts, "users": users})
-
-    def _handle_admin_grant(self, body: dict) -> None:
-        email = clean_field(str(body.get("email", "")).lower(), 96)
-        try:
-            days = float(body.get("days", 0))
-        except (TypeError, ValueError):
-            days = 0.0
-        mode = str(body.get("mode", "extend")).strip().lower()
-        notes = clean_field(str(body.get("notes", "")), 200)
-        custom_plan = clean_field(str(body.get("plan", "")), 16)
-
-        if not EMAIL_RE.match(email):
-            self._send_json(400, {"ok": False, "message": "Invalid email address."})
-            return
-        if days <= 0 or days > 3650:
-            self._send_json(400, {"ok": False, "message": "Days must be between 1 and 3650."})
-            return
-
+    def _handle_admin_create_key(self, body: dict) -> None:
         ts = now_epoch()
-        add_sec = int(days * 86400)
-        plan_label = format_plan_label(days, custom_plan)
+        ok_exp, exp, err_msg = parse_valid_until(body, ts)
+        if not ok_exp:
+            self._send_json(400, {"ok": False, "message": err_msg})
+            return
 
+        custom_key = normalize_key(str(body.get("custom_key", "")))
+        notes = clean_field(str(body.get("notes", "")), 200)
+        device_lock = 1 if body.get("device_lock", True) else 0
+        try:
+            count = max(1, min(20, int(body.get("count", 1) or 1)))
+        except (TypeError, ValueError):
+            count = 1
+        if custom_key:
+            count = 1
+            if not KEY_RE.match(custom_key):
+                self._send_json(400, {"ok": False, "message": "Custom key must be 4-64 chars (A-Z, 0-9, -, _)."})
+                return
+            if hmac.compare_digest(custom_key, FREE_KEY_CODE):
+                self._send_json(400, {"ok": False, "message": "Cannot overwrite the built-in free key."})
+                return
+
+        created = []
         with DB_LOCK:
             conn = get_db()
             try:
-                existing = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
-                if existing is None:
-                    new_exp = ts + add_sec
+                ks = get_key_settings(conn)
+                if custom_key and is_admin_key_match(custom_key, ks):
+                    self._send_json(400, {"ok": False, "message": "Cannot use the admin key as a paid key."})
+                    return
+
+                for _ in range(count):
+                    code = custom_key
+                    if not code:
+                        for _attempt in range(12):
+                            cand = generate_paid_key_code()
+                            exists = conn.execute("SELECT 1 FROM license_keys WHERE key_code = ?", (cand,)).fetchone()
+                            if not exists:
+                                code = cand
+                                break
+                    else:
+                        exists = conn.execute("SELECT 1 FROM license_keys WHERE key_code = ?", (code,)).fetchone()
+                        if exists:
+                            self._send_json(409, {"ok": False, "message": f"Key {code} already exists."})
+                            return
+
                     conn.execute(
-                        """INSERT INTO users (email, password_hash, salt, device_id, plan, expires_at,
-                           banned, session_key, app_version, created_at, last_seen, notes)
-                           VALUES (?, '', '', '', ?, ?, 0, '', '', ?, 0, ?)""",
-                        (email, plan_label, new_exp, ts, notes or f"Pre-granted {plan_label}"),
+                        """INSERT INTO license_keys (key_code, key_type, expires_at, disabled, device_lock,
+                           device_id, session_key, app_version, created_at, last_used, notes)
+                           VALUES (?, 'paid', ?, 0, ?, '', '', '', ?, 0, ?)""",
+                        (code, exp, device_lock, ts, notes),
                     )
-                    log_audit(conn, "admin", "GRANT_NEW", email, f"+{days:g}d ({plan_label})")
-                else:
-                    cur_exp = int(existing["expires_at"])
-                    base = max(ts, cur_exp) if mode == "extend" else ts
-                    new_exp = base + add_sec
-                    new_notes = notes if notes else existing["notes"]
-                    conn.execute(
-                        "UPDATE users SET plan = ?, expires_at = ?, banned = 0, notes = ? WHERE email = ?",
-                        (plan_label, new_exp, new_notes, email),
-                    )
-                    log_audit(conn, "admin", "GRANT_SUB", email, f"{mode} +{days:g}d ({plan_label})")
+                    created.append(code)
+
+                exp_str = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(exp))
+                log_audit(conn, "admin", "CREATE_KEY", created[0] if len(created) == 1 else f"{len(created)} keys", f"valid_until={exp_str} lock={device_lock}")
                 conn.commit()
             finally:
                 conn.close()
 
-        trigger_auto_backup(f"grant:{email}")
-        self._send_json(200, {"ok": True, "message": f"Granted {days:g} day(s) ({plan_label}) to {email}", "expires_at": new_exp})
+        trigger_auto_backup(f"create_key:{len(created)}")
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "keys": created,
+                "expires_at": exp,
+                "message": f"Created {len(created)} paid key(s)!",
+            },
+        )
 
-    def _handle_admin_revoke(self, body: dict) -> None:
-        email = clean_field(str(body.get("email", "")).lower(), 96)
+    def _handle_admin_toggle_key(self, body: dict) -> None:
+        code = normalize_key(str(body.get("key_code", "")))
+        disabled = 1 if body.get("disabled", True) else 0
+        with DB_LOCK:
+            conn = get_db()
+            try:
+                if disabled:
+                    cur = conn.execute(
+                        "UPDATE license_keys SET disabled = 1, session_key = '' WHERE key_code = ?",
+                        (code,),
+                    )
+                else:
+                    cur = conn.execute(
+                        "UPDATE license_keys SET disabled = 0 WHERE key_code = ?",
+                        (code,),
+                    )
+                if cur.rowcount == 0:
+                    self._send_json(404, {"ok": False, "message": "Key not found."})
+                    return
+                log_audit(conn, "admin", "DISABLE_KEY" if disabled else "ENABLE_KEY", code, "")
+                conn.commit()
+            finally:
+                conn.close()
+        trigger_auto_backup(f"toggle:{code}")
+        self._send_json(200, {"ok": True, "message": f"{'Stopped' if disabled else 'Enabled'} key {code}"})
+
+    def _handle_admin_update_expiry(self, body: dict) -> None:
+        code = normalize_key(str(body.get("key_code", "")))
+        ts = now_epoch()
+        ok_exp, exp, err_msg = parse_valid_until(body, ts)
+        if not ok_exp:
+            self._send_json(400, {"ok": False, "message": err_msg})
+            return
         with DB_LOCK:
             conn = get_db()
             try:
                 cur = conn.execute(
-                    "UPDATE users SET expires_at = 0, plan = 'revoked', session_key = '' WHERE email = ?",
-                    (email,),
+                    "UPDATE license_keys SET expires_at = ? WHERE key_code = ?",
+                    (exp, code),
                 )
                 if cur.rowcount == 0:
-                    self._send_json(404, {"ok": False, "message": "User not found."})
+                    self._send_json(404, {"ok": False, "message": "Key not found."})
                     return
-                log_audit(conn, "admin", "REVOKE", email, "Subscription revoked")
+                exp_str = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(exp))
+                log_audit(conn, "admin", "UPDATE_EXPIRY", code, f"valid_until={exp_str}")
                 conn.commit()
             finally:
                 conn.close()
-        trigger_auto_backup(f"revoke:{email}")
-        self._send_json(200, {"ok": True, "message": f"Revoked subscription for {email}"})
-
-    def _handle_admin_ban(self, body: dict) -> None:
-        email = clean_field(str(body.get("email", "")).lower(), 96)
-        banned = 1 if body.get("banned", True) else 0
-        with DB_LOCK:
-            conn = get_db()
-            try:
-                if banned:
-                    cur = conn.execute("UPDATE users SET banned = 1, session_key = '' WHERE email = ?", (email,))
-                else:
-                    cur = conn.execute("UPDATE users SET banned = 0 WHERE email = ?", (email,))
-                if cur.rowcount == 0:
-                    self._send_json(404, {"ok": False, "message": "User not found."})
-                    return
-                log_audit(conn, "admin", "BAN" if banned else "UNBAN", email, "")
-                conn.commit()
-            finally:
-                conn.close()
-        trigger_auto_backup(f"ban:{email}")
-        self._send_json(200, {"ok": True, "message": f"{'Banned' if banned else 'Unbanned'} {email}"})
+        trigger_auto_backup(f"expiry:{code}")
+        self._send_json(200, {"ok": True, "expires_at": exp, "message": f"Updated expiry for {code}"})
 
     def _handle_admin_reset_device(self, body: dict) -> None:
-        email = clean_field(str(body.get("email", "")).lower(), 96)
+        code = normalize_key(str(body.get("key_code", "")))
         with DB_LOCK:
             conn = get_db()
             try:
-                cur = conn.execute("UPDATE users SET device_id = '', session_key = '' WHERE email = ?", (email,))
+                cur = conn.execute(
+                    "UPDATE license_keys SET device_id = '', session_key = '' WHERE key_code = ?",
+                    (code,),
+                )
                 if cur.rowcount == 0:
-                    self._send_json(404, {"ok": False, "message": "User not found."})
+                    self._send_json(404, {"ok": False, "message": "Key not found."})
                     return
-                log_audit(conn, "admin", "RESET_DEVICE", email, "Device lock cleared (trial lock preserved)")
+                log_audit(conn, "admin", "RESET_DEVICE", code, "Device lock cleared")
                 conn.commit()
             finally:
                 conn.close()
-        self._send_json(200, {"ok": True, "message": f"Device ID reset for {email}"})
+        trigger_auto_backup(f"reset_dev:{code}")
+        self._send_json(200, {"ok": True, "message": f"Device lock reset for {code}"})
 
-    def _handle_admin_delete_user(self, body: dict) -> None:
-        email = clean_field(str(body.get("email", "")).lower(), 96)
+    def _handle_admin_delete_key(self, body: dict) -> None:
+        code = normalize_key(str(body.get("key_code", "")))
         with DB_LOCK:
             conn = get_db()
             try:
-                cur = conn.execute("DELETE FROM users WHERE email = ?", (email,))
+                cur = conn.execute("DELETE FROM license_keys WHERE key_code = ?", (code,))
                 if cur.rowcount == 0:
-                    self._send_json(404, {"ok": False, "message": "User not found."})
+                    self._send_json(404, {"ok": False, "message": "Key not found."})
                     return
-                log_audit(conn, "admin", "DELETE_USER", email, "User deleted (device trial lock kept)")
+                log_audit(conn, "admin", "DELETE_KEY", code, "")
                 conn.commit()
             finally:
                 conn.close()
-        trigger_auto_backup(f"delete:{email}")
-        self._send_json(200, {"ok": True, "message": f"Deleted {email}"})
+        trigger_auto_backup(f"delete:{code}")
+        self._send_json(200, {"ok": True, "message": f"Deleted key {code}"})
+
+    def _handle_admin_key_settings(self, body: dict) -> None:
+        ts = now_epoch()
+        updates = {}
+        for k in ("free_key_enabled", "paid_keys_enabled"):
+            if k in body:
+                v = body[k]
+                b = v if isinstance(v, bool) else (str(v).strip().lower() in ("1", "true", "yes", "on"))
+                updates[k] = "1" if b else "0"
+        if "admin_key" in body:
+            ak = normalize_key(str(body.get("admin_key", "")))
+            if not ak or not KEY_RE.match(ak):
+                self._send_json(400, {"ok": False, "message": "Admin key must be 4-64 chars (A-Z, 0-9, -, _)."})
+                return
+            if hmac.compare_digest(ak, FREE_KEY_CODE):
+                self._send_json(400, {"ok": False, "message": "Admin key cannot match the free key."})
+                return
+            updates["admin_key"] = ak
+
+        if not updates:
+            self._send_json(400, {"ok": False, "message": "No valid key settings provided."})
+            return
+
+        with DB_LOCK:
+            conn = get_db()
+            try:
+                for k, v in updates.items():
+                    conn.execute(
+                        """INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+                           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at""",
+                        (k, v, ts),
+                    )
+                detail = ", ".join(
+                    f"{k}={'[UPDATED]' if k == 'admin_key' else ('ON' if v == '1' else 'OFF')}"
+                    for k, v in updates.items()
+                )
+                log_audit(conn, "admin", "KEY_SETTINGS", "", detail)
+                conn.commit()
+                ks = get_key_settings(conn)
+            finally:
+                conn.close()
+        trigger_auto_backup("key_settings")
+        self._send_json(200, {"ok": True, "key_settings": ks, "message": "Key settings updated!"})
 
     def _handle_admin_update_app_config(self, body: dict) -> None:
         ts = now_epoch()
@@ -2485,13 +1880,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
         for k in DEFAULT_APP_CONFIG.keys():
             if k in body:
                 v = body[k]
-                if isinstance(v, bool):
-                    updates[k] = v
-                elif isinstance(v, (int, float)):
-                    updates[k] = bool(v)
-                else:
-                    updates[k] = str(v).strip().lower() in ("1", "true", "yes", "on")
-
+                updates[k] = v if isinstance(v, bool) else (str(v).strip().lower() in ("1", "true", "yes", "on"))
         if not updates:
             self._send_json(400, {"ok": False, "message": "No valid config keys provided."})
             return
@@ -2542,16 +1931,10 @@ class CryonexHandler(BaseHTTPRequestHandler):
                        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at""",
                     (SHIELD_RULES_SETTING_KEY, json.dumps(clean), ts),
                 )
-                detail = (
-                    f"v{next_ver} dom={len(clean['domains'])} ip={len(clean['ips'])} "
-                    f"tcp={len(clean['deny_tcp_ports'])} udp={len(clean['deny_udp_ports'])} "
-                    f"lua={len(clean['lua_packets'])} dot_quic={clean['force_dot_quic']}"
-                )
-                log_audit(conn, "admin", "SHIELD_RULES", "", detail)
+                log_audit(conn, "admin", "SHIELD_RULES", "", f"v{next_ver}")
                 conn.commit()
             finally:
                 conn.close()
-
         trigger_auto_backup("shield_rules")
         self._send_json(200, {"ok": True, "shield_rules": clean, "message": f"OTA Shield Rules v{next_ver} pushed live!"})
 
@@ -2575,10 +1958,7 @@ class CryonexHandler(BaseHTTPRequestHandler):
             mode = "merge"
         snapshot = body.get("snapshot") if isinstance(body.get("snapshot"), dict) else body
         ok, msg, stats = restore_backup_snapshot(snapshot, mode=mode)
-        if not ok:
-            self._send_json(400, {"ok": False, "message": msg})
-            return
-        self._send_json(200, {"ok": True, "message": msg, "restored": stats})
+        self._send_json(200 if ok else 400, {"ok": ok, "message": msg, "restored": stats})
 
     def _handle_admin_backup_github(self) -> None:
         ok, msg = push_github_backup(reason="manual", force=True)
@@ -2624,14 +2004,12 @@ def main() -> None:
     auto_restore_from_github_if_empty()
     srv = CryonexHTTPServer((HOST, PORT), CryonexHandler)
     print("=" * 62)
-    print("  CRYONEX V1.6.23 AUTH SERVER & ADMIN PANEL (DOCKER)")
+    print("  CRYONEX V1.8.5 KEY AUTH SERVER & ADMIN PANEL")
     print("=" * 62)
     print(f"  Listening : {HOST}:{PORT}")
     print(f"  Database  : {DB_PATH}")
+    print(f"  Free Key  : {FREE_KEY_CODE} (always active)")
     print(f"  Ed25519   : {'ENABLED (pub=' + ED25519_PUBKEY.hex()[:12] + '...)' if len(ED25519_SEED) == 32 else 'STANDBY (HMAC-SHA256 active)'}")
-    print(f"  Resend OTP: {'ENABLED (' + RESEND_FROM_EMAIL + ')' if RESEND_API_KEY else 'DISABLED'}")
-    print(f"  Brevo  OTP: {'ENABLED (' + (BREVO_FROM_EMAIL or RESEND_FROM_EMAIL) + ')' if BREVO_API_KEY else 'DISABLED'}")
-    print(f"  Primary   : {OTP_PROVIDER.upper()} (auto-failover enabled)")
     print(f"  GH Backup : {'ENABLED (' + GITHUB_BACKUP_REPO + '/' + GITHUB_BACKUP_PATH + ')' if github_backup_enabled() else 'DISABLED'}")
     print("=" * 62)
     try:

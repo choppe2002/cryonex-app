@@ -1354,10 +1354,9 @@ public final class AppUpdater {
     }
 
     private static String formatSimpleChangelog(String raw) {
-        String fallback = "✦  New improvements & bug fixes\n✦  Smoother performance & stability";
+        String fallback = "✦  Bug fixes and improvements\n✦  Better stability and performance";
         if (raw == null || raw.trim().isEmpty()) return fallback;
         String cleaned = raw.trim();
-        // Strip leading "Cryonex vX.Y.Z (build N): " prefix if from a commit subject
         int colonIdx = cleaned.indexOf(':');
         if (colonIdx > 0 && colonIdx < 40 && cleaned.substring(0, colonIdx).toLowerCase(Locale.US).contains("cryonex")) {
             cleaned = cleaned.substring(colonIdx + 1).trim();
@@ -1373,7 +1372,7 @@ public final class AppUpdater {
             if (item.isEmpty()) continue;
             if (sb.length() > 0) sb.append('\n');
             sb.append("✦  ").append(item);
-            if (++count >= 4) break;
+            if (++count >= 3) break;
         }
         return sb.length() > 0 ? sb.toString() : fallback;
     }

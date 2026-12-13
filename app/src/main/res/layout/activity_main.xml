@@ -54,7 +54,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
                     android:letterSpacing="0.14"
-                    android:text="CRYONEX V1.7.1"
+                    android:text="CRYONEX V1.8.5"
                     android:textColor="@color/cx_white"
                     android:textSize="22sp"
                     android:textStyle="bold" />
@@ -97,7 +97,7 @@
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
                         android:letterSpacing="0.14"
-                        android:text="ACCOUNT"
+                        android:text="LICENSE"
                         android:textColor="@color/cx_violet"
                         android:textSize="10.5sp"
                         android:textStyle="bold" />
@@ -136,7 +136,7 @@
                             android:layout_height="wrap_content"
                             android:ellipsize="end"
                             android:maxLines="1"
-                            android:text="user@example.com"
+                            android:text="CX-FREE2026-PV47"
                             android:textColor="@color/cx_white"
                             android:textSize="13sp"
                             android:textStyle="bold" />
@@ -651,7 +651,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="Direct Root mode (Magisk / KernelSU / APatch): kernel L3-L7 Shield, uinput touch &amp; floating menu sync."
+                    android:text="Root mode for rooted devices."
                     android:textColor="@color/cx_muted"
                     android:textSize="11sp" />
 
@@ -769,7 +769,7 @@
                 android:background="@drawable/btn_primary"
                 android:elevation="6dp"
                 android:letterSpacing="0.10"
-                android:text="START CRYONEX V1.8.0"
+                android:text="START CRYONEX V1.8.5"
                 android:textAllCaps="true"
                 android:textColor="@color/cx_white"
                 android:textSize="14.5sp"

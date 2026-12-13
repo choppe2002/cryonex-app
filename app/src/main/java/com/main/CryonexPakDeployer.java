@@ -88,8 +88,15 @@ public final class CryonexPakDeployer {
     }
 
     public static DeployResult deploy(Context ctx, String gamePkg, boolean hasRoot) {
+        return deploy(ctx, gamePkg, hasRoot, null);
+    }
+
+    public static DeployResult deploy(Context ctx, String gamePkg, boolean hasRoot, String signedLease) {
         if (ctx == null || gamePkg == null || gamePkg.isEmpty()) {
             return new DeployResult(false, "Invalid game package", "none");
+        }
+        if (signedLease == null || signedLease.trim().isEmpty()) {
+            return new DeployResult(false, "Active key session required", "none");
         }
         if (!ShizukuController.canRunShell() && !hasRoot) {
             return new DeployResult(false, "Grant Shizuku permission or Root access first", "none");
@@ -105,20 +112,25 @@ public final class CryonexPakDeployer {
         }
 
         try {
-            File stPak  = stageAssetToExternal(ctx, stageDir, ASSET_PAK, TARGET_PAK_NAME);
-            File stLua  = stageAssetToExternal(ctx, stageDir, ASSET_1LUA, "1.lua");
-            File stCore = stageAssetToExternal(ctx, stageDir, ASSET_CORE, "cryonex_core.lua");
-            File stCfg  = new File(stageDir, "cryonex_pak_cfg.txt");
+            File stPak   = stageAssetToExternal(ctx, stageDir, ASSET_PAK, TARGET_PAK_NAME);
+            File stLua   = stageAssetToExternal(ctx, stageDir, ASSET_1LUA, "1.lua");
+            File stCore  = stageAssetToExternal(ctx, stageDir, ASSET_CORE, "cryonex_core.lua");
+            File stCfg   = new File(stageDir, "cryonex_pak_cfg.txt");
+            File stLease = new File(stageDir, "cryonex_lease.dat");
             try (FileOutputStream fos = new FileOutputStream(stCfg)) {
                 fos.write(buildLiveLuaConfigText().getBytes(StandardCharsets.UTF_8));
+            }
+            try (FileOutputStream fos = new FileOutputStream(stLease)) {
+                fos.write(signedLease.trim().getBytes(StandardCharsets.UTF_8));
             }
 
             String paksDir = getGamePaksDir(gamePkg);
             String pufferDir = paksDir + "/puffer_temp";
-            String dstPak  = paksDir + "/" + TARGET_PAK_NAME;
-            String dstLua  = pufferDir + "/1.lua";
-            String dstCore = pufferDir + "/cryonex_core.lua";
-            String dstCfg  = pufferDir + "/cryonex_pak_cfg.txt";
+            String dstPak   = paksDir + "/" + TARGET_PAK_NAME;
+            String dstLua   = pufferDir + "/1.lua";
+            String dstCore  = pufferDir + "/cryonex_core.lua";
+            String dstCfg   = pufferDir + "/cryonex_pak_cfg.txt";
+            String dstLease = pufferDir + "/cryonex_lease.dat";
 
             StringBuilder cmd = new StringBuilder();
             cmd.append("mkdir -p ").append(ShizukuShell.shellQuote(pufferDir)).append(" && ");
@@ -129,15 +141,17 @@ public final class CryonexPakDeployer {
             cmd.append("cp -f ").append(ShizukuShell.shellQuote(stLua.getAbsolutePath())).append(" ").append(ShizukuShell.shellQuote(dstLua)).append(" && ");
             cmd.append("cp -f ").append(ShizukuShell.shellQuote(stCore.getAbsolutePath())).append(" ").append(ShizukuShell.shellQuote(dstCore)).append(" && ");
             cmd.append("cp -f ").append(ShizukuShell.shellQuote(stCfg.getAbsolutePath())).append(" ").append(ShizukuShell.shellQuote(dstCfg)).append(" && ");
+            cmd.append("cp -f ").append(ShizukuShell.shellQuote(stLease.getAbsolutePath())).append(" ").append(ShizukuShell.shellQuote(dstLease)).append(" && ");
             cmd.append("chmod 0644 ").append(ShizukuShell.shellQuote(dstPak)).append(" ")
                .append(ShizukuShell.shellQuote(dstLua)).append(" ")
                .append(ShizukuShell.shellQuote(dstCore)).append(" ")
-               .append(ShizukuShell.shellQuote(dstCfg));
+               .append(ShizukuShell.shellQuote(dstCfg)).append(" && ");
+            cmd.append("chmod 0666 ").append(ShizukuShell.shellQuote(dstLease));
 
             ShizukuShell.ExecResult res = ShizukuShell.execAuto(hasRoot, cmd.toString());
             // Clean staging files cleanly
             //noinspection ResultOfMethodCallIgnored
-            stPak.delete(); stLua.delete(); stCore.delete(); stCfg.delete();
+            stPak.delete(); stLua.delete(); stCore.delete(); stCfg.delete(); stLease.delete();
 
             if (!res.ok()) {
                 return new DeployResult(false, "Deploy failed (" + res.backend + "): " + res.output, res.backend);
@@ -148,9 +162,10 @@ public final class CryonexPakDeployer {
             records.add(new PakInstallRecords.Entry(dstLua, ""));
             records.add(new PakInstallRecords.Entry(dstCore, ""));
             records.add(new PakInstallRecords.Entry(dstCfg, ""));
+            records.add(new PakInstallRecords.Entry(dstLease, ""));
             PakInstallRecords.save(ctx, gamePkg, records);
 
-            return new DeployResult(true, "Pak + Lua injected (" + res.backend.toUpperCase(Locale.US) + ")", res.backend);
+            return new DeployResult(true, "Injected successfully", res.backend);
         } catch (Throwable t) {
             return new DeployResult(false, "Pak staging failed: " + t.getMessage(), "none");
         }
@@ -180,13 +195,14 @@ public final class CryonexPakDeployer {
                .append(ShizukuShell.shellQuote(pufferDir + "/cryonex_core.lua")).append(" ")
                .append(ShizukuShell.shellQuote(pufferDir + "/cryonex_pak_cfg.txt")).append(" ")
                .append(ShizukuShell.shellQuote(pufferDir + "/cryonex_status.txt")).append(" ")
+               .append(ShizukuShell.shellQuote(pufferDir + "/cryonex_lease.dat")).append(" ")
                .append(ShizukuShell.shellQuote(pufferDir + "/cryonex_lua_settings.txt")).append("; ");
         }
         cmd.append("true");
         ShizukuShell.ExecResult res = ShizukuShell.execAuto(hasRoot, cmd.toString());
         if (res.ok()) {
             PakInstallRecords.clear(ctx);
-            return new DeployResult(true, "Restored stock game files (" + res.backend + ")", res.backend);
+            return new DeployResult(true, "Restored to stock", res.backend);
         }
         return new DeployResult(false, "Cleanup failed: " + res.output, res.backend);
     }

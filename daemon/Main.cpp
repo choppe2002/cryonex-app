@@ -568,6 +568,7 @@ struct CachedWorldObj {
     bool isBox = false;
     bool hasFixedPos = false;
     Vec3 fixedPos{};
+    float scanDist = 0.0f;
     char label[19]{};
 };
 
@@ -855,7 +856,7 @@ static void ExpandBatchPickup(pid_t pid, uintptr_t batchObj, const Vec3& refCamP
     }
     if (!Memory::IsValidPtr(idsPtr) || !Memory::IsValidPtr(tfPtr)) return;
     int32_t n = std::min(idsCnt, tfCnt);
-    if (n <= 0 || n > 256) return;
+    if (n <= 0 || n > 512) return;
 
     Memory::Read(pid, batchObj + Offsets::BatchHiddenFlags, hidPtr);
     Memory::Read(pid, batchObj + Offsets::BatchHiddenFlags + sizeof(uintptr_t), hidCnt);
@@ -868,7 +869,7 @@ static void ExpandBatchPickup(pid_t pid, uintptr_t batchObj, const Vec3& refCamP
     }
 
     scratch.hidBuf.clear();
-    if (Memory::IsValidPtr(hidPtr) && hidCnt >= n && hidCnt <= 256) {
+    if (Memory::IsValidPtr(hidPtr) && hidCnt >= n && hidCnt <= 512) {
         scratch.hidBuf.resize(static_cast<size_t>(n));
         if (!ReadBytes(pid, hidPtr, scratch.hidBuf.data(), scratch.hidBuf.size())) scratch.hidBuf.clear();
     }
@@ -876,7 +877,7 @@ static void ExpandBatchPickup(pid_t pid, uintptr_t batchObj, const Vec3& refCamP
     Vec3 actorPos{};
     bool hasActorPos = ReadActorWorldPos(pid, batchObj, actorPos);
 
-    for (int32_t i = 0; i < n && outItems.size() < 120; ++i) {
+    for (int32_t i = 0; i < n && outItems.size() < 600; ++i) {
         if (!scratch.hidBuf.empty() && scratch.hidBuf[i] != 0) continue;
 
         int32_t typeSpecId = 0;
@@ -892,13 +893,15 @@ static void ExpandBatchPickup(pid_t pid, uintptr_t batchObj, const Vec3& refCamP
             pos.z += actorPos.z;
         }
         if (!IsValidWorldPos(pos)) continue;
-        if (hasRefPos && DistMeters(refCamPos, pos) > 200.0f) continue;
+        float distM = hasRefPos ? DistMeters(refCamPos, pos) : 0.0f;
+        if (hasRefPos && distM > 320.0f) continue;
 
         CachedWorldObj w{};
         w.addr = batchObj;
         w.itemId = typeSpecId;
         w.hasFixedPos = true;
         w.fixedPos = pos;
+        w.scanDist = distM;
         if (!LookupItemById(typeSpecId, w.category, w.label)) {
             if (typeSpecId < 100000 || typeSpecId >= 700000) continue;
             w.category = CategoryFromItemId(typeSpecId);
@@ -1441,35 +1444,39 @@ static void ScannerThread() {
                 }
                 case ActorKind::BATCH_PICKUP: {
                     batchSeenCount++;
-                    if (wantItems && freshItems.size() < 120) {
+                    if (wantItems && freshItems.size() < 600) {
                         ExpandBatchPickup(pid, obj, refCamPos, hasRefPos, batchScratch, freshItems);
                     }
                     break;
                 }
                 case ActorKind::BOX: {
-                    if (wantItems && freshItems.size() < 120) {
+                    if (wantItems && freshItems.size() < 600) {
                         Vec3 ipos{};
                         if (!ReadActorWorldPos(pid, obj, ipos)) break;
-                        if (hasRefPos && DistMeters(refCamPos, ipos) > 350.0f) break;
+                        float boxDist = hasRefPos ? DistMeters(refCamPos, ipos) : 0.0f;
+                        if (hasRefPos && boxDist > 450.0f) break;
                         CachedWorldObj w{};
                         w.addr = obj;
                         w.category = meta.category;
                         w.isBox = true;
+                        w.scanDist = boxDist;
                         memcpy(w.label, meta.label, sizeof(w.label));
                         freshItems.push_back(w);
                     }
                     break;
                 }
                 case ActorKind::PICKUP: {
-                    if (wantItems && freshItems.size() < 120) {
+                    if (wantItems && freshItems.size() < 600) {
                         if (IsItemPickedUp(pid, obj)) break;
                         Vec3 ipos{};
                         if (!ReadActorWorldPos(pid, obj, ipos)) break;
-                        if (hasRefPos && DistMeters(refCamPos, ipos) > 220.0f) break;
+                        float pickDist = hasRefPos ? DistMeters(refCamPos, ipos) : 0.0f;
+                        if (hasRefPos && pickDist > 320.0f) break;
                         CachedWorldObj w{};
                         w.addr = obj;
                         w.category = meta.category;
                         w.itemId = meta.itemId;
+                        w.scanDist = pickDist;
                         memcpy(w.label, meta.label, sizeof(w.label));
 
                         int32_t defId = 0;
@@ -1657,6 +1664,17 @@ static void ScannerThread() {
                     if (!Memory::IsValidPtr(localPawn)) Memory::Read(pid, camPc + Offsets::AcknowledgedPawn, localPawn);
                 }
             }
+        }
+
+        if (freshItems.size() > 320) {
+            std::partial_sort(freshItems.begin(), freshItems.begin() + 320, freshItems.end(),
+                [](const CachedWorldObj& a, const CachedWorldObj& b) {
+                    bool aHigh = a.isBox || a.category == 1;
+                    bool bHigh = b.isBox || b.category == 1;
+                    if (aHigh != bHigh) return aHigh;
+                    return a.scanDist < b.scanDist;
+                });
+            freshItems.resize(320);
         }
 
         {
@@ -2801,7 +2819,8 @@ int main(int argc, char** argv) {
                         if (!ReadActorWorldPos(pid, it.addr, pos)) continue;
                     }
                     float dist = DistMeters(pov.location, pos);
-                    if (dist < 0.8f || dist > 200.0f) continue;
+                    float maxLootDist = (it.isBox || it.category == 1) ? 450.0f : 320.0f;
+                    if (dist < 0.8f || dist > maxLootDist) continue;
                     CachedWorldScreenItem cw{};
                     cw.pos = pos; cw.category = it.category; cw.itemId = it.itemId;
                     memcpy(cw.label, it.label, sizeof(cw.label));
@@ -2835,7 +2854,8 @@ int main(int argc, char** argv) {
             candItems.clear();
             for (const auto& cw : cachedItemWorld) {
                 float dist = DistMeters(pov.location, cw.pos);
-                if (dist < 0.8f || dist > 200.0f) continue;
+                float maxEmitDist = (cw.category == 1) ? 450.0f : 320.0f;
+                if (dist < 0.8f || dist > maxEmitDist) continue;
                 Vec2 scr{};
                 float depth = 0.0f;
                 if (!ProjectWithBasis(cw.pos, pov, basis, scr, depth)) continue;
@@ -2847,10 +2867,13 @@ int main(int argc, char** argv) {
                 memcpy(wo.label, cw.label, sizeof(wo.label));
                 candItems.push_back(wo);
             }
-            static constexpr size_t MAX_EMIT_ITEMS = 48;
+            static constexpr size_t MAX_EMIT_ITEMS = 96;
             if (candItems.size() > MAX_EMIT_ITEMS) {
                 std::partial_sort(candItems.begin(), candItems.begin() + MAX_EMIT_ITEMS, candItems.end(),
-                    [](const Proto::WorldObject& a, const Proto::WorldObject& b) { return a.dist < b.dist; });
+                    [](const Proto::WorldObject& a, const Proto::WorldObject& b) {
+                        if ((a.category == 1) != (b.category == 1)) return a.category == 1;
+                        return a.dist < b.dist;
+                    });
             }
             uint32_t iCnt = static_cast<uint32_t>(std::min<size_t>(candItems.size(), MAX_EMIT_ITEMS));
             for (uint32_t i = 0; i < iCnt; ++i) pkt.items[i] = candItems[i];

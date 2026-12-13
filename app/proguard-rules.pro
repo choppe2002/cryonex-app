@@ -51,7 +51,6 @@
 -keep class com.main.ShieldRulesStore { *; }
 -keep class com.main.RootIptablesFirewall { *; }
 -keep class com.main.RootShieldToolkit { *; }
--keep class com.main.LiveTelemetry { *; }
 -keep class com.main.CryonexXposedHook { *; }
 -keep class com.main.CryonexXposedHook$* { *; }
 -keep class rikka.shizuku.** { *; }

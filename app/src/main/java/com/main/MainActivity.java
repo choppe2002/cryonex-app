@@ -199,7 +199,6 @@ public class MainActivity extends AppCompatActivity {
             stopService(new Intent(this, FloatLogo.class));
             stopService(new Intent(this, FloatAimbot.class));
             stopService(new Intent(this, Overlay.class));
-            LiveTelemetry.sendOfflineAsync(this);
             RootShieldToolkit.shutdownShieldAndCleanLogs(getApplicationContext(), false);
             AuthManager.logout(this);
             Intent i = new Intent(this, LoginActivity.class);
@@ -358,9 +357,7 @@ public class MainActivity extends AppCompatActivity {
             AppUpdater.showBanner(this, "Telegram: @CryonexPubg", AppUpdater.BANNER_INFO);
         });
 
-        // Sync remote Admin lock controls + start live telemetry + silently check GitHub Releases for newer APK
-        LiveTelemetry.start(this);
-        LiveTelemetry.pingNow(this);
+        // Sync remote Admin lock controls + silently check GitHub Releases for newer APK
         refreshRemoteConfigAsync();
         AppUpdater.checkForUpdate(this, true);
         startDashboardAnimations();
@@ -581,16 +578,20 @@ public class MainActivity extends AppCompatActivity {
 
     private void refreshAccountCard() {
         if (txtAccountEmail == null) return;
-        String email = AuthManager.currentEmail;
-        if (email == null || email.isEmpty()) email = AuthManager.getSavedEmail(this);
-        txtAccountEmail.setText(email.isEmpty() ? "Signed In" : email);
-
+        String key = AuthManager.currentKey;
+        if (key == null || key.isEmpty()) key = AuthManager.getSavedKey(this);
         String plan = AuthManager.currentPlan != null ? AuthManager.currentPlan.toUpperCase(Locale.US) : "ACTIVE";
-        if ("TRIAL".equals(plan)) {
-            txtAccountPlan.setText("7D TRIAL");
+        if ("ADMIN".equals(plan)) {
+            txtAccountEmail.setText("ADMIN KEY");
+            txtAccountPlan.setText("ADMIN");
+            txtAccountPlan.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
+        } else if ("FREE".equals(plan)) {
+            txtAccountEmail.setText(key.isEmpty() ? "CX-FREE2026-PV47" : key);
+            txtAccountPlan.setText("FREE");
             txtAccountPlan.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
         } else {
-            txtAccountPlan.setText(plan.isEmpty() ? "PRO" : plan);
+            txtAccountEmail.setText(key.isEmpty() ? "Active Key" : key);
+            txtAccountPlan.setText("PAID");
             txtAccountPlan.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
         }
         txtAccountRemaining.setText(AuthManager.formatRemainingTime());
@@ -1331,22 +1332,41 @@ public class MainActivity extends AppCompatActivity {
             }
             return;
         }
+        int gameUid = 0;
+        try {
+            gameUid = getPackageManager().getApplicationInfo(gamePkg, 0).uid;
+        } catch (Throwable ignored) {}
+        final int targetUid = gameUid;
+
         btnStart.setEnabled(false);
-        btnStart.setText("INJECTING PAK + LUA...");
-        AppUpdater.showBanner(this, "Deploying Cryonex Pak + Lua to " + gameLabel + "...", AppUpdater.BANNER_LOADING);
+        btnStart.setText("INJECTING...");
+        AppUpdater.showBanner(this, "Injecting " + gameLabel + "...", AppUpdater.BANNER_LOADING);
         new Thread(() -> {
-            CryonexPakDeployer.DeployResult res = CryonexPakDeployer.deploy(this, gamePkg, hasRoot);
+            AuthManager.LeaseResult leaseRes = AuthManager.requestPakLease(this, gamePkg, targetUid);
+            if (!leaseRes.ok || leaseRes.lease.isEmpty()) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    btnStart.setEnabled(true);
+                    applyRootModeUi(false);
+                    AppUpdater.showBanner(this, leaseRes.message, AppUpdater.BANNER_ERROR);
+                    if (leaseRes.disabled || leaseRes.expired || !AuthManager.isAuthorized()) {
+                        enforceAuthOrRedirect();
+                    }
+                });
+                return;
+            }
+            CryonexPakDeployer.DeployResult res = CryonexPakDeployer.deploy(this, gamePkg, hasRoot, leaseRes.lease);
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 btnStart.setEnabled(true);
                 applyRootModeUi(false);
-                AppUpdater.showBanner(this, res.message, res.ok ? AppUpdater.BANNER_SUCCESS : AppUpdater.BANNER_ERROR);
+                AppUpdater.showBanner(this, res.ok ? ("Injected (" + gameLabel + ")") : res.message,
+                        res.ok ? AppUpdater.BANNER_SUCCESS : AppUpdater.BANNER_ERROR);
                 if (res.ok) {
                     AppUpdater.showStyledMessageDialog(
                             this,
-                            "Pak + Lua Injected (" + gameLabel + ")",
-                            res.message + "\n\nClean telemetry guards, UMG ESP, Vis+Smoke Aimbot, Recoil & 165 FPS loaded into "
-                                    + gamePkg + ".",
+                            "Injected (" + gameLabel + ")",
+                            "Ready to launch " + gameLabel + ".",
                             true,
                             "LAUNCH " + gameLabel,
                             () -> CryonexPakDeployer.launchGame(this, gamePkg));
@@ -1427,12 +1447,12 @@ public class MainActivity extends AppCompatActivity {
             radioArch.setVisibility(isPak ? View.GONE : View.VISIBLE);
         }
         if (isPak) {
-            btnStart.setText("INJECT PAK + LUA V" + BuildConfig.VERSION_NAME);
-            txtModeHint.setText("Non-Root Shizuku (or Root) Pak + Lua mode: injects clean in-game UE4 ESP, Vis+Smoke Aimbot, Recoil & 165 FPS.");
+            btnStart.setText("INJECT V" + BuildConfig.VERSION_NAME);
+            txtModeHint.setText("Non-Root (Shizuku) or Root Pak mode.");
             refreshShizukuUi();
         } else {
             btnStart.setText("START CRYONEX V" + BuildConfig.VERSION_NAME);
-            txtModeHint.setText("Direct Root mode (Magisk / KernelSU / APatch): kernel L3-L7 Shield, uinput touch & floating menu sync.");
+            txtModeHint.setText("Root mode for rooted devices.");
         }
         refreshRootStatus(showPopupIfDenied && !isPak);
         refreshUnifiedShieldCard();

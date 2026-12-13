@@ -34,9 +34,9 @@ import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 
 /**
- * Cryonex V1.6 Server-Authoritative Auth & Subscription Manager.
- * - All session tokens are HMAC-SHA256 verified inside stripped native C++ (libcryonex.so + sock64)
- * - Uses kernel CLOCK_MONOTONIC deadline so device clock rollback cannot extend subscriptions
+ * Cryonex v1.8.5 Key-Based Auth & Remote Config Manager.
+ * - All session tokens are Ed25519 / HMAC-SHA256 verified inside stripped native C++ (libcryonex.so)
+ * - Uses kernel CLOCK_MONOTONIC deadline so device clock rollback cannot extend keys
  */
 public final class AuthManager {
     static {
@@ -53,7 +53,8 @@ public final class AuthManager {
     private static final String PREFS = "cryonex_auth_session";
     private static final String CFG_PREFS = "cryonex_app_config";
 
-    public static volatile String currentEmail = "";
+    public static volatile String currentKey = "";
+    public static volatile String currentKeyType = "";
     public static volatile String currentPlan = "";
     public static volatile long currentExpiresAt = 0L;
     public static volatile long currentServerNow = 0L;
@@ -193,16 +194,11 @@ public final class AuthManager {
     public static final class AuthResult {
         public boolean ok;
         public boolean expired;
-        public boolean banned;
-        public boolean trialAlreadyUsed;
-        public boolean otpRequired;
-        public boolean trialActiveHint;
+        public boolean disabled;
         public String message = "";
-        public String email = "";
+        public String licenseKey = "";
+        public String keyType = "";
         public String plan = "";
-        public String hintEmail = "";
-        public String hintRemaining = "";
-        public String hintMessage = "";
         public long expiresAt = 0L;
         public long serverNow = 0L;
     }
@@ -225,10 +221,6 @@ public final class AuthManager {
         }
     }
 
-    /**
-     * Restores native cryptographic session authorization from the last server-signed token
-     * after an OS low-memory process restart (START_STICKY), without weakening expiry or device checks.
-     */
     public static boolean restoreAuthIfNeeded(Context ctx) {
         if (isAuthorized()) return true;
         if (ctx == null) return false;
@@ -244,7 +236,8 @@ public final class AuthManager {
             String deviceId = DeviceIdHelper.getDeviceId(ctx);
             if (deviceId == null || deviceId.length() < 8) return false;
             if (nativeVerifyToken(tok, deviceId)) {
-                currentEmail = p.getString("email", "");
+                currentKey = p.getString("licenseKey", "");
+                currentKeyType = p.getString("keyType", "");
                 currentPlan = p.getString("plan", "");
                 currentExpiresAt = p.getLong("expiresAt", 0L);
                 currentServerNow = p.getLong("serverNow", 0L);
@@ -256,18 +249,19 @@ public final class AuthManager {
 
     public static boolean hasSavedSession(Context ctx) {
         SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String em = p.getString("email", "");
+        String key = p.getString("licenseKey", "");
         String sk = p.getString("sessionKey", "");
-        return !em.isEmpty() && !sk.isEmpty();
+        return !key.isEmpty() && !sk.isEmpty();
     }
 
-    public static String getSavedEmail(Context ctx) {
-        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("email", "");
+    public static String getSavedKey(Context ctx) {
+        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("licenseKey", "");
     }
 
     public static void logout(Context ctx) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply();
-        currentEmail = "";
+        currentKey = "";
+        currentKeyType = "";
         currentPlan = "";
         currentExpiresAt = 0L;
         currentServerNow = 0L;
@@ -289,6 +283,12 @@ public final class AuthManager {
     }
 
     public static String formatRemainingTime() {
+        if ("ADMIN".equalsIgnoreCase(currentPlan) || "admin".equalsIgnoreCase(currentKeyType)) {
+            return "Unlimited Access";
+        }
+        if ("FREE".equalsIgnoreCase(currentPlan) || "free".equalsIgnoreCase(currentKeyType) || currentExpiresAt <= 0L) {
+            return "Always Active";
+        }
         long rem = currentExpiresAt - currentServerNow;
         if (rem <= 0L) return "Expired";
         long days = rem / 86400L;
@@ -299,24 +299,122 @@ public final class AuthManager {
         return Math.max(1L, mins) + "m left";
     }
 
-    public static AuthResult login(Context ctx, String email, String password) {
-        return performAuthPost(ctx, "/api/login", email, password, null, null, true);
+    public static AuthResult loginWithKey(Context ctx, String licenseKey) {
+        return performAuthPost(ctx, "/api/key-login", licenseKey, null);
     }
 
-    public static AuthResult register(Context ctx, String email, String password) {
-        return register(ctx, email, password, "");
+    public static AuthResult verifySavedSession(Context ctx) {
+        SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String key = p.getString("licenseKey", "");
+        String sessionKey = p.getString("sessionKey", "");
+        if (key.isEmpty() || sessionKey.isEmpty()) {
+            AuthResult r = new AuthResult();
+            r.ok = false;
+            r.message = "No saved session";
+            return r;
+        }
+        return performAuthPost(ctx, "/api/verify", key, sessionKey);
     }
 
-    public static AuthResult register(Context ctx, String email, String password, String otpCode) {
-        return performAuthPost(ctx, "/api/register", email, password, null, otpCode, true);
+    public static final class LeaseResult {
+        public boolean ok;
+        public boolean expired;
+        public boolean disabled;
+        public String lease = "";
+        public String message = "";
     }
 
-    public static AuthResult sendOtp(Context ctx, String email) {
-        return performAuthPost(ctx, "/api/send-otp", email, null, null, null, false);
-    }
+    public static LeaseResult requestPakLease(Context ctx, String gamePkg, int gameUid) {
+        LeaseResult res = new LeaseResult();
+        if (ctx == null || gamePkg == null || gamePkg.isEmpty()) {
+            res.message = "Invalid game package";
+            return res;
+        }
+        SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String key = p.getString("licenseKey", currentKey != null ? currentKey : "");
+        String sessionKey = p.getString("sessionKey", "");
+        String deviceId = DeviceIdHelper.getDeviceId(ctx);
+        if (key.isEmpty() || sessionKey.isEmpty()) {
+            res.message = "Please unlock with a valid key first.";
+            return res;
+        }
 
-    public static AuthResult checkDeviceStatus(Context ctx) {
-        return performAuthPost(ctx, "/api/device-status", "", null, null, null, false);
+        List<String> ipv4List = Collections.emptyList();
+        URL origUrl;
+        try {
+            origUrl = new URL(getAuthBaseUrl() + "/api/pak-lease");
+            if ("https".equalsIgnoreCase(origUrl.getProtocol())) {
+                ipv4List = resolveIpv4Addresses(origUrl.getHost());
+            }
+        } catch (Exception e) {
+            res.message = "Invalid auth URL";
+            return res;
+        }
+
+        Exception lastErr = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            HttpURLConnection conn = null;
+            try {
+                JSONObject body = new JSONObject();
+                body.put("license_key", key.trim().toUpperCase(Locale.US));
+                body.put("session_key", sessionKey);
+                body.put("device_id", deviceId);
+                body.put("game_pkg", gamePkg);
+                body.put("game_uid", Math.max(0, gameUid));
+
+                conn = openAuthConnection(origUrl, ipv4List, attempt);
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(attempt == 1 ? 8000 : 12000);
+                conn.setReadTimeout(attempt == 1 ? 12000 : 18000);
+                conn.setUseCaches(false);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                conn.setRequestProperty("Connection", "close");
+                conn.setRequestProperty("User-Agent", "CryonexApp/" + BuildConfig.VERSION_NAME);
+
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                    os.flush();
+                }
+
+                int code = conn.getResponseCode();
+                InputStream is = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
+                StringBuilder raw = new StringBuilder();
+                if (is != null) {
+                    try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = br.readLine()) != null) raw.append(line);
+                    }
+                }
+                JSONObject json = raw.length() > 0 ? new JSONObject(raw.toString()) : new JSONObject();
+                res.ok = json.optBoolean("ok", false);
+                res.lease = json.optString("lease", "");
+                res.expired = json.optBoolean("expired", false);
+                res.disabled = json.optBoolean("disabled", false);
+                res.message = json.optString("message", res.ok ? "OK" : ("HTTP " + code));
+                if (res.ok && !res.lease.isEmpty()) {
+                    return res;
+                }
+                res.ok = false;
+                if (code == 401 || code == 403 || res.disabled || res.expired) {
+                    try { nativeClearAuth(); } catch (Throwable ignored) {}
+                    return res;
+                }
+            } catch (IOException ioe) {
+                lastErr = ioe;
+                if (attempt < 3) {
+                    try { Thread.sleep(500L * attempt); } catch (InterruptedException ignored) {}
+                }
+            } catch (Exception e) {
+                lastErr = e;
+                break;
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+        res.ok = false;
+        res.message = "Cannot reach server (" + (lastErr != null ? lastErr.getClass().getSimpleName() : "NetworkError") + ")";
+        return res;
     }
 
     public static AuthResult submitOffsetsToGitHub(Context ctx, String pkg, String gameVer, String abi,
@@ -324,12 +422,12 @@ public final class AuthManager {
                                                    String luaRvas, String rawReport) {
         AuthResult res = new AuthResult();
         SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String email = p.getString("email", currentEmail != null ? currentEmail : "");
+        String key = p.getString("licenseKey", currentKey != null ? currentKey : "");
         String sessionKey = p.getString("sessionKey", "");
         String deviceId = DeviceIdHelper.getDeviceId(ctx);
-        if (email.isEmpty() || sessionKey.isEmpty()) {
+        if (key.isEmpty() || sessionKey.isEmpty()) {
             res.ok = false;
-            res.message = "Active login session required.";
+            res.message = "Active key session required.";
             return res;
         }
 
@@ -351,7 +449,7 @@ public final class AuthManager {
             HttpURLConnection conn = null;
             try {
                 JSONObject body = new JSONObject();
-                body.put("email", email.trim().toLowerCase(Locale.US));
+                body.put("license_key", key.trim().toUpperCase(Locale.US));
                 body.put("session_key", sessionKey);
                 body.put("device_id", deviceId);
                 body.put("package_name", pkg != null ? pkg : "");
@@ -389,7 +487,7 @@ public final class AuthManager {
                 }
                 JSONObject json = raw.length() > 0 ? new JSONObject(raw.toString()) : new JSONObject();
                 res.ok = json.optBoolean("ok", false);
-                res.message = json.optString("message", res.ok ? "Uploaded to GitHub!" : ("HTTP " + code));
+                res.message = json.optString("message", res.ok ? "Uploaded!" : ("HTTP " + code));
                 return res;
             } catch (IOException ioe) {
                 lastErr = ioe;
@@ -408,90 +506,8 @@ public final class AuthManager {
         return res;
     }
 
-    public static boolean sendHeartbeat(Context ctx, String execMode, String gameClient, String playState,
-                                        int matchDelta, boolean shieldActive, long shieldBlocked, int livePlayers) {
-        if (ctx == null) return false;
-        SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String email = p.getString("email", currentEmail != null ? currentEmail : "");
-        String sessionKey = p.getString("sessionKey", "");
-        return sendHeartbeatWithCreds(email, sessionKey, execMode, gameClient, playState, matchDelta, shieldActive, shieldBlocked, livePlayers);
-    }
-
-    public static boolean sendHeartbeatWithCreds(String email, String sessionKey, String execMode, String gameClient,
-                                                 String playState, int matchDelta, boolean shieldActive,
-                                                 long shieldBlocked, int livePlayers) {
-        if (email == null || email.isEmpty() || sessionKey == null || sessionKey.isEmpty()) return false;
-
-        List<String> ipv4List = Collections.emptyList();
-        URL origUrl;
-        try {
-            origUrl = new URL(getAuthBaseUrl() + "/api/heartbeat");
-            if ("https".equalsIgnoreCase(origUrl.getProtocol())) {
-                ipv4List = resolveIpv4Addresses(origUrl.getHost());
-            }
-        } catch (Exception e) {
-            return false;
-        }
-
-        for (int attempt = 1; attempt <= 2; attempt++) {
-            HttpURLConnection conn = null;
-            try {
-                JSONObject body = new JSONObject();
-                body.put("email", email.trim().toLowerCase(Locale.US));
-                body.put("session_key", sessionKey);
-                body.put("app_version", "v" + BuildConfig.VERSION_NAME);
-                body.put("exec_mode", execMode != null ? execMode : "");
-                body.put("game_client", gameClient != null ? gameClient : "");
-                body.put("play_state", playState != null ? playState : "idle");
-                body.put("match_delta", matchDelta);
-                body.put("shield_active", shieldActive);
-                body.put("shield_blocked", shieldBlocked);
-                body.put("live_players", livePlayers);
-
-                conn = openAuthConnection(origUrl, ipv4List, attempt);
-                conn.setRequestMethod("POST");
-                conn.setConnectTimeout(6000);
-                conn.setReadTimeout(8000);
-                conn.setUseCaches(false);
-                conn.setDoOutput(true);
-                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                conn.setRequestProperty("Connection", "close");
-                conn.setRequestProperty("User-Agent", "CryonexApp/" + BuildConfig.VERSION_NAME);
-
-                try (OutputStream os = conn.getOutputStream()) {
-                    os.write(body.toString().getBytes(StandardCharsets.UTF_8));
-                    os.flush();
-                }
-
-                int code = conn.getResponseCode();
-                return code >= 200 && code < 300;
-            } catch (Exception ignored) {
-                if (attempt < 2) {
-                    try { Thread.sleep(350L); } catch (InterruptedException ignored2) {}
-                }
-            } finally {
-                if (conn != null) conn.disconnect();
-            }
-        }
-        return false;
-    }
-
-    public static AuthResult verifySavedSession(Context ctx) {
-        SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String email = p.getString("email", "");
-        String sessionKey = p.getString("sessionKey", "");
-        if (email.isEmpty() || sessionKey.isEmpty()) {
-            AuthResult r = new AuthResult();
-            r.ok = false;
-            r.message = "No saved session";
-            return r;
-        }
-        return performAuthPost(ctx, "/api/verify", email, null, sessionKey, null, true);
-    }
-
     /**
-     * Custom SSLSocketFactory that preserves TLS SNI (Server Name Indication) when connecting
-     * directly to a resolved IPv4 address on 4G+ carriers where IPv6 routes time out.
+     * Custom SSLSocketFactory that preserves TLS SNI when connecting directly to IPv4 on 4G+ carriers.
      */
     private static final class SniSslSocketFactory extends SSLSocketFactory {
         private final SSLSocketFactory delegate;
@@ -564,14 +580,10 @@ public final class AuthManager {
         String origHost = origUrl.getHost();
         int port = origUrl.getPort();
 
-        // Attempt 1 & 3: Direct IPv4 + TLS SNI (bypasses broken 4G+ mobile IPv6 routes!)
-        // Attempt 2: Standard Android dual-stack (supports IPv6-only / NAT64 networks)
         if (isHttps && (attempt == 1 || attempt == 3) && !ipv4List.isEmpty()) {
             String ip = ipv4List.get((attempt == 3 && ipv4List.size() > 1) ? 1 : 0);
             String file = origUrl.getFile();
-            URL ipUrl = (port > 0)
-                    ? new URL("https", ip, port, file)
-                    : new URL("https", ip, file);
+            URL ipUrl = (port > 0) ? new URL("https", ip, port, file) : new URL("https", ip, file);
             HttpsURLConnection https = (HttpsURLConnection) ipUrl.openConnection();
             https.setSSLSocketFactory(new SniSslSocketFactory(HttpsURLConnection.getDefaultSSLSocketFactory(), origHost));
             https.setHostnameVerifier((hostname, session) -> {
@@ -590,13 +602,12 @@ public final class AuthManager {
             https.setRequestProperty("Host", origHost);
             return https;
         }
-
         return (HttpURLConnection) origUrl.openConnection();
     }
 
-    private static AuthResult performAuthPost(Context ctx, String path, String email, String password, String sessionKey, String otpCode, boolean requiresSignedToken) {
+    private static AuthResult performAuthPost(Context ctx, String path, String licenseKey, String sessionKey) {
         AuthResult res = new AuthResult();
-        String normEmail = (email != null) ? email.trim().toLowerCase(Locale.US) : "";
+        String normKey = (licenseKey != null) ? licenseKey.trim().toUpperCase(Locale.US) : "";
         String deviceId = DeviceIdHelper.getDeviceId(ctx);
         String legacyDeviceId = DeviceIdHelper.getLegacyDeviceId(ctx);
 
@@ -619,16 +630,14 @@ public final class AuthManager {
             HttpURLConnection conn = null;
             try {
                 JSONObject body = new JSONObject();
-                body.put("email", normEmail);
+                body.put("license_key", normKey);
                 body.put("device_id", deviceId);
                 if (legacyDeviceId != null && !legacyDeviceId.isEmpty() && !legacyDeviceId.equals(deviceId)) {
                     body.put("legacy_device_id", legacyDeviceId);
                 }
                 body.put("app_version", "v" + BuildConfig.VERSION_NAME);
                 body.put("token_alg", "ed25519");
-                if (password != null) body.put("password", password);
                 if (sessionKey != null) body.put("session_key", sessionKey);
-                if (otpCode != null && !otpCode.isEmpty()) body.put("otp_code", otpCode.trim());
 
                 conn = openAuthConnection(origUrl, ipv4List, attempt);
                 conn.setRequestMethod("POST");
@@ -640,9 +649,8 @@ public final class AuthManager {
                 conn.setRequestProperty("Connection", "close");
                 conn.setRequestProperty("User-Agent", "CryonexApp/" + BuildConfig.VERSION_NAME);
 
-                byte[] payloadBytes = body.toString().getBytes(StandardCharsets.UTF_8);
                 try (OutputStream os = conn.getOutputStream()) {
-                    os.write(payloadBytes);
+                    os.write(body.toString().getBytes(StandardCharsets.UTF_8));
                     os.flush();
                 }
 
@@ -662,28 +670,19 @@ public final class AuthManager {
                     applyAppConfigJson(ctx, embeddedCfg);
                 }
                 res.message = json.optString("message", code == 200 ? "OK" : ("Server error (" + code + ")"));
-                res.email = json.optString("email", normEmail);
-                res.plan = json.optString("plan", "none");
+                res.licenseKey = json.optString("license_key", normKey);
+                res.keyType = json.optString("key_type", "");
+                res.plan = json.optString("plan", "PAID");
                 res.expiresAt = json.optLong("expires_at", 0L);
+                long tokenExpiresAt = json.optLong("token_expires_at", res.expiresAt);
                 res.serverNow = json.optLong("server_now", 0L);
                 res.expired = json.optBoolean("expired", false);
-                res.banned = json.optBoolean("banned", false);
-                res.trialAlreadyUsed = json.optBoolean("trial_blocked", false);
-                res.otpRequired = json.optBoolean("otp_required", false);
-                res.trialActiveHint = json.optBoolean("trial_active_hint", false);
-                res.hintEmail = json.optString("hint_email", "");
-                res.hintRemaining = json.optString("hint_remaining", "");
-                res.hintMessage = json.optString("hint_message", "");
-
-                if (!requiresSignedToken) {
-                    res.ok = json.optBoolean("ok", false);
-                    return res;
-                }
+                res.disabled = json.optBoolean("disabled", false);
 
                 String newSessionKey = json.optString("session_key", "");
-                if (!newSessionKey.isEmpty() && !res.email.isEmpty()) {
+                if (!newSessionKey.isEmpty() && !res.licenseKey.isEmpty()) {
                     ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                            .putString("email", res.email)
+                            .putString("licenseKey", res.licenseKey)
                             .putString("sessionKey", newSessionKey)
                             .apply();
                 }
@@ -693,14 +692,18 @@ public final class AuthManager {
 
                 if (serverOk && !signedToken.isEmpty() && nativeVerifyToken(signedToken, deviceId)) {
                     res.ok = true;
-                    currentEmail = res.email;
+                    currentKey = res.licenseKey;
+                    currentKeyType = res.keyType;
                     currentPlan = res.plan;
                     currentExpiresAt = res.expiresAt;
                     currentServerNow = res.serverNow;
                     long nowMono = SystemClock.elapsedRealtime() / 1000L;
-                    long remSec = Math.max(0L, res.expiresAt - res.serverNow);
+                    long effectiveExp = tokenExpiresAt > 0L ? tokenExpiresAt : (res.serverNow + 365L * 86400L);
+                    long remSec = Math.max(0L, effectiveExp - res.serverNow);
                     ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                             .putString("signedToken", signedToken)
+                            .putString("licenseKey", res.licenseKey)
+                            .putString("keyType", res.keyType != null ? res.keyType : "")
                             .putString("plan", res.plan != null ? res.plan : "")
                             .putLong("expiresAt", res.expiresAt)
                             .putLong("serverNow", res.serverNow)
@@ -709,8 +712,8 @@ public final class AuthManager {
                             .apply();
                 } else {
                     res.ok = false;
-                    boolean explicitAuthReject = (code == 401 || code == 403 || res.banned || res.expired || serverOk);
-                    if (explicitAuthReject) {
+                    boolean explicitReject = (code == 401 || code == 403 || res.disabled || res.expired || serverOk);
+                    if (explicitReject) {
                         try { nativeClearAuth(); } catch (Throwable ignored) {}
                         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                                 .remove("signedToken")
@@ -738,9 +741,9 @@ public final class AuthManager {
 
         res.ok = false;
         if (lastErr instanceof SocketTimeoutException) {
-            res.message = "Server timed out. Check your internet or switch Wi-Fi / Mobile Data and retry.";
+            res.message = "Server timed out. Check your internet and retry.";
         } else {
-            res.message = "Cannot reach auth server (" + (lastErr != null ? lastErr.getClass().getSimpleName() : "NetworkError") + ")";
+            res.message = "Cannot reach server (" + (lastErr != null ? lastErr.getClass().getSimpleName() : "NetworkError") + ")";
         }
         return res;
     }

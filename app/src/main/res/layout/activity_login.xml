@@ -26,7 +26,7 @@
             android:paddingEnd="20dp"
             android:paddingBottom="24dp">
 
-            <!-- Main Glassmorphic Auth Card -->
+            <!-- Main Glassmorphic Key Login Card -->
             <LinearLayout
                 android:id="@+id/cardAuthForm"
                 android:layout_width="match_parent"
@@ -61,7 +61,7 @@
                     android:layout_gravity="center_horizontal"
                     android:layout_marginTop="12dp"
                     android:letterSpacing="0.12"
-                    android:text="CRYONEX V1.7.1"
+                    android:text="CRYONEX V1.8.5"
                     android:textColor="@color/cx_white"
                     android:textSize="21sp"
                     android:textStyle="bold" />
@@ -71,7 +71,7 @@
                     android:layout_height="wrap_content"
                     android:layout_gravity="center_horizontal"
                     android:layout_marginTop="3dp"
-                    android:text="Premium CRYONEX Engine • License Access"
+                    android:text="Enter your license key to continue"
                     android:textColor="@color/cx_muted"
                     android:textSize="12sp" />
 
@@ -101,172 +101,72 @@
                         android:layout_height="wrap_content"
                         android:fontFamily="monospace"
                         android:letterSpacing="0.08"
-                        android:text="256-BIT ENCRYPTED SESSION"
+                        android:text="KEY ACCESS"
                         android:textColor="@color/cx_silver"
                         android:textSize="9.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
 
-                <!-- Segmented Mode Switcher: Sign In / New Account -->
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
-                    android:background="@drawable/input_dark"
-                    android:orientation="horizontal"
-                    android:padding="4dp">
-
-                    <TextView
-                        android:id="@+id/tabSignIn"
-                        android:layout_width="0dp"
-                        android:layout_height="36dp"
-                        android:layout_weight="1"
-                        android:background="@drawable/btn_primary"
-                        android:gravity="center"
-                        android:letterSpacing="0.06"
-                        android:text="SIGN IN"
-                        android:textColor="@color/cx_white"
-                        android:textSize="11.5sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/tabRegister"
-                        android:layout_width="0dp"
-                        android:layout_height="36dp"
-                        android:layout_weight="1"
-                        android:background="@android:color/transparent"
-                        android:gravity="center"
-                        android:letterSpacing="0.06"
-                        android:text="NEW ACCOUNT"
-                        android:textColor="@color/cx_muted"
-                        android:textSize="11.5sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <TextView
-                    android:id="@+id/txtDeviceHintBanner"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:background="@drawable/badge_pill"
-                    android:gravity="center"
-                    android:padding="10dp"
-                    android:textColor="@color/cx_cyan"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold"
-                    android:visibility="gone" />
-
-                <TextView
-                    android:id="@+id/txtTrialBanner"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:background="@drawable/badge_pill"
-                    android:gravity="center"
-                    android:padding="8dp"
-                    android:text="New users get a 7-Day Free Trial (Email OTP verified, 1 per device)"
-                    android:textColor="@color/cx_cyan"
-                    android:textSize="11sp"
-                    android:textStyle="bold"
-                    android:visibility="gone" />
-
-                <!-- Email Field -->
+                <!-- License Key Input -->
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
+                    android:layout_marginTop="20dp"
                     android:letterSpacing="0.12"
-                    android:text="EMAIL ADDRESS"
+                    android:text="LICENSE KEY"
                     android:textColor="@color/cx_muted"
                     android:textSize="10.5sp"
                     android:textStyle="bold" />
 
                 <LinearLayout
-                    android:id="@+id/boxEmailInput"
+                    android:id="@+id/boxKeyInput"
                     android:layout_width="match_parent"
-                    android:layout_height="50dp"
+                    android:layout_height="52dp"
                     android:layout_marginTop="6dp"
                     android:background="@drawable/input_dark"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingStart="14dp"
-                    android:paddingEnd="14dp">
+                    android:paddingEnd="8dp">
 
                     <ImageView
                         android:layout_width="18dp"
                         android:layout_height="18dp"
                         android:layout_marginEnd="10dp"
-                        android:contentDescription="Email Icon"
-                        android:src="@drawable/ic_user_mail" />
+                        android:contentDescription="Key Icon"
+                        android:src="@drawable/ic_key_gold" />
 
                     <EditText
-                        android:id="@+id/etEmail"
+                        android:id="@+id/etLicenseKey"
                         android:layout_width="0dp"
                         android:layout_height="match_parent"
                         android:layout_weight="1"
                         android:background="@android:color/transparent"
-                        android:hint="Enter your email"
-                        android:inputType="textEmailAddress"
-                        android:singleLine="true"
-                        android:textColor="@color/cx_white"
-                        android:textColorHint="@color/cx_muted"
-                        android:textSize="14sp" />
-                </LinearLayout>
-
-                <!-- Password Field -->
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="14dp"
-                    android:letterSpacing="0.12"
-                    android:text="PASSWORD"
-                    android:textColor="@color/cx_muted"
-                    android:textSize="10.5sp"
-                    android:textStyle="bold" />
-
-                <LinearLayout
-                    android:id="@+id/boxPasswordInput"
-                    android:layout_width="match_parent"
-                    android:layout_height="50dp"
-                    android:layout_marginTop="6dp"
-                    android:background="@drawable/input_dark"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingStart="14dp"
-                    android:paddingEnd="6dp">
-
-                    <ImageView
-                        android:layout_width="18dp"
-                        android:layout_height="18dp"
-                        android:layout_marginEnd="10dp"
-                        android:contentDescription="Password Icon"
-                        android:src="@drawable/ic_lock" />
-
-                    <EditText
-                        android:id="@+id/etPassword"
-                        android:layout_width="0dp"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        android:background="@android:color/transparent"
-                        android:hint="Enter your password"
-                        android:inputType="textPassword"
+                        android:fontFamily="monospace"
+                        android:hint="CX-XXXX-XXXX-XXXX"
+                        android:inputType="textCapCharacters|textNoSuggestions"
                         android:singleLine="true"
                         android:textColor="@color/cx_white"
                         android:textColorHint="@color/cx_muted"
                         android:textSize="14sp" />
 
-                    <ImageView
-                        android:id="@+id/btnTogglePassword"
-                        android:layout_width="38dp"
-                        android:layout_height="38dp"
+                    <TextView
+                        android:id="@+id/btnPasteKey"
+                        android:layout_width="wrap_content"
+                        android:layout_height="32dp"
+                        android:background="@drawable/badge_pill"
                         android:clickable="true"
-                        android:contentDescription="Show or hide password"
                         android:focusable="true"
-                        android:padding="9dp"
-                        android:src="@drawable/ic_eye_open" />
+                        android:gravity="center"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="10dp"
+                        android:text="PASTE"
+                        android:textColor="@color/cx_cyan"
+                        android:textSize="10.5sp"
+                        android:textStyle="bold" />
                 </LinearLayout>
 
-                <!-- Remember me + Forgot password row -->
+                <!-- Remember Key Row -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -275,99 +175,16 @@
                     android:orientation="horizontal">
 
                     <CheckBox
-                        android:id="@+id/cbRememberEmail"
+                        android:id="@+id/cbRememberKey"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:buttonTint="@color/cx_violet"
                         android:checked="true"
                         android:minHeight="0dp"
                         android:paddingStart="4dp"
-                        android:text="Remember me"
+                        android:text="Remember key"
                         android:textColor="@color/cx_silver"
                         android:textSize="12sp" />
-
-                    <View
-                        android:layout_width="0dp"
-                        android:layout_height="1dp"
-                        android:layout_weight="1" />
-
-                    <TextView
-                        android:id="@+id/btnForgotHint"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:padding="4dp"
-                        android:text="Forgot password?"
-                        android:textColor="@color/cx_silver"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <!-- 6-Digit Email OTP Verification Section -->
-                <LinearLayout
-                    android:id="@+id/layoutOtpSection"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="14dp"
-                    android:orientation="vertical"
-                    android:visibility="gone">
-
-                    <TextView
-                        android:id="@+id/txtOtpInfo"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="Enter the 6-digit verification code sent to your email"
-                        android:textColor="@color/cx_cyan"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
-
-                        <EditText
-                            android:id="@+id/etOtpCode"
-                            android:layout_width="0dp"
-                            android:layout_height="48dp"
-                            android:layout_marginEnd="8dp"
-                            android:layout_weight="1"
-                            android:background="@drawable/input_dark"
-                            android:gravity="center"
-                            android:hint="000000"
-                            android:inputType="number"
-                            android:letterSpacing="0.25"
-                            android:maxLength="6"
-                            android:paddingStart="12dp"
-                            android:paddingEnd="12dp"
-                            android:singleLine="true"
-                            android:textColor="@color/cx_white"
-                            android:textColorHint="@color/cx_muted"
-                            android:textSize="18sp"
-                            android:textStyle="bold" />
-
-                        <androidx.appcompat.widget.AppCompatButton
-                            android:id="@+id/btnResendOtp"
-                            android:layout_width="112dp"
-                            android:layout_height="48dp"
-                            android:background="@drawable/btn_outline_cyan"
-                            android:text="RESEND"
-                            android:textColor="@color/cx_cyan"
-                            android:textSize="11.5sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
-
-                    <TextView
-                        android:id="@+id/btnChangeEmail"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_gravity="end"
-                        android:layout_marginTop="6dp"
-                        android:padding="4dp"
-                        android:text="Change email address"
-                        android:textColor="@color/cx_muted"
-                        android:textSize="11.5sp" />
                 </LinearLayout>
 
                 <TextView
@@ -423,7 +240,7 @@
                         android:letterSpacing="0.14"
                         android:paddingStart="10dp"
                         android:paddingEnd="10dp"
-                        android:text="SUPPORT &amp; PURCHASE"
+                        android:text="SUPPORT &amp; KEYS"
                         android:textColor="@color/cx_muted"
                         android:textSize="9.5sp"
                         android:textStyle="bold" />
@@ -486,30 +303,21 @@
                             android:layout_width="17dp"
                             android:layout_height="17dp"
                             android:layout_marginEnd="7dp"
-                            android:contentDescription="Buy Key"
+                            android:contentDescription="Get Key"
                             android:src="@drawable/ic_key_gold" />
 
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Buy Key"
+                            android:text="Get Key"
                             android:textColor="@color/cx_white"
                             android:textSize="13sp"
                             android:textStyle="bold" />
                     </LinearLayout>
                 </LinearLayout>
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="14dp"
-                    android:gravity="center"
-                    android:text="Protected by Cryonex Security Engine"
-                    android:textColor="@color/cx_muted"
-                    android:textSize="10.5sp" />
             </LinearLayout>
 
-            <!-- Expired / Purchase Subscription Card -->
+            <!-- Expired / Disabled Key Card -->
             <LinearLayout
                 android:id="@+id/cardExpired"
                 android:layout_width="match_parent"
@@ -527,7 +335,7 @@
                     android:layout_height="wrap_content"
                     android:gravity="center"
                     android:letterSpacing="0.08"
-                    android:text="SUBSCRIPTION EXPIRED"
+                    android:text="KEY EXPIRED"
                     android:textColor="@color/cx_err"
                     android:textSize="15sp"
                     android:textStyle="bold" />
@@ -538,19 +346,20 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:gravity="center"
-                    android:text="Your 7-day free trial or subscription has ended.\nPurchase a 1 Day, 3 Days, 7 Days, or 30 Days plan via Telegram and send your account email for instant activation."
+                    android:text="This key is no longer active. Contact admin on Telegram for a new key."
                     android:textColor="@color/cx_silver"
                     android:textSize="12.5sp" />
 
                 <TextView
-                    android:id="@+id/txtExpiredEmail"
+                    android:id="@+id/txtExpiredKey"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:background="@drawable/input_dark"
+                    android:fontFamily="monospace"
                     android:gravity="center"
                     android:padding="10dp"
-                    android:text="Email: —"
+                    android:text="Key: —"
                     android:textColor="@color/cx_cyan"
                     android:textSize="13sp"
                     android:textStyle="bold" />
@@ -562,7 +371,7 @@
                     android:layout_marginTop="14dp"
                     android:background="@drawable/btn_telegram_glass"
                     android:letterSpacing="0.06"
-                    android:text="BUY VIA TELEGRAM  •  @CryonexPubg"
+                    android:text="TELEGRAM  •  @CryonexPubg"
                     android:textColor="@color/cx_white"
                     android:textSize="13sp"
                     android:textStyle="bold" />
@@ -574,13 +383,13 @@
                     android:orientation="horizontal">
 
                     <androidx.appcompat.widget.AppCompatButton
-                        android:id="@+id/btnCopyEmail"
+                        android:id="@+id/btnCopyKey"
                         android:layout_width="0dp"
                         android:layout_height="44dp"
                         android:layout_marginEnd="6dp"
                         android:layout_weight="1"
                         android:background="@drawable/btn_outline_cyan"
-                        android:text="COPY EMAIL"
+                        android:text="COPY KEY"
                         android:textColor="@color/cx_silver"
                         android:textSize="12sp"
                         android:textStyle="bold" />
@@ -592,20 +401,20 @@
                         android:layout_marginStart="6dp"
                         android:layout_weight="1"
                         android:background="@drawable/btn_primary"
-                        android:text="CHECK STATUS"
+                        android:text="RETRY"
                         android:textColor="@color/cx_white"
                         android:textSize="12sp"
                         android:textStyle="bold" />
                 </LinearLayout>
 
                 <TextView
-                    android:id="@+id/btnSwitchAccount"
+                    android:id="@+id/btnSwitchKey"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:gravity="center"
                     android:padding="6dp"
-                    android:text="Switch Account / Back to Sign In"
+                    android:text="Use Another Key"
                     android:textColor="@color/cx_muted"
                     android:textSize="12sp" />
             </LinearLayout>

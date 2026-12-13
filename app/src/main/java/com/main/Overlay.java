@@ -263,8 +263,6 @@ public class Overlay extends Service {
             overlayView.post(() -> applySurfaceControlPrivacy(overlayView, CryonexConfig.trustedOverlay));
             instance = this;
             isRunning = true;
-            LiveTelemetry.start(this);
-            LiveTelemetry.pingNow(this);
 
             DisplayMetrics dm = new DisplayMetrics();
             windowManager.getDefaultDisplay().getRealMetrics(dm);
@@ -376,7 +374,6 @@ public class Overlay extends Service {
         } catch (Throwable ignored) {}
         isRunning = false;
         if (instance == this) instance = null;
-        LiveTelemetry.onOverlayStopped();
         final int stopGen = SESSION_GEN.incrementAndGet();
 
         try {
