@@ -1,3 +1,3 @@
-Key login system added
-Improved loot visibility from far distances
-General stability and performance improvements
+Stronger Non-Root Pak+Lua protection and stability
+Improved asset packaging and startup reliability
+General performance and bug fixes

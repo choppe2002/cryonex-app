@@ -7,8 +7,11 @@ and Victory Telegram screenshot exfiltration) and packages the Pak+Lua deploymen
 CryonexApp/app/src/main/assets/pak_mode/.
 """
 
+from __future__ import annotations
+
 import argparse
 import os
+import re
 import shutil
 import struct
 import sys
@@ -229,6 +232,378 @@ def build_pak_zip(pak_mode_dir: str, zip_path: str) -> None:
         for info in zf.infolist():
             print(f"     zip entry        : {info.filename} ({info.file_size:,} bytes)")
 
+
+# --- Lua 5.3 Source Obfuscator for puffer_temp/cryonex_core.lua ---
+_LUA_KEYWORDS = frozenset({
+    "and", "break", "do", "else", "elseif", "end", "false", "for",
+    "function", "goto", "if", "in", "local", "nil", "not", "or",
+    "repeat", "return", "then", "true", "until", "while",
+})
+
+_PRIVATE_RENAME_IDENTS = [
+    "Cryonex", "CRYONEX_LOC_STRINGS", "BLOCKED_HTTP_DOMAINS",
+    "SECURITY_SS_MODS", "SUBSYSTEM_SHORT_NAMES", "NOOP_FALSE_METHODS",
+    "NOOP_TRUE_METHODS", "InstallSecurityGuards", "UninstallSecurityGuards",
+    "ApplyOutfitUnlocker", "HookInGameMenu", "LoadSettings", "SaveSettings",
+    "applyWallToMesh", "applyWallToActor", "applyMagicToActor",
+    "tickWeaponAndMovement", "tickGraphicsAndFov", "tickMainLoop",
+    "verifyAndConsumeLaunchLease", "detectActivePkg", "detectCfgDir",
+    "writeDiagStatus", "applyConfigLine", "isBlockedHttpUrl",
+    "makeInertHttpRequest", "isDumpSaveBlocked", "recordAndPatch",
+    "stubTableMethods", "buildModMenuPage", "hookLocUtil",
+    "getWeaponRecoilFactor", "RECOIL_FIELDS", "isMagicBone", "rayIntersectsSmoke",
+    "hookRenderTarget", "hookMeshMetatable",
+    "PAK_BASES", "MAGIC_BONES", "LEASE_K_MASKED", "SHA256_K",
+]
+
+_SIMPLE_ESCAPES = {
+    "a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11,
+    "\\": 92, '"': 34, "'": 39, "\n": 10,
+}
+
+
+def _unescape_lua_quoted(raw_inner: str) -> bytes:
+    out = bytearray()
+    i = 0
+    n = len(raw_inner)
+    while i < n:
+        ch = raw_inner[i]
+        if ch != "\\":
+            out.extend(ch.encode("utf-8"))
+            i += 1
+            continue
+        i += 1
+        if i >= n:
+            break
+        esc = raw_inner[i]
+        if esc == "\r":
+            i += 1
+            if i < n and raw_inner[i] == "\n":
+                i += 1
+            out.append(10)
+        elif esc in _SIMPLE_ESCAPES:
+            out.append(_SIMPLE_ESCAPES[esc])
+            i += 1
+        elif esc == "z":
+            i += 1
+            while i < n and raw_inner[i] in " \t\r\n\f\v":
+                i += 1
+        elif esc == "x" and i + 2 < n:
+            out.append(int(raw_inner[i + 1 : i + 3], 16))
+            i += 3
+        elif esc == "u" and i + 1 < n and raw_inner[i + 1] == "{":
+            end = raw_inner.find("}", i + 2)
+            cp = int(raw_inner[i + 2 : end], 16)
+            out.extend(chr(cp).encode("utf-8"))
+            i = end + 1
+        elif esc.isdigit():
+            j = i
+            while j < n and j < i + 3 and raw_inner[j].isdigit():
+                j += 1
+            out.append(int(raw_inner[i:j]) & 0xFF)
+            i = j
+        else:
+            out.extend(esc.encode("utf-8"))
+            i += 1
+    return bytes(out)
+
+
+def _match_long_bracket(src: str, pos: int) -> tuple[int, int] | None:
+    if pos >= len(src) or src[pos] != "[":
+        return None
+    j = pos + 1
+    while j < len(src) and src[j] == "=":
+        j += 1
+    if j < len(src) and src[j] == "[":
+        return (j - pos - 1, j + 1)
+    return None
+
+
+_NUM_RE = re.compile(
+    r"(?:0[xX][0-9a-fA-F]+(?:\.[0-9a-fA-F]+)?(?:[pP][+-]?[0-9]+)?|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)"
+)
+
+
+def _lex_lua(src: str) -> list[tuple[str, object]]:
+    tokens: list[tuple[str, object]] = []
+    i = 0
+    n = len(src)
+    multi_ops = ("...", "..", "==", "~=", "<=", ">=", "::", "//", "<<", ">>")
+    while i < n:
+        ch = src[i]
+        if ch in " \t\r\n\f\v":
+            j = i + 1
+            while j < n and src[j] in " \t\r\n\f\v":
+                j += 1
+            tokens.append(("WS", src[i:j]))
+            i = j
+            continue
+        if ch == "-" and i + 1 < n and src[i + 1] == "-":
+            lb = _match_long_bracket(src, i + 2)
+            if lb is not None:
+                eqs, start = lb
+                closer = "]" + ("=" * eqs) + "]"
+                end = src.find(closer, start)
+                if end == -1:
+                    raise ValueError(f"Unterminated block comment at {i}")
+                i = end + len(closer)
+            else:
+                end = src.find("\n", i + 2)
+                i = n if end == -1 else end + 1
+            tokens.append(("WS", "\n"))
+            continue
+        if ch == "[":
+            lb = _match_long_bracket(src, i)
+            if lb is not None:
+                eqs, start = lb
+                closer = "]" + ("=" * eqs) + "]"
+                end = src.find(closer, start)
+                if end == -1:
+                    raise ValueError(f"Unterminated long string at {i}")
+                body = src[start:end]
+                if body.startswith("\r\n"):
+                    body = body[2:]
+                elif body.startswith("\n"):
+                    body = body[1:]
+                tokens.append(("STRING", body.encode("utf-8")))
+                i = end + len(closer)
+                continue
+        if ch in ('"', "'"):
+            q = ch
+            j = i + 1
+            while j < n:
+                c = src[j]
+                if c == "\\":
+                    j += 2
+                elif c == q:
+                    break
+                else:
+                    j += 1
+            if j >= n:
+                raise ValueError(f"Unterminated string literal at {i}")
+            tokens.append(("STRING", _unescape_lua_quoted(src[i + 1 : j])))
+            i = j + 1
+            continue
+        if ch.isdigit() or (ch == "." and i + 1 < n and src[i + 1].isdigit()):
+            m = _NUM_RE.match(src, i)
+            num_txt = m.group(0)
+            tokens.append(("NUMBER", num_txt))
+            i += len(num_txt)
+            continue
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < n and (src[j].isalnum() or src[j] == "_"):
+                j += 1
+            ident = src[i:j]
+            kind = "KW" if ident in _LUA_KEYWORDS else "IDENT"
+            tokens.append((kind, ident))
+            i = j
+            continue
+        matched_op = None
+        for op in multi_ops:
+            if src.startswith(op, i):
+                matched_op = op
+                break
+        if matched_op:
+            tokens.append(("OP", matched_op))
+            i += len(matched_op)
+        else:
+            tokens.append(("OP", ch))
+            i += 1
+    return tokens
+
+
+def _encode_str_words(raw: bytes) -> list[int]:
+    enc = bytes(raw[p] ^ K32[p % 32] ^ ((p * 31 + 7) & 0xFF) for p in range(len(raw)))
+    words = []
+    for p in range(0, len(enc), 3):
+        b0 = enc[p]
+        b1 = enc[p + 1] if p + 1 < len(enc) else 0
+        b2 = enc[p + 2] if p + 2 < len(enc) else 0
+        words.append(b0 | (b1 << 8) | (b2 << 16))
+    return words
+
+
+def _decode_str_words(n: int, words: list[int]) -> bytes:
+    out = bytearray()
+    p = 0
+    for w in words:
+        for b in range(3):
+            if p >= n:
+                break
+            x = ((w >> (b * 8)) & 0xFF) ^ K32[p % 32] ^ ((p * 31 + 7) & 0xFF)
+            out.append(x)
+            p += 1
+    return bytes(out)
+
+
+def obfuscate_lua_core(src: str) -> str:
+    """Strips comments, encodes all string literals & Cryonex keys/symbols for dofile()."""
+    tokens = [t for t in _lex_lua(src) if t[0] != "WS"]
+
+    cfg_keys = set(re.findall(r"Cryonex\.Cfg\.([A-Za-z0-9_]+)", src))
+    state_keys = set(re.findall(r"Cryonex\.State\.([A-Za-z0-9_]+)", src))
+    table_ctor_keys = cfg_keys | state_keys | {"Cfg", "State", "Version"}
+    field_to_str_keys = table_ctor_keys | {
+        "CryonexLua", "__CRYONEX_LUA_ACTIVE", "__CRYONEX_FPS_HOOKED",
+        "__CRYONEX_HOOKED", "__CRYONEX_LOC_HOOKED", "__CRYONEX_SHOWUI_HOOKED",
+        "__recoilInfoScale",
+        "VerifyMaterial", "GetDisableDepthTest", "GetBlendMode",
+        "GetRenderCustomDepth", "IsRenderedOnCustomDepth",
+        "GetCustomDepthStencilValue", "GetCustomDepthStencilWriteMask",
+        "SaveStringToFile", "FHttpModule", "FFileHelper", "HttpRequest",
+        "GameSafeCallbacks", "GameplayCallbacks", "EventSystem", "slua",
+        "CreateRequest", "postEvent", "SetRenderCustomDepth",
+        "SetCustomDepthStencilValue",
+    }
+
+    rename_map = {name: f"_x{idx:02d}" for idx, name in enumerate(_PRIVATE_RENAME_IDENTS, 1)}
+
+    str_pool: list[bytes] = []
+    str_idx_map: dict[bytes, int] = {}
+
+    def intern_str(b: bytes) -> int:
+        idx = str_idx_map.get(b)
+        if idx is None:
+            idx = len(str_pool) + 1
+            str_pool.append(b)
+            str_idx_map[b] = idx
+        return idx
+
+    # Rewrite tokens:
+    # 1) .<field_to_str_key> -> [ _S[idx] ]
+    # 2) table ctor { <table_ctor_key> = ... } -> { [ _S[idx] ] = ... }
+    # 3) STRING -> _S[idx] (wrapped in parens if preceded by IDENT / ) / ])
+    # 4) private identifiers -> _xNN
+    out_toks: list[tuple[str, str]] = []
+    bracket_stack: list[str] = []
+    i = 0
+    nt = len(tokens)
+    while i < nt:
+        kind, val = tokens[i]
+        prev_kind, prev_val = out_toks[-1] if out_toks else ("", "")
+
+        if kind == "OP" and val in ("{", "(", "["):
+            bracket_stack.append(str(val))
+            out_toks.append((kind, str(val)))
+            i += 1
+            continue
+        if kind == "OP" and val in ("}", ")", "]"):
+            if bracket_stack:
+                bracket_stack.pop()
+            out_toks.append((kind, str(val)))
+            i += 1
+            continue
+
+        # .field -> [_S[idx]]
+        if (
+            kind == "OP"
+            and val == "."
+            and i + 1 < nt
+            and tokens[i + 1][0] == "IDENT"
+            and tokens[i + 1][1] in field_to_str_keys
+        ):
+            sidx = intern_str(str(tokens[i + 1][1]).encode("utf-8"))
+            out_toks.extend([("OP", "["), ("IDENT", "_S"), ("OP", "["), ("NUMBER", str(sidx)), ("OP", "]"), ("OP", "]")])
+            i += 2
+            continue
+
+        # { key = ... , key = ... } inside table constructor only
+        if (
+            kind == "IDENT"
+            and val in table_ctor_keys
+            and bracket_stack
+            and bracket_stack[-1] == "{"
+            and prev_kind == "OP"
+            and prev_val in ("{", ",")
+            and i + 1 < nt
+            and tokens[i + 1] == ("OP", "=")
+        ):
+            sidx = intern_str(str(val).encode("utf-8"))
+            out_toks.extend([("OP", "["), ("IDENT", "_S"), ("OP", "["), ("NUMBER", str(sidx)), ("OP", "]"), ("OP", "]")])
+            i += 1
+            continue
+
+        if kind == "STRING":
+            sidx = intern_str(val)  # type: ignore[arg-type]
+            need_parens = (prev_kind == "IDENT") or (prev_kind == "OP" and prev_val in (")", "]"))
+            if need_parens:
+                out_toks.append(("OP", "("))
+            out_toks.extend([("IDENT", "_S"), ("OP", "["), ("NUMBER", str(sidx)), ("OP", "]")])
+            if need_parens:
+                out_toks.append(("OP", ")"))
+            i += 1
+            continue
+
+        if kind == "IDENT" and val in rename_map:
+            out_toks.append(("IDENT", rename_map[str(val)]))
+            i += 1
+            continue
+
+        out_toks.append((kind, str(val)))
+        i += 1
+
+    # Reconstruct minimal valid Lua 5.3 source from tokens
+    body_parts: list[str] = []
+    word_kinds = {"IDENT", "KW", "NUMBER"}
+    for idx, (tk, tv) in enumerate(out_toks):
+        if idx > 0:
+            pk, pv = out_toks[idx - 1]
+            if tk in word_kinds and pk in word_kinds:
+                body_parts.append(" ")
+            elif tk == "OP" and tv == "(" and pk == "KW":
+                body_parts.append(" ")
+            elif tk == "OP" and tv == "-" and pk == "OP" and pv == "-":
+                body_parts.append(" ")
+            elif tk == "OP" and tv.startswith(".") and pk == "NUMBER":
+                body_parts.append(" ")
+            elif tk == "OP" and tv in ("[", "=") and pk == "OP" and pv == "[":
+                body_parts.append(" ")
+            elif tk == "OP" and tv in ("=", "<", ">", "/", ":") and pk == "OP" and pv in ("=", "<", ">", "~", "/", ":"):
+                body_parts.append(" ")
+        body_parts.append(tv)
+
+    # Emit compact pure-Lua 5.3 decoder header + encrypted string table
+    k_lit = ",".join(str(x) for x in K32)
+    header_lines = [
+        f"local _k={{{k_lit}}}",
+        "local _c,_t=string.char,table.concat",
+        "local function _d(n,a)",
+        "local o,p={},0",
+        "for j=1,#a do",
+        "local w=a[j]",
+        "for b=0,2 do",
+        "if p>=n then break end",
+        "local x=((w>>(b*8))&255)~_k[(p%32)+1]~((p*31+7)&255)",
+        "p=p+1",
+        "o[p]=_c(x)",
+        "end",
+        "end",
+        "return _t(o)",
+        "end",
+        "local _S={}",
+    ]
+    for sidx, raw_b in enumerate(str_pool, 1):
+        words = _encode_str_words(raw_b)
+        assert _decode_str_words(len(raw_b), words) == raw_b
+        w_lit = ",".join(str(w) for w in words)
+        header_lines.append(f"_S[{sidx}]=_d({len(raw_b)},{{{w_lit}}})")
+
+    result = "\n".join(header_lines) + "\n" + "".join(body_parts) + "\n"
+
+    # Verify zero leaked sensitive plaintext words remain on disk
+    forbidden = (
+        "cryonex", "aimbot", "wallhack", "magicbullet", "norecoil", "tsssdk",
+        "anticheatexpert", "clientwallhackdetectionsubsystem", "verifymaterial",
+        "disablepaksignaturecheck", "puffer_temp", "installsecurityguards",
+    )
+    low_res = result.lower()
+    for word in forbidden:
+        if word in low_res:
+            raise AssertionError(f"Obfuscation leak: '{word}' found in generated cryonex_core.lua")
+
+    return result
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build Cryonex Pak+Lua assets and standalone pak.zip.")
     parser.add_argument("--zip", default=None, help="Output path for standalone pak.zip (default: CryonexApp/pak.zip)")
@@ -325,7 +700,9 @@ def main() -> int:
     assert verify_end + len(trailing) == len(out_bytes)
 
     out_core_path = os.path.join(out_dir, "cryonex_core.lua")
-    shutil.copyfile(core_lua_path, out_core_path)
+    obf_core = obfuscate_lua_core(core_src.decode("utf-8"))
+    with open(out_core_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(obf_core)
 
     out_pak_path = os.path.join(out_dir, "res_pufferpatch_jshF9Ad02_4.7.0.21799.pak")
     shutil.copyfile(tpl_pak, out_pak_path)
@@ -335,7 +712,7 @@ def main() -> int:
 
     print(f"[OK] Built Cryonex pak_mode assets in {out_dir}")
     print(f"     1.lua            : {len(out_bytes):,} bytes ({len(verify_root['code'])} insts, {len(verify_root['protos'])} protos)")
-    print(f"     cryonex_core.lua : {len(core_src):,} bytes")
+    print(f"     cryonex_core.lua : {len(obf_core.encode('utf-8')):,} bytes (obfuscated from {len(core_src):,} B)")
     print(f"     pak              : {os.path.getsize(out_pak_path):,} bytes")
 
     build_pak_zip(out_dir, zip_out)

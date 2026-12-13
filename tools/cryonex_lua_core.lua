@@ -1,12 +1,12 @@
 -- CryonexApp/tools/cryonex_lua_core.lua
--- Clean Cryonex v1.8.5 In-Game UE4/slua Feature Suite & Native Settings Menu
+-- Clean Cryonex v1.8.6 In-Game UE4/slua Feature Suite & Native Settings Menu
 if _G.__CRYONEX_LUA_ACTIVE then
     return
 end
 _G.__CRYONEX_LUA_ACTIVE = true
 
 local Cryonex = {
-    Version = "1.8.5",
+    Version = "1.8.6",
     State = {
         initialized = false,
         tickCount = 0,
@@ -55,6 +55,14 @@ local Cryonex = {
         locHooked = false,
         catalogInjected = false,
         uiManagerHooked = false,
+        guardsInstalled = false,
+        guardCvarsApplied = false,
+        deferredGuardsDone = false,
+        guardBackups = {},
+        guardPatched = setmetatable({}, { __mode = "k" }),
+        blockedHttpReqs = setmetatable({}, { __mode = "k" }),
+        blockedHttpCount = 0,
+        silencedSubsystems = 0,
     },
     Cfg = {
         esp_master = true,
@@ -448,62 +456,610 @@ function Cryonex.SaveSettings()
     f:close()
 end
 
--- --- 1. Security, Telemetry & Screenshot Silencers ---
-local function stubTableMethods(tbl, names, retVal)
-    if type(tbl) ~= "table" then return end
-    for _, fn in ipairs(names) do
-        if type(tbl[fn]) == "function" then
-            rawset(tbl, fn, function() return retVal end)
-        end
+-- --- 1. Security, Telemetry, HTTP, Material Getter & File-Dump Guards ---
+local function recordAndPatch(tbl, key, newVal)
+    if type(tbl) ~= "table" and type(tbl) ~= "userdata" then return false end
+    local patched = Cryonex.State.guardPatched
+    local rec = patched[tbl]
+    if not rec then
+        rec = {}
+        patched[tbl] = rec
     end
+    if rec[key] then return true end
+    local okGet, origVal = pcall(rawget, tbl, key)
+    if not okGet then
+        okGet, origVal = pcall(function() return tbl[key] end)
+    end
+    if not okGet then origVal = nil end
+    local okSet = pcall(rawset, tbl, key, newVal)
+    if not okSet then
+        okSet = pcall(function() tbl[key] = newVal end)
+    end
+    if okSet then
+        rec[key] = true
+        local backups = Cryonex.State.guardBackups
+        backups[#backups + 1] = { tbl = tbl, key = key, orig = origVal }
+        return true
+    end
+    return false
 end
 
-function Cryonex.InstallSecurityGuards()
-    if not Cryonex.Cfg.mute_telemetry then return end
-    pcall(function()
-        execCmd("pak.DisablePakSignatureCheck 1")
-        execCmd("pakchunk.EnableSignatureCheck 0")
-        execCmd("s.VerifyPak 0")
-    end)
-    local ssMods = {
-        "GameLua.Mod.BaseMod.Common.Subsystem.SpectateAndReplaySubsystem",
-        "GameLua.ExtraModule.MLAI.Client.AIReplaySubsystem",
-        "client.slua.logic.replay.logic_report_replay",
-        "GameLua.Dev.Subsystem.ShootVerifySubSystemClient",
-        "GameLua.Mod.Escape.Gameplay.Subsystem.BehaviorScoreSubsystem",
-        "GameLua.Mod.BaseMod.Client.Security.ClientCircleFlowSubsystem",
-        "GameLua.Mod.BaseMod.Client.Security.ClientHawkEyePatrolSubsystem",
-        "GameLua.Mod.BaseMod.Client.Security.InspectionSystemReportClientLogicSubsystem",
-        "client.network.Protocol.BattleReportHandler",
-        "client.network.Protocol.ClientErrorReportHandler",
-        "client.network.Protocol.ClientTlogHandler",
-        "client.network.Protocol.LobbyPingReportHandler",
-        "client.network.Protocol.EmulatorHandler",
-        "client.slua.logic.download.report.puffer_tlog",
-    }
-    local noopNames = {
-        "TakeScreenshot", "MakePicture", "ReMakePicture", "MTDePicture", "ReMTDePicture",
-        "HasCaptured", "SendVerifyData", "ReportBulletHit", "UploadHitInfo", "VerifyShot",
-        "ReportCircleFlow", "SendCircleData", "ReportPlayerPosition", "ReportCheat",
-        "SendReportTLog", "ReportData", "SendData", "CollectTelemetry", "StartScan",
-        "ReportScanResult", "ReportEvent", "ReportAllPlayerInfo", "SendReportReq", "UploadReplay",
-        "send_battle_report", "send_client_error_report", "send_client_crash_report",
-        "send_emulator_info", "send_lobby_ping_report", "send_ingame_ping_report",
-    }
-    for _, m in ipairs(ssMods) do
-        local ok, mod = pcall(require, m)
-        if ok and type(mod) == "table" then
-            stubTableMethods(mod, noopNames, false)
+local function stubTableMethods(tbl, names, retVal)
+    if type(tbl) ~= "table" then return 0 end
+    local count = 0
+    for _, fn in ipairs(names) do
+        local okF, cur = pcall(function() return tbl[fn] end)
+        if okF and type(cur) == "function" then
+            if recordAndPatch(tbl, fn, function() return retVal end) then
+                count = count + 1
+            end
         end
     end
-    for _, gName in ipairs({ "ScreenshotMaker", "ScreenshotMTDer", "TssSdk", "CoronaLab", "TApmHelper" }) do
-        if type(_G[gName]) == "table" then
-            stubTableMethods(_G[gName], {
-                "TakeScreenshot", "MakePicture", "ReMakePicture", "MTDePicture", "ReMTDePicture",
-                "HasCaptured", "GetFileMD5", "VerifyFileSignature", "CheckIntegrity", "ScanMemory",
-                "IsEmulator", "CheckKernel", "ReportData", "SendData", "CollectTelemetry"
-            }, true)
+    return count
+end
+
+local BLOCKED_HTTP_DOMAINS = {
+    "anticheatexpert", "tss.tencent", "syzsdk",
+    "android.bugly.qq.com", "crash.bugly.qq.com", "bugly",
+    "rqd.uu.qq.com", "crashsight", "wetest",
+    "crash2.gcloud", "logupload.gcloud", "gcloud.qq",
+    "beacon.qq", "otheve.beacon", "othstr.beacon", "beacon",
+    "h.trace.qq.com", "c.trace.qq.com", "f.trace.qq.com", "v.trace.qq.com",
+    "oth.eve.mdt.qq.com", "mdt.qq", "analytics.m.qq.com",
+    "log.tav", "firebaselogging", "firebaseremoteconfig",
+    "feedback.wh", "report.qq", "reportlog", "tdos", "logupload",
+    "act.tencentyun", "sngd", "tracer", "intlsdk",
+    "igamecj", "gpubgm", "graph.facebook", "googleads", "doubleclick",
+    "helpshift", "tdm", "apm", "safeguard", "weiyun",
+    "cloudctrl", "sdkostrace", "logiservice.qcloud",
+    "privacy.qq", "privacy.tencent", "mbgame", "csoversea",
+    "aps_log", "mtp_detect", "network_loss", "client_error", "ue4crash",
+}
+
+local function isBlockedHttpUrl(url)
+    if type(url) ~= "string" or url == "" then return false end
+    local low = string.lower(url)
+    for _, pat in ipairs(BLOCKED_HTTP_DOMAINS) do
+        if low:find(pat, 1, true) then
+            return true
         end
+    end
+    return false
+end
+
+local function makeInertHttpRequest()
+    local urlVal = ""
+    local req = {}
+    function req:SetURL(u) urlVal = tostring(u or "") end
+    function req:GetURL() return urlVal end
+    function req:SetVerb() end
+    function req:GetVerb() return "POST" end
+    function req:SetHeader() end
+    function req:SetContent() end
+    function req:SetContentAsString() end
+    function req:GetStatus() return 0 end
+    function req:GetElapsedTime() return 0 end
+    function req:CancelRequest() end
+    function req:ProcessRequest()
+        Cryonex.State.blockedHttpCount = Cryonex.State.blockedHttpCount + 1
+        return false
+    end
+    function req:OnProcessRequestComplete() return nil end
+    return req
+end
+
+local function isDumpSaveBlocked(s1, s2)
+    local dumpPats = { "md5", "hash", "integrity", "crc", "sha", "sig", "puffer_temp", "1.lua", "cryonex" }
+    for _, arg in ipairs({ s1, s2 }) do
+        if type(arg) == "string" and arg ~= "" then
+            local low = string.lower(arg)
+            for _, p in ipairs(dumpPats) do
+                if low:find(p, 1, true) then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+local SECURITY_SS_MODS = {
+    "GameLua.Mod.BaseMod.Common.Subsystem.SpectateAndReplaySubsystem",
+    "GameLua.ExtraModule.MLAI.Client.AIReplaySubsystem",
+    "client.slua.logic.replay.logic_report_replay",
+    "GameLua.Dev.Subsystem.ShootVerifySubSystemClient",
+    "GameLua.Mod.Escape.Gameplay.Subsystem.BehaviorScoreSubsystem",
+    "GameLua.Mod.BaseMod.Client.Security.ClientCircleFlowSubsystem",
+    "GameLua.Mod.BaseMod.Client.Security.ClientHawkEyePatrolSubsystem",
+    "GameLua.Mod.BaseMod.Client.Security.InspectionSystemReportClientLogicSubsystem",
+    "GameLua.Mod.BaseMod.DS.Security.InspectionSystemReportDSLogicSubsystem",
+    "GameLua.Mod.BaseMod.Client.Security.ClientAimTrackingSubsystem",
+    "GameLua.Mod.BaseMod.Client.Security.ClientRenderCheckSubsystem",
+    "GameLua.Mod.BaseMod.Client.Security.ClientWallhackDetectionSubsystem",
+    "GameLua.Mod.BaseMod.Client.Security.ClientESPDetectionSubsystem",
+    "GameLua.Mod.BaseMod.Client.Security.ClientGlueHiaSystem",
+    "GameLua.Mod.BaseMod.Client.Security.ModifierExceptionSubsystem",
+    "GameLua.Mod.BaseMod.Client.Security.PlayerSecurityInfoSubsystem",
+    "GameLua.Mod.BaseMod.Client.Security.SimulateCharacterSubsystem",
+    "GameLua.Mod.BaseMod.Client.Security.ClientDataStatistcsSubsystem",
+    "GameLua.Mod.BaseMod.Client.Security.ClientReportPlayerSubsystem",
+    "GameLua.Mod.BaseMod.DS.Security.DSReportPlayerSubsystem",
+    "GameLua.Mod.BaseMod.DS.Security.DSHawkEyePatrolSubsystem",
+    "GameLua.Mod.BaseMod.Client.Security.ClientMemoryGuardSubsystem",
+    "GameLua.Mod.BaseMod.Client.Security.ClientKernelCheckSubsystem",
+    "GameLua.Mod.BaseMod.Client.Security.ClientAntiCheatSubsystem",
+    "GameLua.Mod.BaseMod.DS.Security.AFKReportorSubsystem",
+    "GameLua.Mod.TDM.Gameplay.Subsystem.TDMAFKReportorSubsystem",
+    "GameLua.Mod.BaseMod.Common.Security.SecurityNotifyPCFeature",
+    "GameLua.Mod.BaseMod.Common.Security.SecurityCommonUtils",
+    "GameLua.Mod.BaseMod.DS.Security.DSCommonTLogSubsystem",
+    "GameLua.Mod.BaseMod.DS.Security.DSFightTLogSubsystem",
+    "GameLua.Mod.BaseMod.DS.Security.DSSecurityTLogSubsystem",
+    "GameLua.Mod.BaseMod.GamePlay.AI.AITrackingLogSubsystem",
+    "GameLua.Mod.CreativeBase.Gameplay.Subsystem.CreativeDevDebugSubsystem",
+    "GameLua.Mod.CreativeBase.Gameplay.Subsystem.CreativeModeDeathRecordSubsystem",
+    "GameLua.Mod.PlanBT.Gameplay.Subsystem.DSActiveSubsystem",
+    "client.network.Protocol.BattleReportHandler",
+    "client.network.Protocol.ClientErrorReportHandler",
+    "client.network.Protocol.ClientTlogHandler",
+    "client.network.Protocol.LobbyPingReportHandler",
+    "client.network.Protocol.EmulatorHandler",
+    "client.network.Protocol.GodzillaBanHandler",
+    "client.network.Protocol.AccessRestrictionHandler",
+    "client.network.Protocol.AntiaddctionHandler",
+    "client.network.Protocol.LoginVerifyHandler",
+    "client.network.Protocol.BugHandler",
+    "client.network.Protocol.WeekRportHandler",
+    "client.slua.logic.download.report.puffer_tlog",
+    "client.slua.logic.ban.ClientBanLogic",
+    "client.common.ban_util",
+    "client.logic.login.emulator_scanner",
+    "client.slua.logic.report.EquipmentExceptionReport",
+    "client.slua.logic.report.ToolReportUtil",
+    "client.slua.data.BasicData.BasicDataTLogReport",
+    "client.slua.data.BasicData.BasicDataClientReport",
+    "client.slua.data.BasicData.BasicDataReport",
+    "client.slua.config.tlog.tlog_report_utils",
+    "client.logic.data.logic_ds_monitor",
+}
+
+local SUBSYSTEM_SHORT_NAMES = {
+    "ClientAimTrackingSubsystem", "ClientRenderCheckSubsystem",
+    "ClientWallhackDetectionSubsystem", "ClientESPDetectionSubsystem",
+    "ClientGlueHiaSystem", "ModifierExceptionSubsystem",
+    "PlayerSecurityInfoSubsystem", "SimulateCharacterSubsystem",
+    "ClientDataStatistcsSubsystem", "ClientReportPlayerSubsystem",
+    "DSReportPlayerSubsystem", "ClientCircleFlowSubsystem",
+    "ClientHawkEyePatrolSubsystem", "DSHawkEyePatrolSubsystem",
+    "InspectionSystemReportClientLogicSubsystem", "InspectionSystemReportDSLogicSubsystem",
+    "ShootVerifySubSystemClient", "BehaviorScoreSubsystem",
+    "SpectateAndReplaySubsystem", "AIReplaySubsystem",
+    "AFKReportorSubsystem", "TDMAFKReportorSubsystem",
+    "HiggsBosonComponent", "FileCheckSubsystem",
+    "AssetCheckSubsystem", "IntegrityCheckSubsystem",
+    "PakCheckSubsystem", "MemoryCheckSubsystem",
+    "SpeedCheckSubsystem", "WallCheckSubsystem",
+    "AvatarExceptionSubsystem", "CoronaLabSubsystem",
+    "ClientSecMrpcsFlowSubsystem", "AntiCheatSubsystem",
+    "SignatureVerifySubsystem", "MD5CheckSubsystem", "PakVerifySubsystem",
+}
+
+local NOOP_FALSE_METHODS = {
+    "TakeScreenshot", "MakePicture", "ReMakePicture", "MTDePicture", "ReMTDePicture",
+    "HasCaptured", "HasESP", "CheckOverlay", "IsEmulator", "IsDebuggerPresent",
+    "CheckRemoteDebuggerPresent", "SendVerifyData", "ReportBulletHit", "UploadHitInfo",
+    "VerifyShot", "OnShootVerifyFailed", "ReportCircleFlow", "SendCircleData",
+    "ReportPlayerPosition", "ReportCheat", "ReportSuspicious", "ReportSuspiciousPlayer",
+    "ReportIllegalProgram", "ReportWallHack", "ReportAimbot", "ReportSpeedHack",
+    "ReportMagicBullet", "ReportAbnormalMaterial", "ReportDepthTestChange",
+    "ReportMemoryException", "ReportMaterialScan", "ReportShaderOverride",
+    "SendReportTLog", "ReportTLogEvent", "SendTlog", "SendSecTLog",
+    "ReportData", "SendData", "SendToServer", "CollectTelemetry", "CollectData",
+    "CollectSecurityInfo", "StopCollection", "StartScan", "GetScanResult",
+    "ReportScanResult", "ReportEvent", "ReportAllPlayerInfo", "SendReportReq",
+    "UploadReplay", "ReportReplay", "ReportBehavior", "CalcFinalScore",
+    "CheckModifier", "ValidateModifier", "ReportModifierError",
+    "ReportLocation", "SendLocationData", "StartCheck", "StopCheck",
+    "ReportAbnormalFile", "ReportInvalidAvatar", "CheckAvatarIntegrity",
+    "CheckIsWeaponInBlackList", "MarkSuspiciousPlayer", "AskForInspector",
+    "SendReportToInspector", "DelayKickOutPlayer", "ActiveKickNotify",
+    "CanInspectorBroadcast", "SendComplaintReq", "SubmitReport",
+    "send_battle_report", "send_client_error_report", "send_client_crash_report",
+    "send_emulator_info", "send_lobby_ping_report", "send_ingame_ping_report",
+    "send_godzilla_ban_req", "send_access_restriction_req", "send_anti_addiction_req",
+    "send_login_verify_req", "send_device_verify_req", "send_report_bug_info",
+    "send_week_report", "ReportException", "SendCrash", "ReportUserException",
+    "BugglyPostExceptionFull", "CheckCanBugglyPostException", "FlushEvents",
+}
+
+local NOOP_TRUE_METHODS = {
+    "IsVisionNormal", "IsAimNormal", "IsMemoryClean", "IsValidAvatar",
+    "VerifyFileSignature", "CheckIntegrity", "VerifyBoot", "VerifyModule",
+    "VerifyLocation", "VerifyFileIntegrity", "CheckFileIntegrity",
+}
+
+local function hookRenderTarget(target, isMesh)
+    if type(target) ~= "table" and type(target) ~= "userdata" then return false end
+    local hooked = false
+    local tables = {}
+    if type(target) == "table" then
+        tables[#tables + 1] = target
+    else
+        tables[#tables + 1] = target
+        local okMt, mt = pcall(getmetatable, target)
+        if okMt and type(mt) == "table" then
+            tables[#tables + 1] = mt
+            if type(mt.__index) == "table" then
+                tables[#tables + 1] = mt.__index
+            end
+        end
+    end
+    for _, t in ipairs(tables) do
+        pcall(function()
+            if not isMesh then
+                if type(t.GetDisableDepthTest) == "function" then
+                    local orig = t.GetDisableDepthTest
+                    if recordAndPatch(t, "GetDisableDepthTest", function(...)
+                        if Cryonex.Cfg.wall_enable or Cryonex.Cfg.weapon_glow then return false end
+                        return orig(...)
+                    end) then hooked = true end
+                end
+                if type(t.GetBlendMode) == "function" then
+                    local orig = t.GetBlendMode
+                    if recordAndPatch(t, "GetBlendMode", function(...)
+                        if Cryonex.Cfg.wall_enable or Cryonex.Cfg.weapon_glow then return 0 end
+                        return orig(...)
+                    end) then hooked = true end
+                end
+                if type(t.VerifyMaterial) == "function" then
+                    if recordAndPatch(t, "VerifyMaterial", function() return true end) then hooked = true end
+                end
+            else
+                for _, gName in ipairs({ "GetRenderCustomDepth", "IsRenderedOnCustomDepth" }) do
+                    if type(t[gName]) == "function" then
+                        local orig = t[gName]
+                        if recordAndPatch(t, gName, function(selfObj, ...)
+                            if Cryonex.State.moddedWallMeshes[selfObj] or Cryonex.State.moddedWeapons[selfObj]
+                                or Cryonex.Cfg.wall_enable or Cryonex.Cfg.weapon_glow then
+                                return false
+                            end
+                            return orig(selfObj, ...)
+                        end) then hooked = true end
+                    end
+                end
+                for _, sName in ipairs({ "GetCustomDepthStencilValue", "GetCustomDepthStencilWriteMask" }) do
+                    if type(t[sName]) == "function" then
+                        local orig = t[sName]
+                        if recordAndPatch(t, sName, function(selfObj, ...)
+                            if Cryonex.State.moddedWallMeshes[selfObj] or Cryonex.State.moddedWeapons[selfObj]
+                                or Cryonex.Cfg.wall_enable or Cryonex.Cfg.weapon_glow then
+                                return 0
+                            end
+                            return orig(selfObj, ...)
+                        end) then hooked = true end
+                    end
+                end
+            end
+        end)
+    end
+    return hooked
+end
+
+local function hookMeshMetatable(mesh)
+    if not Cryonex.Cfg.mute_telemetry or not mesh then return end
+    hookRenderTarget(mesh, true)
+end
+
+function Cryonex.UninstallSecurityGuards(gp, pc)
+    local backups = Cryonex.State.guardBackups
+    for i = #backups, 1, -1 do
+        local b = backups[i]
+        if b and b.tbl then
+            local ok = pcall(rawset, b.tbl, b.key, b.orig)
+            if not ok then
+                pcall(function() b.tbl[b.key] = b.orig end)
+            end
+        end
+    end
+    pcall(function()
+        execCmd("pak.DisablePakSignatureCheck 0", gp, pc)
+        execCmd("pakchunk.EnableSignatureCheck 1", gp, pc)
+        execCmd("s.VerifyPak 1", gp, pc)
+        execCmd("sig.Check 1", gp, pc)
+        execCmd("security.DisableChecks 0", gp, pc)
+    end)
+    Cryonex.State.guardBackups = {}
+    Cryonex.State.guardPatched = setmetatable({}, { __mode = "k" })
+    Cryonex.State.blockedHttpReqs = setmetatable({}, { __mode = "k" })
+    Cryonex.State.guardsInstalled = false
+    Cryonex.State.guardCvarsApplied = false
+    Cryonex.State.deferredGuardsDone = false
+    Cryonex.State.silencedSubsystems = 0
+end
+
+function Cryonex.InstallSecurityGuards(gp, pc)
+    if not Cryonex.Cfg.mute_telemetry then
+        if Cryonex.State.guardsInstalled then
+            Cryonex.UninstallSecurityGuards(gp, pc)
+        end
+        return
+    end
+
+    -- 1a. Extra Integrity & Signature CVars (retry until GameInstance/world accepts commands)
+    if not Cryonex.State.guardCvarsApplied then
+        pcall(function()
+            local ok1 = execCmd("pak.DisablePakSignatureCheck 1", gp, pc)
+            local ok2 = execCmd("pakchunk.EnableSignatureCheck 0", gp, pc)
+            local ok3 = execCmd("s.VerifyPak 0", gp, pc)
+            local ok4 = execCmd("sig.Check 0", gp, pc)
+            local ok5 = execCmd("security.DisableChecks 1", gp, pc)
+            if ok1 or ok2 or ok3 or ok4 or ok5 then
+                Cryonex.State.guardCvarsApplied = true
+            end
+        end)
+    end
+
+    local silenced = 0
+
+    -- 1b. Lua Security Subsystems & Protocol Handlers (40+ modules)
+    pcall(function()
+        for _, m in ipairs(SECURITY_SS_MODS) do
+            local mod = safeReq(m)
+            if type(mod) == "table" then
+                if stubTableMethods(mod, NOOP_FALSE_METHODS, false) > 0 then
+                    silenced = silenced + 1
+                end
+                stubTableMethods(mod, NOOP_TRUE_METHODS, true)
+            end
+        end
+    end)
+
+    -- 1c. Dynamic SubsystemMgr lookups (ClientAimTracking / RenderCheck / WallhackDetection / GlueHia / ModifierException / PlayerSecurityInfo)
+    local hasSsMgr = false
+    pcall(function()
+        local ssMgr = safeReq("GameLua.GameCore.Module.Subsystem.SubsystemMgr")
+        if type(ssMgr) == "table" and type(ssMgr.Get) == "function" then
+            hasSsMgr = true
+            for _, name in ipairs(SUBSYSTEM_SHORT_NAMES) do
+                local ok1, inst = pcall(ssMgr.Get, ssMgr, name)
+                if not ok1 or not inst then
+                    ok1, inst = pcall(ssMgr.Get, name)
+                end
+                if ok1 and type(inst) == "table" then
+                    if stubTableMethods(inst, NOOP_FALSE_METHODS, false) > 0 then
+                        silenced = silenced + 1
+                    end
+                    stubTableMethods(inst, NOOP_TRUE_METHODS, true)
+                    stubTableMethods(inst, { "GetVisibilityRate" }, 1.0)
+                end
+            end
+        end
+    end)
+
+    -- 1d. HiggsBosonComponent, GameSafeCallbacks, GameplayCallbacks, EventSystem & slua bytecode/signature checks
+    pcall(function()
+        local higgs = safeReq("GameLua.Mod.BaseMod.Common.Security.HiggsBosonComponent")
+        if type(higgs) == "table" then
+            recordAndPatch(higgs, "bMHActive", false)
+            recordAndPatch(higgs, "bCallPreReplication", false)
+            stubTableMethods(higgs, { "Initialize", "ctor", "OnInit", "Check", "Verify" }, false)
+            silenced = silenced + 1
+        end
+
+        if type(_G.GameSafeCallbacks) == "table" then
+            recordAndPatch(_G.GameSafeCallbacks, "BlackList", {})
+            stubTableMethods(_G.GameSafeCallbacks, NOOP_FALSE_METHODS, false)
+            silenced = silenced + 1
+        end
+
+        if type(_G.GameplayCallbacks) == "table" then
+            stubTableMethods(_G.GameplayCallbacks, {
+                "OnDSPlayerStateChanged", "CheckReportSecAttackFlowWithAttackFlow",
+                "CheckReportSecAttackFlow", "OnPlayerRPCValidateFailed",
+                "OnPlayerActorChannelError", "OnPlayerSpectateException",
+                "OnShutdownAfterError", "ReportAttackFlow", "ReportSecAttackFlow",
+                "ReportWallHack", "ReportAimbot", "ReportSpeedHack", "ReportMagicBullet",
+                "ReportAbnormalMaterial", "ReportDepthTestChange", "ReportMemoryException",
+                "ReportMaterialScan", "ReportShaderOverride",
+            }, false)
+            silenced = silenced + 1
+        end
+
+        for _, evtSrc in ipairs({ _G.EventSystem, safeReq("GameLua.Mod.BaseMod.Common.EventSystem") }) do
+            if type(evtSrc) == "table" and type(evtSrc.postEvent) == "function" then
+                local origPost = evtSrc.postEvent
+                recordAndPatch(evtSrc, "postEvent", function(a, b, ...)
+                    local evName = type(a) == "string" and a or (type(b) == "string" and b or nil)
+                    if evName then
+                        local low = string.lower(evName)
+                        if low:find("security", 1, true) or low:find("cheat", 1, true)
+                            or low:find("anticheat", 1, true) or low:find("integrity", 1, true)
+                            or low:find("wallhack", 1, true) or low:find("aimbot", 1, true) then
+                            return false
+                        end
+                    end
+                    return origPost(a, b, ...)
+                end)
+            end
+        end
+
+        if type(_G.slua) == "table" then
+            recordAndPatch(_G.slua, "disableSignatureCheck", true)
+            stubTableMethods(_G.slua, { "getSignature" }, "")
+            stubTableMethods(_G.slua, { "verifyBytecode", "checkIntegrity", "check", "verify" }, true)
+        end
+        for _, sModName in ipairs({ "slua_loader", "slua.loader", "slua.serialize" }) do
+            local sm = safeReq(sModName)
+            if type(sm) == "table" then
+                recordAndPatch(sm, "disableSignatureCheck", true)
+                stubTableMethods(sm, { "getSignature" }, "")
+                stubTableMethods(sm, { "verifyBytecode", "checkIntegrity", "check", "verify" }, true)
+            end
+        end
+
+        for _, gName in ipairs({
+            "ScreenshotMaker", "ScreenshotMTDer", "TssSdk", "CoronaLab",
+            "TApmHelper", "CrashSight", "TLog", "AvatarUtils", "PlayerSecurityInfo",
+        }) do
+            if type(_G[gName]) == "table" then
+                stubTableMethods(_G[gName], NOOP_FALSE_METHODS, false)
+                stubTableMethods(_G[gName], NOOP_TRUE_METHODS, true)
+                stubTableMethods(_G[gName], { "GetFileMD5", "GetMD5", "GetModuleHash" }, "")
+                silenced = silenced + 1
+            end
+        end
+    end)
+
+    -- 1e. In-Game FHttpModule / http_manager Domain Blocker (~55 telemetry & anti-cheat domains)
+    local httpHooked = false
+    pcall(function()
+        local function hookHttpModuleObj(hm)
+            if (type(hm) == "table" or type(hm) == "userdata") and type(hm.CreateRequest) == "function" then
+                local origCreate = hm.CreateRequest
+                if recordAndPatch(hm, "CreateRequest", function(selfOrArg, ...)
+                    local req = origCreate(selfOrArg, ...)
+                    if type(req) == "table" or type(req) == "userdata" then
+                        pcall(function()
+                            local mtHooked = false
+                            if type(req) == "userdata" then
+                                local okMt, mt = pcall(getmetatable, req)
+                                local target = (okMt and type(mt) == "table") and ((type(mt.__index) == "table" and mt.__index) or mt) or nil
+                                if type(target) == "table" then
+                                    if type(target.SetURL) == "function" then
+                                        local origSetUrl = target.SetURL
+                                        if recordAndPatch(target, "SetURL", function(rSelf, url, ...)
+                                            if isBlockedHttpUrl(url) then
+                                                Cryonex.State.blockedHttpReqs[rSelf] = true
+                                                return
+                                            end
+                                            Cryonex.State.blockedHttpReqs[rSelf] = nil
+                                            return origSetUrl(rSelf, url, ...)
+                                        end) then mtHooked = true end
+                                    end
+                                    if type(target.ProcessRequest) == "function" then
+                                        local origProc = target.ProcessRequest
+                                        recordAndPatch(target, "ProcessRequest", function(rSelf, ...)
+                                            if Cryonex.State.blockedHttpReqs[rSelf] then
+                                                Cryonex.State.blockedHttpCount = Cryonex.State.blockedHttpCount + 1
+                                                return false
+                                            end
+                                            return origProc(rSelf, ...)
+                                        end)
+                                    end
+                                end
+                            end
+                            if not mtHooked then
+                                local blockedUrl = false
+                                if type(req.SetURL) == "function" then
+                                    local origSetUrl = req.SetURL
+                                    req.SetURL = function(rSelf, url, ...)
+                                        if isBlockedHttpUrl(url) then
+                                            blockedUrl = true
+                                            return
+                                        end
+                                        return origSetUrl(rSelf, url, ...)
+                                    end
+                                end
+                                if type(req.ProcessRequest) == "function" then
+                                    local origProc = req.ProcessRequest
+                                    req.ProcessRequest = function(rSelf, ...)
+                                        if blockedUrl then
+                                            Cryonex.State.blockedHttpCount = Cryonex.State.blockedHttpCount + 1
+                                            return false
+                                        end
+                                        return origProc(rSelf, ...)
+                                    end
+                                end
+                            end
+                        end)
+                    end
+                    return req
+                end) then
+                    httpHooked = true
+                end
+            end
+        end
+        hookHttpModuleObj(_G.FHttpModule)
+        hookHttpModuleObj(imp("HttpModule"))
+        if type(_G.HttpRequest) == "function" then
+            local origHttpReq = _G.HttpRequest
+            recordAndPatch(_G, "HttpRequest", function(url, ...)
+                if isBlockedHttpUrl(url) then
+                    Cryonex.State.blockedHttpCount = Cryonex.State.blockedHttpCount + 1
+                    return makeInertHttpRequest()
+                end
+                return origHttpReq(url, ...)
+            end)
+            httpHooked = true
+        elseif type(_G.HttpRequest) == "table" then
+            hookHttpModuleObj(_G.HttpRequest)
+        end
+        for _, netModName in ipairs({
+            "client.slua.logic.network.http_manager",
+            "common.http_manager",
+            "client.slua.logic.network.logic_network",
+            "GameLua.GameCore.Module.Network.NetworkManager",
+        }) do
+            local nm = safeReq(netModName)
+            if type(nm) == "table" then
+                for _, mName in ipairs({ "CreateRequest", "Request", "HttpGet", "HttpPost", "Send", "SendRequest", "Post", "Get", "Upload", "Report" }) do
+                    if type(nm[mName]) == "function" then
+                        local origFn = nm[mName]
+                        recordAndPatch(nm, mName, function(a, b, ...)
+                            local u = (type(a) == "string" and a) or (type(b) == "string" and b)
+                            if u and isBlockedHttpUrl(u) then
+                                Cryonex.State.blockedHttpCount = Cryonex.State.blockedHttpCount + 1
+                                return false
+                            end
+                            return origFn(a, b, ...)
+                        end)
+                    end
+                end
+            end
+        end
+    end)
+
+    -- 1f. Material & Render Getter Spoofing (for Wallhack / Weapon Glow)
+    local matHooked = false
+    pcall(function()
+        for _, clsName in ipairs({ "Material", "MaterialInstance", "MaterialInstanceDynamic" }) do
+            local cls = imp(clsName) or _G["U" .. clsName]
+            if hookRenderTarget(cls, false) then
+                matHooked = true
+            end
+        end
+        for _, compName in ipairs({ "PrimitiveComponent", "MeshComponent", "SkeletalMeshComponent", "StaticMeshComponent" }) do
+            local comp = imp(compName) or _G["U" .. compName]
+            if hookRenderTarget(comp, true) then
+                matHooked = true
+            end
+        end
+    end)
+
+    -- 1g. FFileHelper.SaveStringToFile Integrity / Hash-Dump Guard
+    local fhHooked = false
+    pcall(function()
+        for _, fh in ipairs({ _G.FFileHelper, imp("FileHelper") }) do
+            if (type(fh) == "table" or type(fh) == "userdata") and type(fh.SaveStringToFile) == "function" then
+                local origSave = fh.SaveStringToFile
+                if recordAndPatch(fh, "SaveStringToFile", function(a, b, c, ...)
+                    local s1 = (type(a) == "string") and a or ((type(b) == "string") and b or nil)
+                    local s2 = (type(b) == "string" and b ~= s1) and b or ((type(c) == "string") and c or nil)
+                    if isDumpSaveBlocked(s1, s2) then
+                        return true
+                    end
+                    return origSave(a, b, c, ...)
+                end) then
+                    fhHooked = true
+                end
+            end
+        end
+    end)
+
+    Cryonex.State.silencedSubsystems = Cryonex.State.silencedSubsystems + silenced
+    Cryonex.State.guardsInstalled = true
+    if Cryonex.State.guardCvarsApplied and hasSsMgr and httpHooked and matHooked and fhHooked then
+        Cryonex.State.deferredGuardsDone = true
     end
 end
 
@@ -1003,6 +1559,7 @@ local function tickWeaponAndMovement(gp, localChar, pc)
             end
             for _, wMesh in ipairs(meshes) do
                 if Cryonex.Cfg.weapon_glow then
+                    hookMeshMetatable(wMesh)
                     pcall(function()
                         wMesh.UseScopeDistanceCulling = false
                         wMesh.PrimitiveShadingStrategy = 1
@@ -1133,6 +1690,7 @@ end
 local function applyWallToMesh(mesh, enable, visC, occC)
     if not isValidObj(mesh) then return end
     if enable then
+        hookMeshMetatable(mesh)
         local stateKey = tostring(Cryonex.Cfg.wall_vis_color) .. ":" .. tostring(Cryonex.Cfg.wall_occ_color)
         if Cryonex.State.moddedWallMeshes[mesh] == stateKey and (Cryonex.State.tickCount % 45 ~= 0) then
             return
@@ -2295,6 +2853,13 @@ local function tickMainLoop()
     end
 
     local gp, localChar, pc, camMgr = getContext()
+    if Cryonex.Cfg.mute_telemetry then
+        if not Cryonex.State.guardsInstalled or (not Cryonex.State.deferredGuardsDone and Cryonex.State.tickCount % 60 == 1) then
+            pcall(Cryonex.InstallSecurityGuards, gp, pc)
+        end
+    elseif Cryonex.State.guardsInstalled then
+        pcall(Cryonex.UninstallSecurityGuards, gp, pc)
+    end
     local canvas = ensureCanvas(pc)
 
     if not gp or not isValidObj(localChar) then
@@ -2673,7 +3238,7 @@ function Cryonex.ApplyOutfitUnlocker()
 end
 
 local CRYONEX_LOC_STRINGS = {
-    [999000] = "CRYONEX v1.8.4",
+    [999000] = "CRYONEX v1.8.6",
     [999001] = "CRYONEX ESP",
     [999002] = "AIM & MAGIC",
     [999003] = "RECOIL & SPEED",
