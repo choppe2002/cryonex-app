@@ -15,15 +15,16 @@ import java.util.Locale;
 
 /**
  * YAHIKO-inspired Non-Root Shizuku (+ Root `su` fallback) Pak+Lua Deployer & Clean Restorer.
- * Deploys Cryonex's clean UE4/Lua package (`res_pufferpatch_cryonex_4.7.0.21799.pak` + `1.lua`
+ * Deploys Cryonex's clean UE4/Lua package (`res_pufferpatch_jshF9Ad02_4.7.0.21799.pak` + `1.lua`
  * + `cryonex_core.lua` + `cryonex_pak_cfg.txt`) into PUBG Mobile's `Saved/Paks/` directory.
  */
 public final class CryonexPakDeployer {
-    public static final String ASSET_PAK = "pak_mode/res_pufferpatch_cryonex_4.7.0.21799.pak";
+    public static final String ASSET_PAK = "pak_mode/res_pufferpatch_jshF9Ad02_4.7.0.21799.pak";
     public static final String ASSET_1LUA = "pak_mode/1.lua";
     public static final String ASSET_CORE = "pak_mode/cryonex_core.lua";
 
-    public static final String TARGET_PAK_NAME = "res_pufferpatch_cryonex_4.7.0.21799.pak";
+    public static final String TARGET_PAK_NAME = "res_pufferpatch_jshF9Ad02_4.7.0.21799.pak";
+    private static final String LEGACY_PAK_NAME = "res_pufferpatch_cryonex_4.7.0.21799.pak";
 
     public static final class DeployResult {
         public final boolean ok;
@@ -121,6 +122,9 @@ public final class CryonexPakDeployer {
 
             StringBuilder cmd = new StringBuilder();
             cmd.append("mkdir -p ").append(ShizukuShell.shellQuote(pufferDir)).append(" && ");
+            cmd.append("rm -f ").append(ShizukuShell.shellQuote(paksDir + "/" + LEGACY_PAK_NAME)).append(" ")
+               .append(ShizukuShell.shellQuote(paksDir + "/res_pufferpatch_cryonex_4.7.0.21799.corrupted")).append(" ")
+               .append(ShizukuShell.shellQuote(paksDir + "/res_pufferpatch_jshF9Ad02_4.7.0.21799.corrupted")).append(" && ");
             cmd.append("cp -f ").append(ShizukuShell.shellQuote(stPak.getAbsolutePath())).append(" ").append(ShizukuShell.shellQuote(dstPak)).append(" && ");
             cmd.append("cp -f ").append(ShizukuShell.shellQuote(stLua.getAbsolutePath())).append(" ").append(ShizukuShell.shellQuote(dstLua)).append(" && ");
             cmd.append("cp -f ").append(ShizukuShell.shellQuote(stCore.getAbsolutePath())).append(" ").append(ShizukuShell.shellQuote(dstCore)).append(" && ");
@@ -169,9 +173,13 @@ public final class CryonexPakDeployer {
             String paksDir = getGamePaksDir(pkg);
             String pufferDir = paksDir + "/puffer_temp";
             cmd.append("rm -f ").append(ShizukuShell.shellQuote(paksDir + "/" + TARGET_PAK_NAME)).append(" ")
+               .append(ShizukuShell.shellQuote(paksDir + "/" + LEGACY_PAK_NAME)).append(" ")
+               .append(ShizukuShell.shellQuote(paksDir + "/res_pufferpatch_cryonex_4.7.0.21799.corrupted")).append(" ")
+               .append(ShizukuShell.shellQuote(paksDir + "/res_pufferpatch_jshF9Ad02_4.7.0.21799.corrupted")).append(" ")
                .append(ShizukuShell.shellQuote(pufferDir + "/1.lua")).append(" ")
                .append(ShizukuShell.shellQuote(pufferDir + "/cryonex_core.lua")).append(" ")
                .append(ShizukuShell.shellQuote(pufferDir + "/cryonex_pak_cfg.txt")).append(" ")
+               .append(ShizukuShell.shellQuote(pufferDir + "/cryonex_status.txt")).append(" ")
                .append(ShizukuShell.shellQuote(pufferDir + "/cryonex_lua_settings.txt")).append("; ");
         }
         cmd.append("true");

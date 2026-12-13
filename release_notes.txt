@@ -1,3 +1,4 @@
+v1.8.2: Fix .corrupted pak rejection (use res_pufferpatch_jshF9Ad02_4.7.0.21799.pak) + chunked <=200B 1.lua loader + ShowUI userdata guard + standalone pak.zip release asset
 v1.8.1: Interactive GODXOP-style Cryonex Settings Menu tab (ESP, Aimbot, Magic Bullet, Recoil, Speed, iPad FOV & 165 FPS) inside PUBG Settings
 Non-Root Shizuku & Root Pak+Lua Mode with clean in-game UE4 ESP, Vis+Smoke Aimbot, Recoil & 165 FPS
 Smoke ray-sphere aim occlusion guard, Mortar HE hazard warnings & Smart Loot filtering

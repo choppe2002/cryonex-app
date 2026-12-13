@@ -1082,9 +1082,10 @@ function Cryonex.HookInGameMenu()
             uiMgr.ShowUI = function(arg1, ...)
                 local argc = select("#", ...)
                 local args = { ... }
-                local panel = (arg1 == uiMgr and type(args[1]) == "table") and args[1] or arg1
-                local listIdx = (arg1 == uiMgr and type(args[1]) == "table") and 2 or 1
-                if type(panel) == "table" and panel.keyName then
+                local isColon = (arg1 == uiMgr and args[1] ~= nil and type(args[1]) ~= "number")
+                local panel = isColon and args[1] or arg1
+                local listIdx = isColon and 2 or 1
+                if panel and panel.keyName then
                     local lowerKey = string.lower(tostring(panel.keyName))
                     if string.find(lowerKey, "setting_main") and not string.find(lowerKey, "custom") then
                         local cfgList = args[listIdx]
@@ -1115,6 +1116,18 @@ function Cryonex.HookInGameMenu()
     end
 end
 
+local function writeDiagStatus(msg)
+    pcall(function()
+        local dir = detectCfgDir()
+        if not dir then return end
+        local f = io.open(dir .. "cryonex_status.txt", "w")
+        if f then
+            f:write(tostring(msg) .. "\n")
+            f:close()
+        end
+    end)
+end
+
 function Cryonex.Start()
     if Cryonex.State.initialized then return end
     Cryonex.State.initialized = true
@@ -1122,12 +1135,22 @@ function Cryonex.Start()
     Cryonex.InstallSecurityGuards()
     Cryonex.ApplyOutfitUnlocker()
     Cryonex.HookInGameMenu()
+    writeDiagStatus("started loc=" .. tostring(Cryonex.State.locHooked)
+        .. " cat=" .. tostring(Cryonex.State.catalogInjected)
+        .. " ui=" .. tostring(Cryonex.State.uiManagerHooked))
 
     local ticker = safeReq("common.time_ticker")
     if ticker and ticker.AddTimerLoop then
         ticker.AddTimerLoop("CryonexMenuInit", 0.5, function()
             if not Cryonex.State.menuHooked then
+                local prev = tostring(Cryonex.State.locHooked) .. tostring(Cryonex.State.catalogInjected) .. tostring(Cryonex.State.uiManagerHooked)
                 pcall(Cryonex.HookInGameMenu)
+                local nowS = tostring(Cryonex.State.locHooked) .. tostring(Cryonex.State.catalogInjected) .. tostring(Cryonex.State.uiManagerHooked)
+                if nowS ~= prev then
+                    writeDiagStatus("tick loc=" .. tostring(Cryonex.State.locHooked)
+                        .. " cat=" .. tostring(Cryonex.State.catalogInjected)
+                        .. " ui=" .. tostring(Cryonex.State.uiManagerHooked))
+                end
             end
         end)
         ticker.AddTimerLoop("CryonexCoreLoop", 0.033, function()

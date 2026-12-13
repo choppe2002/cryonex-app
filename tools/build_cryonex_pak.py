@@ -35,6 +35,9 @@ def std2pubg(op: int) -> int:
 OP_MOVE = 0
 OP_LOADK = 1
 OP_GETTABUP = 6
+OP_GETTABLE = 7
+OP_SETTABLE = 10
+OP_NEWTABLE = 11
 OP_CALL = 36
 
 def enc_abc(std_op: int, a: int, b: int, c: int) -> int:
@@ -204,7 +207,7 @@ def build_pak_zip(pak_mode_dir: str, zip_path: str) -> None:
     """Packages Cryonex Pak+Lua assets into a standalone zip extracting to `files/UE4Game/...`."""
     prefix = "files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/Paks"
     entries = [
-        ("res_pufferpatch_cryonex_4.7.0.21799.pak", f"{prefix}/res_pufferpatch_cryonex_4.7.0.21799.pak"),
+        ("res_pufferpatch_jshF9Ad02_4.7.0.21799.pak", f"{prefix}/res_pufferpatch_jshF9Ad02_4.7.0.21799.pak"),
         ("1.lua", f"{prefix}/puffer_temp/1.lua"),
         ("cryonex_core.lua", f"{prefix}/puffer_temp/cryonex_core.lua"),
     ]
@@ -277,22 +280,42 @@ def main() -> int:
 
     k_pcall = add_k_str(b"pcall")
     k_load = add_k_str(b"load")
-    k_src = add_k_str(core_src)
+    k_table = add_k_str(b"table")
+    k_concat = add_k_str(b"concat")
     k_name = add_k_str(b"@CryonexCore")
 
-    # pc=0..356 builds R(0) dec table, R(1) dec func, R(2) BRPlayerCharacterBase table
-    # Inject safe load(core_src, "@CryonexCore") under pcall, then set R(45) = R(2) and combine_class
+    # Split core_src into <= 200-byte chunks so zero 0xFF long-string headers are needed
+    chunks = [core_src[i : i + 200] for i in range(0, len(core_src), 200)]
+
+    # R(43) = table.concat ; R(44) = {} ; fill R(44)[1..N] via 1-based int constants, then load(concat(R(44)), "@CryonexCore")
     loader_insts = [
-        enc_abx(OP_LOADK, 43, k_pcall),
-        enc_abc(OP_GETTABUP, 43, 0, 43),      # R(43) = _ENV["pcall"]
-        enc_abx(OP_LOADK, 44, k_load),
-        enc_abc(OP_GETTABUP, 44, 0, 44),      # R(44) = _ENV["load"]
-        enc_abx(OP_LOADK, 45, k_src),
-        enc_abx(OP_LOADK, 46, k_name),
-        enc_abc(OP_CALL, 44, 3, 2),           # R(44) = load(src, "@CryonexCore")
-        enc_abc(OP_CALL, 43, 2, 1),           # pcall(R(44))
-        enc_abc(OP_MOVE, 45, 2, 0),           # R(45) = BRPlayerCharacterBase table
+        enc_abx(OP_LOADK, 43, k_table),
+        enc_abc(OP_GETTABUP, 43, 0, 43),      # R(43) = _ENV["table"]
+        enc_abx(OP_LOADK, 44, k_concat),
+        enc_abc(OP_GETTABLE, 43, 43, 44),     # R(43) = table.concat
+        enc_abc(OP_NEWTABLE, 44, 0, 0),       # R(44) = chunks table
     ]
+    for idx_1, chunk in enumerate(chunks, start=1):
+        k_idx = len(root["consts"])
+        root["consts"].append(("int", idx_1))
+        k_ch = add_k_str(chunk)
+        loader_insts.extend([
+            enc_abx(OP_LOADK, 45, k_idx),
+            enc_abx(OP_LOADK, 46, k_ch),
+            enc_abc(OP_SETTABLE, 44, 45, 46), # R(44)[idx_1] = chunk
+        ])
+    loader_insts.extend([
+        enc_abc(OP_CALL, 43, 2, 2),           # R(43) = table.concat(R(44))
+        enc_abx(OP_LOADK, 44, k_pcall),
+        enc_abc(OP_GETTABUP, 44, 0, 44),      # R(44) = _ENV["pcall"]
+        enc_abx(OP_LOADK, 45, k_load),
+        enc_abc(OP_GETTABUP, 45, 0, 45),      # R(45) = _ENV["load"]
+        enc_abc(OP_MOVE, 46, 43, 0),          # R(46) = src
+        enc_abx(OP_LOADK, 47, k_name),        # R(47) = "@CryonexCore"
+        enc_abc(OP_CALL, 45, 3, 2),           # R(45) = load(src, "@CryonexCore")
+        enc_abc(OP_CALL, 44, 2, 1),           # pcall(R(45))
+        enc_abc(OP_MOVE, 45, 2, 0),           # R(45) = BRPlayerCharacterBase table
+    ])
 
     root["code"] = root["code"][:357] + loader_insts + root["code"][15219:]
     root["lineinfo"] = []
@@ -312,8 +335,11 @@ def main() -> int:
     out_core_path = os.path.join(out_dir, "cryonex_core.lua")
     shutil.copyfile(core_lua_path, out_core_path)
 
-    out_pak_path = os.path.join(out_dir, "res_pufferpatch_cryonex_4.7.0.21799.pak")
+    out_pak_path = os.path.join(out_dir, "res_pufferpatch_jshF9Ad02_4.7.0.21799.pak")
     shutil.copyfile(tpl_pak, out_pak_path)
+    legacy_pak = os.path.join(out_dir, "res_pufferpatch_cryonex_4.7.0.21799.pak")
+    if os.path.isfile(legacy_pak):
+        os.remove(legacy_pak)
 
     print(f"[OK] Built Cryonex pak_mode assets in {out_dir}")
     print(f"     1.lua            : {len(out_bytes):,} bytes ({len(verify_root['code'])} insts, {len(verify_root['protos'])} protos)")
