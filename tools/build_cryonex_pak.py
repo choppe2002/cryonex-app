@@ -7,10 +7,12 @@ and Victory Telegram screenshot exfiltration) and packages the Pak+Lua deploymen
 CryonexApp/app/src/main/assets/pak_mode/.
 """
 
+import argparse
 import os
 import shutil
 import struct
 import sys
+import zipfile
 
 K32 = [
     0x11, 0x21, 0x36, 0x47, 0x46, 0x57, 0xA7, 0x8D,
@@ -198,9 +200,47 @@ def serialize_proto(p: dict) -> bytes:
     out += struct.pack("<i", p["extra"])
     return bytes(out)
 
+def build_pak_zip(pak_mode_dir: str, zip_path: str) -> None:
+    """Packages Cryonex Pak+Lua assets into a standalone zip extracting to `files/UE4Game/...`."""
+    prefix = "files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/Paks"
+    entries = [
+        ("res_pufferpatch_cryonex_4.7.0.21799.pak", f"{prefix}/res_pufferpatch_cryonex_4.7.0.21799.pak"),
+        ("1.lua", f"{prefix}/puffer_temp/1.lua"),
+        ("cryonex_core.lua", f"{prefix}/puffer_temp/cryonex_core.lua"),
+    ]
+    for src_name, _ in entries:
+        src_file = os.path.join(pak_mode_dir, src_name)
+        if not os.path.isfile(src_file):
+            raise FileNotFoundError(f"Missing pak_mode asset: {src_file}")
+
+    zip_dir = os.path.dirname(os.path.abspath(zip_path))
+    if zip_dir:
+        os.makedirs(zip_dir, exist_ok=True)
+
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for src_name, arc_path in entries:
+            zf.write(os.path.join(pak_mode_dir, src_name), arcname=arc_path)
+
+    print(f"[OK] Packaged standalone {zip_path} ({os.path.getsize(zip_path):,} bytes)")
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for info in zf.infolist():
+            print(f"     zip entry        : {info.filename} ({info.file_size:,} bytes)")
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Build Cryonex Pak+Lua assets and standalone pak.zip.")
+    parser.add_argument("--zip", default=None, help="Output path for standalone pak.zip (default: CryonexApp/pak.zip)")
+    parser.add_argument("--zip-only", action="store_true", help="Package pak.zip directly from existing app/src/main/assets/pak_mode/")
+    args = parser.parse_args()
+
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
     cryo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    out_dir = os.path.join(cryo_root, "app", "src", "main", "assets", "pak_mode")
+    zip_out = os.path.abspath(args.zip) if args.zip else os.path.join(cryo_root, "pak.zip")
+
+    if args.zip_only:
+        build_pak_zip(out_dir, zip_out)
+        return 0
+
     tpl_lua = os.path.join(
         repo_root,
         "PUBGHELP", "GODXOP", "files", "UE4Game", "ShadowTrackerExtra",
@@ -212,7 +252,6 @@ def main() -> int:
         "ShadowTrackerExtra", "Saved", "Paks", "res_pufferpatch_jshF9Ad02_4.7.0.21799.pak",
     )
     core_lua_path = os.path.join(os.path.dirname(__file__), "cryonex_lua_core.lua")
-    out_dir = os.path.join(cryo_root, "app", "src", "main", "assets", "pak_mode")
     os.makedirs(out_dir, exist_ok=True)
 
     for p in (tpl_lua, tpl_pak, core_lua_path):
@@ -280,6 +319,8 @@ def main() -> int:
     print(f"     1.lua            : {len(out_bytes):,} bytes ({len(verify_root['code'])} insts, {len(verify_root['protos'])} protos)")
     print(f"     cryonex_core.lua : {len(core_src):,} bytes")
     print(f"     pak              : {os.path.getsize(out_pak_path):,} bytes")
+
+    build_pak_zip(out_dir, zip_out)
     return 0
 
 if __name__ == "__main__":
