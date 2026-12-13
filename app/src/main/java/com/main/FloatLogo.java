@@ -569,7 +569,7 @@ public class FloatLogo extends Service {
                     authHeartbeat.post(() -> {
                         if (!isRunning) return;
                         AppUpdater.showOverlayBanner(FloatLogo.this,
-                                res.banned ? "Account banned" : "Subscription expired — renew on Telegram",
+                                res.disabled ? "Key disabled" : "Key expired",
                                 AppUpdater.BANNER_ERROR);
                         AuthManager.enforceOrStopServices(FloatLogo.this);
                         stopSelf();
