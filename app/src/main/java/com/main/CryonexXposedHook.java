@@ -223,6 +223,36 @@ public class CryonexXposedHook implements IXposedHookLoadPackage {
         hookAllSafe(cl, "com.ihoc.mgpa.MgpaManager", "getDataFromTGPA", tgpaDataHook);
         hookAllSafe(cl, "com.tencent.hawk.bridge.VmpHelper", "getDataFromTGPA", tgpaDataHook);
 
+        // Hook native TGPA XID generators (MGPANative.zkf / zkf_v8 expect 66-char prefix+64-hex;
+        // gradish q0/p0 0-arg helpers return 64-hex and 1-arg Context helpers return 66-char raw)
+        XC_MethodHook zkfHook = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                String override = readOverrideSsaid(pkg);
+                if (override == null) return;
+                String xid = deriveXid(override);
+                if (xid != null) param.setResult("00" + xid);
+            }
+        };
+        hookAllSafe(cl, "com.ihoc.mgpa.MGPANative", "zkf", zkfHook);
+        hookAllSafe(cl, "com.ihoc.mgpa.MGPANative", "zkf_v8", zkfHook);
+
+        XC_MethodHook gradishXidHook = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                String override = readOverrideSsaid(pkg);
+                if (override == null) return;
+                String xid = deriveXid(override);
+                if (xid == null) return;
+                boolean noArgs = (param == null || param.args == null || param.args.length == 0);
+                param.setResult(noArgs ? xid : ("00" + xid));
+            }
+        };
+        hookAllSafe(cl, "com.ihoc.mgpa.gradish.q0", "b", gradishXidHook);
+        hookAllSafe(cl, "com.ihoc.mgpa.gradish.q0", "j", gradishXidHook);
+        hookAllSafe(cl, "com.ihoc.mgpa.gradish.p0", "b", gradishXidHook);
+        hookAllSafe(cl, "com.ihoc.mgpa.gradish.p0", "g", gradishXidHook);
+
         hookAllSafe(cl, "com.tencent.hawk.bridge.VmpHelper", "getXid", new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {

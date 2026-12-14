@@ -2,4 +2,4 @@ Instant floating menu launch after tapping START CRYONEX (parallel Shield DNS ar
 Overhauled Velocity Lead tracking (sliding-window velocity, weapon muzzle-speed table, fixed sticky-lock FOV drop)
 Upgraded Real Player vs Bot / Super-Bot detection (PlayerState bIsABot, ML-AI UID & real UID/OpenID verification)
 Enabled Training Grounds ModelTarget dummy ESP (line, box, skeleton & normalized HP bar)
-Auto-enables & auto-scopes LSPosed / Vector for Guest Reset + shows install advice if LSPosed is missing
+Fixed FLASH & Global Guest Reset (TGPA MGPANative.zkf/XIDV8 hooks, cloud.vmp.onezapp.com shield block & LSPosed auto-link/reboot prompt)

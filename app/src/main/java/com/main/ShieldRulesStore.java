@@ -25,7 +25,7 @@ public final class ShieldRulesStore {
     private static final String KEY_DOMAINS_JSON = "blocked_domains_json";
     private static final String KEY_REMOTE_VER = "remote_rules_ver";
     private static final String KEY_DEFAULTS_VER = "defaults_ver";
-    private static final int DEFAULTS_VERSION = 3;
+    private static final int DEFAULTS_VERSION = 4;
 
     // Reverse lookup cache (IP -> Domain) populated by DNS/SNI parsers and domain->IP resolver
     private static final ConcurrentHashMap<String, String> IP_TO_DOMAIN_CACHE = new ConcurrentHashMap<>();
@@ -68,7 +68,8 @@ public final class ShieldRulesStore {
             "firebaselogging-pa.googleapis.com",
             "firebaseremoteconfig.googleapis.com",
             "googleads.g.doubleclick.net",
-            "api.helpshift.com"
+            "api.helpshift.com",
+            "cloud.vmp.onezapp.com"
     };
 
     public static final class CidrRule {

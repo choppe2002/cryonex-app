@@ -674,21 +674,22 @@ public final class RootShieldToolkit {
         script.append("[ -n \"$UID_GID\" ] || UID_GID=$(ls -nd \"$DATA_DIR\" 2>/dev/null | awk '{print $3\":\"$4}'); ");
 
         // Auto-detect & auto-enable/auto-scope Vector / LSPosed module before cache wipe
-        script.append("XP_ACTIVE=0; XP_INSTALLED=0; XP_AUTO_ENABLED=0; XP_DB_SCOPED=0; ");
+        script.append("XP_ACTIVE=0; XP_INSTALLED=0; XP_AUTO_ENABLED=0; XP_DB_SCOPED=0; XP_CLI_DOWN=0; ");
         script.append("for XMOD in /data/adb/modules/*lsposed* /data/adb/modules/*vector* /data/adb/modules/zygisk_vector /data/adb/modules/zygisk_lsposed /data/adb/modules/riru_lsposed; do ");
         script.append("if [ -d \"$XMOD\" ] && [ ! -f \"$XMOD/remove\" ]; then XP_INSTALLED=1; ");
         script.append("if [ -f \"$XMOD/disable\" ]; then rm -f \"$XMOD/disable\" 2>/dev/null && XP_AUTO_ENABLED=1; fi; ");
         script.append("fi; done; ");
         script.append("if [ -d /data/adb/lspd ]; then XP_INSTALLED=1; fi; ");
         script.append("if [ -x /data/adb/lspd/cli ]; then ");
-        script.append("/data/adb/lspd/cli modules enable com.cryonex.app >/dev/null 2>&1 || true; ");
+        script.append("CLI_ERR=$(/data/adb/lspd/cli modules enable com.cryonex.app 2>&1 || true); ");
+        script.append("if echo \"$CLI_ERR\" | grep -Eiq 'Connection refused|Socket Failure|No such file'; then XP_CLI_DOWN=1; else ");
         script.append("/data/adb/lspd/cli scope add com.cryonex.app \"$PKG/0\" >/dev/null 2>&1 || true; ");
         script.append("MOD_OUT=$(/data/adb/lspd/cli --json modules ls 2>/dev/null | tr -d ' \\n\\r\\t'); ");
         script.append("if echo \"$MOD_OUT\" | grep -Fq 'com.cryonex.app' && ")
               .append("echo \"$MOD_OUT\" | grep -Eiq '\"STATUS\":\"enabled\"|\"enabled\":true' && ")
               .append("/data/adb/lspd/cli scope ls com.cryonex.app 2>/dev/null | grep -Fq \"$PKG\"; then XP_ACTIVE=1; fi; ");
-        script.append("fi; ");
-        // Standard LSPosed SQLite fallback when /data/adb/lspd/cli is absent
+        script.append("fi; fi; ");
+        // Standard LSPosed SQLite fallback when /data/adb/lspd/cli is absent or daemon is stopped
         script.append("if [ \"$XP_ACTIVE\" -eq 0 ] && [ -f /data/adb/lspd/config/modules_config.db ]; then ");
         script.append("SQLBIN=''; for SB in sqlite3 /system/bin/sqlite3 /system/xbin/sqlite3 /data/adb/ksu/bin/sqlite3 /data/adb/ap/bin/sqlite3 /data/adb/magisk/sqlite3; do ");
         script.append("if command -v \"$SB\" >/dev/null 2>&1 || [ -x \"$SB\" ]; then SQLBIN=\"$SB\"; break; fi; done; ");
@@ -698,7 +699,7 @@ public final class RootShieldToolkit {
         script.append("if [ -n \"$MID\" ]; then \"$SQLBIN\" /data/adb/lspd/config/modules_config.db \"INSERT OR IGNORE INTO scope (mid, app_pkg_name, user_id) VALUES ($MID, '$PKG', 0);\" >/dev/null 2>&1 && XP_DB_SCOPED=1; fi; ");
         script.append("fi; ");
         script.append("fi; ");
-        script.append("if [ \"$XP_ACTIVE\" -eq 0 ] && [ \"$XP_AUTO_ENABLED\" -eq 0 ] && [ -f \"$DATA_DIR/cache/.cx_xp_ready\" ]; then XP_ACTIVE=1; fi; ");
+        script.append("if [ \"$XP_ACTIVE\" -eq 0 ] && [ \"$XP_AUTO_ENABLED\" -eq 0 ] && [ \"$XP_CLI_DOWN\" -eq 0 ] && [ -f \"$DATA_DIR/cache/.cx_xp_ready\" ]; then XP_ACTIVE=1; fi; ");
 
         // Snapshot previous guest session (reverse path)
         script.append("echo 'CX_STEP|18|Saving guest snapshot...'; ");
@@ -834,8 +835,9 @@ public final class RootShieldToolkit {
               .append("' > \"$DATA_DIR/shared_prefs/device_id.xml\"; ");
         script.append("printf \"<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\\n<map>\\n")
               .append("    <string name=\\\"XID\\\">%s</string>\\n")
+              .append("    <string name=\\\"XIDV8\\\">%s</string>\\n")
               .append("    <string name=\\\"DeviceTag\\\">%s</string>\\n")
-              .append("</map>\\n\" '").append(newUgId).append("' '").append(newDeviceTag)
+              .append("</map>\\n\" '").append(newUgId).append("' '").append(newUgId).append("' '").append(newDeviceTag)
               .append("' > \"$DATA_DIR/shared_prefs/tgpa.xml\"; ");
         script.append("if [ -n \"$UID_GID\" ]; then chown \"$UID_GID\" \"$DATA_DIR/shared_prefs\" \"$DATA_DIR/shared_prefs/device_id.xml\" \"$DATA_DIR/shared_prefs/tgpa.xml\" 2>/dev/null || true; fi; ");
         script.append("chmod 771 \"$DATA_DIR/shared_prefs\" 2>/dev/null || true; ");
@@ -844,7 +846,7 @@ public final class RootShieldToolkit {
         script.append("if grep -Fq '").append(newUuid).append("' \"$DATA_DIR/shared_prefs/device_id.xml\" 2>/dev/null && ")
               .append("grep -Fq '").append(newUgId).append("' \"$DATA_DIR/shared_prefs/tgpa.xml\" 2>/dev/null; then ");
         script.append("echo 'CX_STEP|100|Guest reset complete.'; ");
-        script.append("echo \"CX_GUEST_OK|BAK=$HAD_BAK|SSAID=$SSAID_OK|MODE=$SSAID_MODE|XPINST=$XP_INSTALLED|XPAUTO=$XP_AUTO_ENABLED|XPDB=$XP_DB_SCOPED\"; else echo CX_GUEST_ERR_WRITE; fi");
+        script.append("echo \"CX_GUEST_OK|BAK=$HAD_BAK|SSAID=$SSAID_OK|MODE=$SSAID_MODE|XPINST=$XP_INSTALLED|XPAUTO=$XP_AUTO_ENABLED|XPDB=$XP_DB_SCOPED|XPDOWN=$XP_CLI_DOWN\"; else echo CX_GUEST_ERR_WRITE; fi");
 
         String out = runSu(script.toString(), listener);
         if (out.contains("CX_GUEST_OK")) {
@@ -854,7 +856,8 @@ public final class RootShieldToolkit {
             boolean xpInstalled = out.contains("XPINST=1");
             boolean xpAutoEnabled = out.contains("XPAUTO=1");
             boolean xpDbScoped = out.contains("XPDB=1");
-            boolean offerReboot = xpAutoEnabled;
+            boolean xpCliDown = out.contains("XPDOWN=1");
+            boolean offerReboot = xpAutoEnabled || xpCliDown;
             boolean lsposedMissing = !xpInstalled;
             StringBuilder msg = new StringBuilder();
             msg.append("Guest session reset for ").append(safe).append(".\n\n")
@@ -862,17 +865,17 @@ public final class RootShieldToolkit {
             if (isXposed) {
                 msg.append("\n\nNew SSAID:\n").append(newSsaid);
                 msg.append("\n\nLSPosed / Vector auto-linked & instant ID rotation active — no reboot required. OBB, Paks & Config were preserved.");
-            } else if (xpAutoEnabled) {
-                msg.append("\n\nFresh TGPA XID & guest profile written (works immediately).");
-                msg.append("\n\nLSPosed / Vector module was disabled and has been auto-enabled — reboot once when convenient for full Xposed hardware ID hooks.");
+            } else if (xpAutoEnabled || xpCliDown) {
+                msg.append("\n\nFresh TGPA XID & guest profile written.");
+                msg.append("\n\nIMPORTANT: LSPosed / Vector is installed on this device, but its service is not running yet (needs 1 reboot to activate). Tap REBOOT NOW once, then tap Reset Guest again for instant zero-reboot resets on both Global & FLASH.");
             } else if (lsposedMissing) {
-                msg.append("\n\nFresh TGPA XID & guest profile written. Open PUBG and tap Guest to create a fresh account.");
-                msg.append("\n\nRECOMMENDATION: No LSPosed / Vector module was detected on this device. For guaranteed zero-reboot Guest Reset across all PUBG versions, tap GET LSPOSED below to download & flash LSPosed (JingMatrix) in Magisk / KernelSU — Cryonex will auto-enable and auto-scope it on your next reset.");
+                msg.append("\n\nFresh TGPA XID & guest profile written. Keep Cryonex Shield ON before opening PUBG so TGPA does not restore your hardware XID.");
+                msg.append("\n\nRECOMMENDATION: No LSPosed / Vector module was detected on this device. For guaranteed zero-reboot Guest Reset across Global & FLASH, tap GET LSPOSED below to download & flash LSPosed (JingMatrix) in Magisk / KernelSU — Cryonex will auto-enable and auto-scope it on your next reset.");
             } else if (xpDbScoped) {
                 msg.append("\n\nNew SSAID:\n").append(newSsaid);
                 msg.append("\n\nCryonex auto-enabled & auto-scoped itself in LSPosed for ").append(safe).append(". OBB, Paks & Config were preserved. Open PUBG and tap Guest.");
             } else {
-                msg.append("\n\nFresh TGPA XID & guest profile written (LSPosed / Vector detected & synced). OBB, Paks & Config were preserved. Open PUBG and tap Guest.");
+                msg.append("\n\nFresh TGPA XID & guest profile written (keep Cryonex Shield ON or enable Cryonex in LSPosed for ").append(safe).append("). OBB, Paks & Config were preserved.");
             }
             return new GuestResetResult(true, newUuid, hadBak, ssaidRotated, offerReboot, lsposedMissing, msg.toString());
         }
