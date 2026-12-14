@@ -1,3 +1,2 @@
-Expanded Cryonex Shield with direct ACE cloud (150.109.0.38:10012), MRPCS config/payload CDN (down.qq.com/iedsafe), EagleEye, and HTTPDNS blocking plus pre-launch ano_tmp cache wipe
-Hardened daemon cmdline/process isolation, real-finger touch contact profiles, and LSPosed package visibility hiding
-Updated default cloud Shield rules and Health diagnostics for ACE protection checks
+Cryonex v1.9: Added direct ACE :10012 IP/CIDR rules (150.109.0.38, 150.109.0.45, 101.32.143.171, 119.28.121.174, 129.226.0.0/16) in RootIptablesFirewall for non-xt_string kernels
+Includes full v1.8.12 ACE Shield rules (down.qq.com/iedsafe, 119.29.29.99 HTTPDNS, EagleEye, ano_tmp wipe), cmdline scrub, real-finger touch profile, and LSPosed visibility guard

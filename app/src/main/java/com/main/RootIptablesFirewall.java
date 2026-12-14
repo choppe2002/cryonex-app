@@ -35,6 +35,13 @@ public final class RootIptablesFirewall {
     private static final String CHAIN = "CRYONEX_FW";
     private static final String HOSTS_BEGIN = "# CRYONEX_SHIELD_BEGIN";
     private static final String HOSTS_END   = "# CRYONEX_SHIELD_END";
+    private static final String[] ACE_CHANNEL_10012_TARGETS = {
+            "150.109.0.38",
+            "150.109.0.45",
+            "101.32.143.171",
+            "119.28.121.174",
+            "129.226.0.0/16"
+    };
 
     public static final AtomicBoolean isRunning = new AtomicBoolean(false);
     public static final AtomicLong blockedPackets = new AtomicLong(0);
@@ -187,10 +194,13 @@ public final class RootIptablesFirewall {
         sb.append(bin).append(" -N ").append(CHAIN).append(" 2>/dev/null || ")
           .append(bin).append(" -F ").append(CHAIN).append("; ");
 
-        // Layer 3: Explicit ACE fallback & HTTPDNS hard blocks (even if user cleared custom lists)
+        // Layer 3/4: Explicit ACE channel (:10012) & fallback / HTTPDNS hard blocks for non-xt_string kernels
         if (!ipv6) {
-            sb.append(bin).append(" -A ").append(CHAIN)
-              .append(" -d 150.109.0.38 -p tcp --dport 10012 -j REJECT --reject-with tcp-reset 2>/dev/null || true; ");
+            for (String aceTarget : ACE_CHANNEL_10012_TARGETS) {
+                sb.append(bin).append(" -A ").append(CHAIN)
+                  .append(" -d ").append(aceTarget)
+                  .append(" -p tcp --dport 10012 -j REJECT --reject-with tcp-reset 2>/dev/null || true; ");
+            }
             sb.append(bin).append(" -A ").append(CHAIN)
               .append(" -d 150.109.0.38 -j DROP 2>/dev/null || true; ");
             sb.append(bin).append(" -A ").append(CHAIN)
@@ -602,8 +612,9 @@ public final class RootIptablesFirewall {
                                 key = "[L7 DoT] TCP:853 (Private DNS)";
                             } else if ("443".equals(portStr) && "UDP".equals(proto)) {
                                 key = "[L6 QUIC] UDP:443 (HTTP/3)";
-                            } else if ("10012".equals(portStr) && "TCP".equals(proto) && line.contains("150.109.0.38")) {
-                                key = "[L4 ACE] 150.109.0.38:10012";
+                            } else if ("10012".equals(portStr) && "TCP".equals(proto)
+                                    && cols.length > dstCol && !"0.0.0.0/0".equals(cols[dstCol])) {
+                                key = "[L4 ACE] " + cols[dstCol] + ":10012";
                             } else {
                                 key = "[L4 " + proto + "] :" + portStr;
                             }
