@@ -573,7 +573,32 @@ struct CachedWorldObj {
     char label[19]{};
 };
 
+static bool IsTrainingTargetClass(const std::string& low) {
+    bool match = low.find("modeltarget") != std::string::npos ||
+                 low.find("trainingtarget") != std::string::npos ||
+                 low.find("trainingdummy") != std::string::npos ||
+                 low.find("targetdummy") != std::string::npos ||
+                 low.find("shootingtarget") != std::string::npos ||
+                 low.find("trainingbot") != std::string::npos ||
+                 low.find("trainingai") != std::string::npos ||
+                 (low.find("target") != std::string::npos && low.find("model") != std::string::npos);
+    if (!match) return false;
+    return low.find("plate") == std::string::npos &&
+           low.find("board") == std::string::npos &&
+           low.find("panel") == std::string::npos &&
+           low.find("widget") == std::string::npos &&
+           low.find("manager") == std::string::npos &&
+           low.find("spawner") == std::string::npos &&
+           low.find("trigger") == std::string::npos &&
+           low.find("zone") == std::string::npos &&
+           low.find("volume") == std::string::npos &&
+           low.find("controller") == std::string::npos &&
+           low.find("sound") == std::string::npos &&
+           low.find("bullet") == std::string::npos;
+}
+
 static bool IsNonCombatCharacter(const std::string& low) {
+    if (IsTrainingTargetClass(low)) return false;
     return low.find("pet") != std::string::npos ||
            low.find("ghost") != std::string::npos ||
            low.find("uav") != std::string::npos ||
@@ -652,7 +677,8 @@ static ClassMeta ClassifyClassName(const std::string& nm) {
     if ((low.find("playerpawn") != std::string::npos ||
          low.find("stextraplayercharacter") != std::string::npos ||
          low.find("playercharacter") != std::string::npos ||
-         low.find("aiplayer") != std::string::npos) &&
+         low.find("aiplayer") != std::string::npos ||
+         IsTrainingTargetClass(low)) &&
         !IsNonCombatCharacter(low)) {
         meta.kind = ActorKind::PLAYER;
         return meta;
@@ -821,7 +847,8 @@ static ClassMeta ClassifyClassWithSuper(pid_t pid, uintptr_t gNames, uintptr_t c
             LookupItemByClassLower(leafLow, meta.category, meta.label, meta.itemId);
             return meta;
         }
-        if (sName == "STExtraPlayerCharacter") {
+        if (sName == "STExtraPlayerCharacter" ||
+            (sName == "STExtraBaseCharacter" && IsTrainingTargetClass(leafLow))) {
             meta.kind = ActorKind::PLAYER;
             return meta;
         }
@@ -1425,7 +1452,7 @@ static void ScannerThread() {
                     float maxHp = 0.0f;
                     if (Memory::Read(pid, obj + Offsets::bDead, dead) && ((dead & 1) == 0) &&
                         Memory::Read(pid, obj + Offsets::HealthMax, maxHp) &&
-                        std::isfinite(maxHp) && maxHp >= 50.0f && maxHp <= 250.0f) {
+                        std::isfinite(maxHp) && maxHp >= 50.0f && maxHp <= 100000.0f) {
                         freshPlayers.push_back(obj);
                     }
                     break;
@@ -2311,7 +2338,7 @@ int main(int argc, char** argv) {
                 int32_t team = isNew ? -1 : existing->second.team;
                 if (isNew || refreshMeta || team < 0) {
                     int32_t tRead = -1;
-                    if (Memory::Read(pid, actor + Offsets::TeamID, tRead) && tRead >= 0 && tRead < 1000) {
+                    if (Memory::Read(pid, actor + Offsets::TeamID, tRead) && tRead >= 0 && tRead < 100000) {
                         team = tRead;
                     }
                 }
@@ -2321,7 +2348,17 @@ int main(int argc, char** argv) {
                 }
 
                 float hp = isNew ? 100.0f : existing->second.hp;
-                bool okHp = Memory::Read(pid, actor + Offsets::Health, hp) && std::isfinite(hp) && hp >= 0.0f && hp <= 200.0f;
+                float rawHp = 0.0f;
+                bool okHp = Memory::Read(pid, actor + Offsets::Health, rawHp) && std::isfinite(rawHp) && rawHp >= 0.0f && rawHp <= 100000.0f;
+                if (okHp) {
+                    float maxHp = 100.0f;
+                    if (rawHp > 100.0f && Memory::Read(pid, actor + Offsets::HealthMax, maxHp) &&
+                        std::isfinite(maxHp) && maxHp > 100.0f && maxHp <= 100000.0f) {
+                        hp = std::clamp((rawHp / maxHp) * 100.0f, 0.0f, 100.0f);
+                    } else {
+                        hp = std::clamp(rawHp, 0.0f, 100.0f);
+                    }
+                }
                 PlayerPosSample sample{};
                 bool okPos = ReadPlayerWorldPosEx(pid, actor, prevHalfH, sample);
 

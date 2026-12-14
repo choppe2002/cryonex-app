@@ -1,3 +1,4 @@
 Instant floating menu launch after tapping START CRYONEX (parallel Shield DNS arming)
 Overhauled Velocity Lead tracking (sliding-window velocity, weapon muzzle-speed table, fixed sticky-lock FOV drop on cars & runners)
+Enabled Training Grounds ModelTarget dummy ESP (line, box, skeleton & normalized HP bar)
 Fixed Guest Account Reset for all rooted devices (no Xposed or reboot needed)
