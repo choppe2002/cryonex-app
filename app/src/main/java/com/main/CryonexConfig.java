@@ -12,10 +12,9 @@ import org.json.JSONObject;
 public final class CryonexConfig {
     private static final String PREFS = "cryonex_v14_cfg";
 
-    // Execution modes
+    // Execution mode (Root Daemon only)
     public static final int MODE_ROOT    = 0;
     public static final int MODE_VM      = 1;
-    public static final int MODE_PAK_LUA = 2;
 
     // Cryonex Shield preset profiles
     public static final int SHIELD_PROFILE_BALANCED = 0;
@@ -289,8 +288,7 @@ public final class CryonexConfig {
         targetFps = p.getInt("targetFps", 60);
         antiFlickerHold = p.getBoolean("antiFlickerHold", true);
         smoothTracking = p.getBoolean("smoothTracking", true);
-        int savedMode = p.getInt("execMode", MODE_ROOT);
-        execMode = (savedMode == MODE_PAK_LUA) ? MODE_PAK_LUA : MODE_ROOT;
+        execMode = MODE_ROOT;
         gameVersion = p.getInt("gameVersion", GAME_GLOBAL);
         if (gameVersion < GAME_GLOBAL || gameVersion > GAME_TW) gameVersion = GAME_GLOBAL;
         firewallEnabled = p.getBoolean("firewallEnabled", true);

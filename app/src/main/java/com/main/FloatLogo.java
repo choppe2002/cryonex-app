@@ -300,7 +300,7 @@ public class FloatLogo extends Service {
 
         try {
             touchZoneView = circle;
-            windowManager.addView(touchZoneView, touchZoneParams);
+            Overlay.safeAddOverlayView(windowManager, touchZoneView, touchZoneParams);
             isTouchZoneMoving = true;
             refreshMoveLockButton();
             FloatAimbot.syncFromConfig();
@@ -649,7 +649,7 @@ public class FloatLogo extends Service {
             params.y = dp(64);
 
             buildUi();
-            windowManager.addView(rootLayout, params);
+            Overlay.safeAddOverlayView(windowManager, rootLayout, params);
             instance = this;
             isRunning = true;
             authHeartbeat.postDelayed(authCheckTask, HEARTBEAT_INTERVAL_MS);
@@ -1690,7 +1690,7 @@ public class FloatLogo extends Service {
         menuOpen = true;
         menuWindow.setVisibility(View.VISIBLE);
         selectTab(currentTab);
-        windowManager.addView(rootLayout, params);
+        Overlay.safeAddOverlayView(windowManager, rootLayout, params);
         AppUpdater.showOverlayBanner(this, toastMsg, AppUpdater.BANNER_SUCCESS);
     }
 

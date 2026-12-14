@@ -209,7 +209,7 @@ public final class RootIptablesFirewall {
 
         // Layer 6 (TLS SNI on TCP/443) & Layer 7 (HTTP Host on TCP/80 + wire-format DNS QNAME on UDP/TCP 53)
         if (blockedDomains != null && !blockedDomains.isEmpty()) {
-            int maxDomains = Math.min(blockedDomains.size(), 32);
+            int maxDomains = Math.min(blockedDomains.size(), 64);
             for (int i = 0; i < maxDomains; i++) {
                 String dom = sanitizeShellToken(blockedDomains.get(i));
                 if (dom.isEmpty() || dom.length() < 4) continue;

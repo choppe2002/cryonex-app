@@ -650,6 +650,7 @@ public final class RootShieldToolkit {
         final String newUuid = UUID.randomUUID().toString().toLowerCase(Locale.US);
         final String newSsaid = randomHex(16);
         final String newUgId = sha256Hex(newSsaid + ":cx_xid", randomHex(64));
+        final String newDeviceTag = randomHex(32);
         final String newGameDeviceId = newSsaid;
 
         StringBuilder script = new StringBuilder();
@@ -666,7 +667,8 @@ public final class RootShieldToolkit {
         script.append("[ -n \"$UID_GID\" ] || UID_GID=$(ls -nd \"$DATA_DIR\" 2>/dev/null | awk '{print $3\":\"$4}'); ");
 
         // Auto-detect (and auto-enable/scope via vector-cli) Vector / LSPosed module before cache wipe
-        script.append("XP_ACTIVE=0; ");
+        script.append("XP_ACTIVE=0; XP_MOD_DISABLED=0; ");
+        script.append("if [ -f /data/adb/modules/zygisk_vector/disable ] || [ -f /data/adb/modules/zygisk_lsposed/disable ]; then XP_MOD_DISABLED=1; fi; ");
         script.append("if [ -x /data/adb/lspd/cli ]; then ");
         script.append("/data/adb/lspd/cli modules enable com.cryonex.app >/dev/null 2>&1 || true; ");
         script.append("/data/adb/lspd/cli scope add com.cryonex.app \"$PKG/0\" >/dev/null 2>&1 || true; ");
@@ -675,7 +677,7 @@ public final class RootShieldToolkit {
               .append("echo \"$MOD_OUT\" | grep -Eiq '\"STATUS\":\"enabled\"|\"enabled\":true' && ")
               .append("/data/adb/lspd/cli scope ls com.cryonex.app 2>/dev/null | grep -Fq \"$PKG\"; then XP_ACTIVE=1; fi; ");
         script.append("fi; ");
-        script.append("if [ \"$XP_ACTIVE\" -eq 0 ] && [ -f \"$DATA_DIR/cache/.cx_xp_ready\" ]; then XP_ACTIVE=1; fi; ");
+        script.append("if [ \"$XP_ACTIVE\" -eq 0 ] && [ \"$XP_MOD_DISABLED\" -eq 0 ] && [ -f \"$DATA_DIR/cache/.cx_xp_ready\" ]; then XP_ACTIVE=1; fi; ");
 
         // Snapshot previous guest session (reverse path)
         script.append("echo 'CX_STEP|18|Saving guest snapshot...'; ");
@@ -717,6 +719,8 @@ public final class RootShieldToolkit {
               .append("\"$EXT_DIR/files/centauri_log/\"* ")
               .append("\"$EXT_DIR/files/\".[!.]* \"$EXT_DIR/files/\"..?* ")
               .append("\"$EXT_DIR/files/TGPA\" ")
+              .append("\"$EXT_DIR/files/iMSDK\" ")
+              .append("\"$EXT_DIR/files/conch\" ")
               .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/Intermediate\" ")
               .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Intermediate\" ")
               .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/TGPA\" ")
@@ -742,13 +746,12 @@ public final class RootShieldToolkit {
         script.append("SSAID_OK=0; SSAID_MODE='NONE'; ");
         script.append("if [ \"$XP_ACTIVE\" -eq 1 ]; then ");
         script.append("echo 'CX_STEP|70|Applying virtual device profile...'; ");
-        script.append("mkdir -p \"$DATA_DIR/shared_prefs\" \"$DATA_DIR/cache\" 2>/dev/null || true; ");
+        script.append("mkdir -p \"$DATA_DIR/shared_prefs\" 2>/dev/null || true; ");
         script.append("printf '%s\\n' '").append(newSsaid).append("' > \"$DATA_DIR/shared_prefs/.cx_ssaid\"; ");
-        script.append("printf '1' > \"$DATA_DIR/cache/.cx_xp_ready\" 2>/dev/null || true; ");
-        script.append("if [ -n \"$UID_GID\" ]; then chown \"$UID_GID\" \"$DATA_DIR/shared_prefs\" \"$DATA_DIR/shared_prefs/.cx_ssaid\" \"$DATA_DIR/cache/.cx_xp_ready\" 2>/dev/null || true; fi; ");
+        script.append("if [ -n \"$UID_GID\" ]; then chown \"$UID_GID\" \"$DATA_DIR/shared_prefs\" \"$DATA_DIR/shared_prefs/.cx_ssaid\" 2>/dev/null || true; fi; ");
         script.append("chmod 771 \"$DATA_DIR/shared_prefs\" 2>/dev/null || true; ");
         script.append("chmod 600 \"$DATA_DIR/shared_prefs/.cx_ssaid\" 2>/dev/null || true; ");
-        script.append("restorecon -RF \"$DATA_DIR/shared_prefs\" \"$DATA_DIR/cache\" >/dev/null 2>&1 || true; ");
+        script.append("restorecon -RF \"$DATA_DIR/shared_prefs\" >/dev/null 2>&1 || true; ");
         script.append("if grep -Fq '").append(newSsaid).append("' \"$DATA_DIR/shared_prefs/.cx_ssaid\" 2>/dev/null; then SSAID_OK=1; SSAID_MODE='XPOSED'; fi; ");
         script.append("fi; ");
 
@@ -808,33 +811,35 @@ public final class RootShieldToolkit {
               .append(newUuid).append("' '")
               .append(newGameDeviceId)
               .append("' > \"$DATA_DIR/shared_prefs/device_id.xml\"; ");
-        script.append("if [ -n \"$UID_GID\" ]; then chown \"$UID_GID\" \"$DATA_DIR/shared_prefs\" \"$DATA_DIR/shared_prefs/device_id.xml\" 2>/dev/null || true; fi; ");
+        script.append("printf \"<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\\n<map>\\n")
+              .append("    <string name=\\\"XID\\\">%s</string>\\n")
+              .append("    <string name=\\\"DeviceTag\\\">%s</string>\\n")
+              .append("</map>\\n\" '").append(newUgId).append("' '").append(newDeviceTag)
+              .append("' > \"$DATA_DIR/shared_prefs/tgpa.xml\"; ");
+        script.append("if [ -n \"$UID_GID\" ]; then chown \"$UID_GID\" \"$DATA_DIR/shared_prefs\" \"$DATA_DIR/shared_prefs/device_id.xml\" \"$DATA_DIR/shared_prefs/tgpa.xml\" 2>/dev/null || true; fi; ");
         script.append("chmod 771 \"$DATA_DIR/shared_prefs\" 2>/dev/null || true; ");
-        script.append("chmod 660 \"$DATA_DIR/shared_prefs/device_id.xml\" 2>/dev/null || true; ");
+        script.append("chmod 660 \"$DATA_DIR/shared_prefs/device_id.xml\" \"$DATA_DIR/shared_prefs/tgpa.xml\" 2>/dev/null || true; ");
         script.append("restorecon -RF \"$DATA_DIR/shared_prefs\" >/dev/null 2>&1 || true; ");
-        script.append("if grep -Fq '").append(newUuid).append("' \"$DATA_DIR/shared_prefs/device_id.xml\" 2>/dev/null; then ");
+        script.append("if grep -Fq '").append(newUuid).append("' \"$DATA_DIR/shared_prefs/device_id.xml\" 2>/dev/null && ")
+              .append("grep -Fq '").append(newUgId).append("' \"$DATA_DIR/shared_prefs/tgpa.xml\" 2>/dev/null; then ");
         script.append("echo 'CX_STEP|100|Guest reset complete.'; ");
-        script.append("echo \"CX_GUEST_OK|BAK=$HAD_BAK|SSAID=$SSAID_OK|MODE=$SSAID_MODE\"; else echo CX_GUEST_ERR_WRITE; fi");
+        script.append("echo \"CX_GUEST_OK|BAK=$HAD_BAK|SSAID=$SSAID_OK|MODE=$SSAID_MODE|XPDIS=$XP_MOD_DISABLED\"; else echo CX_GUEST_ERR_WRITE; fi");
 
         String out = runSu(script.toString(), listener);
         if (out.contains("CX_GUEST_OK")) {
             boolean hadBak = out.contains("BAK=1");
             boolean ssaidRotated = out.contains("SSAID=1");
             boolean isXposed = out.contains("MODE=XPOSED");
-            boolean rebootRequired = ssaidRotated && !isXposed;
             StringBuilder msg = new StringBuilder();
             msg.append("Guest session reset for ").append(safe).append(".\n\n")
                .append("New Device UUID:\n").append(newUuid);
             if (isXposed) {
                 msg.append("\n\nNew SSAID:\n").append(newSsaid);
-                msg.append("\n\nInstant Vector/LSPosed ID rotation active — no reboot required. OBB, Paks & Config were preserved.");
-            } else if (ssaidRotated) {
-                msg.append("\n\nNew SSAID:\n").append(newSsaid);
-                msg.append("\n\nIMPORTANT: Reboot the device BEFORE opening PUBG so Android applies the new SSAID — opening PUBG before rebooting will reload and re-cache the old guest.");
+                msg.append("\n\nInstant ID rotation active (tgpa.xml + Vector/LSPosed) — no reboot required. OBB, Paks & Config were preserved.");
             } else {
-                msg.append("\n\nOBB, Paks & Config were preserved. Open PUBG and tap Guest to create a fresh account.");
+                msg.append("\n\nFresh TGPA XID & guest profile written (no reboot or Xposed required). OBB, Paks & Config were preserved. Open PUBG and tap Guest to create a fresh account.");
             }
-            return new GuestResetResult(true, newUuid, hadBak, ssaidRotated, rebootRequired, msg.toString());
+            return new GuestResetResult(true, newUuid, hadBak, ssaidRotated, false, msg.toString());
         }
         if (out.contains("CX_GUEST_ERR_NODIR")) {
             return new GuestResetResult(false, "", false,

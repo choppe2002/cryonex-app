@@ -84,12 +84,6 @@ public class MainActivity extends AppCompatActivity {
     private TextView txtDaemon;
     private TextView txtServiceBadge;
     private TextView txtModeHint;
-    private Button btnModeRoot;
-    private Button btnModePak;
-    private LinearLayout panelPakControls;
-    private TextView txtShizukuStatus;
-    private Button btnShizukuAuth;
-    private Button btnPakRestore;
     private TextView txtAccountEmail;
     private TextView txtAccountPlan;
     private TextView txtAccountRemaining;
@@ -157,12 +151,6 @@ public class MainActivity extends AppCompatActivity {
         txtDaemon = findViewById(R.id.txtDaemonStatus);
         txtServiceBadge = findViewById(R.id.txtServiceBadge);
         txtModeHint = findViewById(R.id.txtModeHint);
-        btnModeRoot = findViewById(R.id.btnModeRoot);
-        btnModePak = findViewById(R.id.btnModePak);
-        panelPakControls = findViewById(R.id.panelPakControls);
-        txtShizukuStatus = findViewById(R.id.txtShizukuStatus);
-        btnShizukuAuth = findViewById(R.id.btnShizukuAuth);
-        btnPakRestore = findViewById(R.id.btnPakRestore);
         txtAccountEmail = findViewById(R.id.txtAccountEmail);
         txtAccountPlan = findViewById(R.id.txtAccountPlan);
         txtAccountRemaining = findViewById(R.id.txtAccountRemaining);
@@ -222,32 +210,7 @@ public class MainActivity extends AppCompatActivity {
         txtDaemon.setTextColor(ContextCompat.getColor(this,
                 "Not Synced".equals(daemonSrc) ? R.color.cx_err : R.color.cx_ok));
 
-        if (CryonexConfig.execMode != CryonexConfig.MODE_PAK_LUA) {
-            CryonexConfig.execMode = CryonexConfig.MODE_ROOT;
-        }
-        ShizukuController.init(() -> runOnUiThread(() -> {
-            if (!isFinishing() && !isDestroyed()) refreshShizukuUi();
-        }));
-        if (btnModeRoot != null) {
-            btnModeRoot.setOnClickListener(v -> {
-                CryonexConfig.execMode = CryonexConfig.MODE_ROOT;
-                CryonexConfig.save(this);
-                applyRootModeUi(false);
-            });
-        }
-        if (btnModePak != null) {
-            btnModePak.setOnClickListener(v -> {
-                CryonexConfig.execMode = CryonexConfig.MODE_PAK_LUA;
-                CryonexConfig.save(this);
-                applyRootModeUi(false);
-            });
-        }
-        if (btnShizukuAuth != null) {
-            btnShizukuAuth.setOnClickListener(v -> onShizukuAuthorizeClicked());
-        }
-        if (btnPakRestore != null) {
-            btnPakRestore.setOnClickListener(v -> runPakRestoreAsync());
-        }
+        CryonexConfig.execMode = CryonexConfig.MODE_ROOT;
         selectedGame = CryonexConfig.gameVersion;
         if (selectedGame < CryonexConfig.GAME_GLOBAL || selectedGame > CryonexConfig.GAME_TW) {
             selectedGame = CryonexConfig.GAME_GLOBAL;
@@ -418,7 +381,6 @@ public class MainActivity extends AppCompatActivity {
         refreshSelectedGameInfo();
         refreshFirewallCard();
         refreshPacketShieldCard();
-        refreshShizukuUi();
         refreshRemoteConfigAsync();
     }
 
@@ -432,7 +394,6 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
-        ShizukuController.dispose();
         if (mainLogoPulseAnim != null) {
             mainLogoPulseAnim.cancel();
             mainLogoPulseAnim = null;
@@ -487,10 +448,8 @@ public class MainActivity extends AppCompatActivity {
     private void applyRemoteLockControls() {
         AuthManager.AppConfig cfg = AuthManager.appConfig;
 
-        if (CryonexConfig.execMode != CryonexConfig.MODE_PAK_LUA || !cfg.modeNonRoot) {
-            CryonexConfig.execMode = CryonexConfig.MODE_ROOT;
-            CryonexConfig.save(this);
-        }
+        CryonexConfig.execMode = CryonexConfig.MODE_ROOT;
+        CryonexConfig.save(this);
 
         // 1. Architecture
         rb64.setText(cfg.arch64 ? "64-Bit (arm64 / x86_64)" : "64-Bit 🔒");
@@ -622,12 +581,6 @@ public class MainActivity extends AppCompatActivity {
 
     private void launchCryonex() {
         if (!enforceAuthOrRedirect()) return;
-
-        // Non-Root / Shizuku Pak+Lua Mode
-        if (CryonexConfig.execMode == CryonexConfig.MODE_PAK_LUA) {
-            launchPakLuaMode();
-            return;
-        }
 
         // Enforce server-controlled Admin locks before launching
         AuthManager.AppConfig cfg = AuthManager.appConfig;
@@ -1306,155 +1259,15 @@ public class MainActivity extends AppCompatActivity {
         txtServiceBadge.postDelayed(this::refreshServiceBadge, 200L);
     }
 
-    private void launchPakLuaMode() {
-        refreshSelectedGameInfo();
-        final String gameLabel = CryonexConfig.getGameLabel(selectedGame);
-        final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
-        if (!hasSelectedGame) {
-            AppUpdater.showStyledMessageDialog(
-                    this,
-                    "Target Client Not Installed",
-                    "PUBG Mobile " + gameLabel + " (" + gamePkg + ") was not detected on this device.",
-                    false);
-            return;
-        }
-        if (!ShizukuController.canRunShell() && !hasRoot) {
-            if (ShizukuController.isBinderReady()) {
-                ShizukuController.requestPermission();
-                AppUpdater.showBanner(this, "Grant Shizuku permission, then tap INJECT PAK + LUA again", AppUpdater.BANNER_INFO);
-            } else {
-                AppUpdater.showStyledMessageDialog(
-                        this,
-                        "Shizuku or Root Required",
-                        "Non-Root Pak+Lua mode requires Shizuku (Android 11+ scoped storage) or Root access.\n\n"
-                                + "Start Shizuku via Wireless Debugging and tap AUTHORIZE SHIZUKU.",
-                        false);
-            }
-            return;
-        }
-        int gameUid = 0;
-        try {
-            gameUid = getPackageManager().getApplicationInfo(gamePkg, 0).uid;
-        } catch (Throwable ignored) {}
-        final int targetUid = gameUid;
-
-        btnStart.setEnabled(false);
-        btnStart.setText("INJECTING...");
-        AppUpdater.showBanner(this, "Injecting " + gameLabel + "...", AppUpdater.BANNER_LOADING);
-        new Thread(() -> {
-            AuthManager.LeaseResult leaseRes = AuthManager.requestPakLease(this, gamePkg, targetUid);
-            if (!leaseRes.ok || leaseRes.lease.isEmpty()) {
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    btnStart.setEnabled(true);
-                    applyRootModeUi(false);
-                    AppUpdater.showBanner(this, leaseRes.message, AppUpdater.BANNER_ERROR);
-                    if (leaseRes.disabled || leaseRes.expired || !AuthManager.isAuthorized()) {
-                        enforceAuthOrRedirect();
-                    }
-                });
-                return;
-            }
-            CryonexPakDeployer.DeployResult res = CryonexPakDeployer.deploy(this, gamePkg, hasRoot, leaseRes.lease);
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                btnStart.setEnabled(true);
-                applyRootModeUi(false);
-                AppUpdater.showBanner(this, res.ok ? ("Injected (" + gameLabel + ")") : res.message,
-                        res.ok ? AppUpdater.BANNER_SUCCESS : AppUpdater.BANNER_ERROR);
-                if (res.ok) {
-                    AppUpdater.showStyledMessageDialog(
-                            this,
-                            "Injected (" + gameLabel + ")",
-                            "Ready to launch " + gameLabel + ".",
-                            true,
-                            "LAUNCH " + gameLabel,
-                            () -> CryonexPakDeployer.launchGame(this, gamePkg));
-                }
-            });
-        }, "cx-pak-deploy").start();
-    }
-
-    private void runPakRestoreAsync() {
-        final String gameLabel = CryonexConfig.getGameLabel(selectedGame);
-        final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
-        if (!ShizukuController.canRunShell() && !hasRoot) {
-            AppUpdater.showBanner(this, "Authorize Shizuku or Root first to clean Pak+Lua files", AppUpdater.BANNER_ERROR);
-            return;
-        }
-        AppUpdater.showBanner(this, "Removing Cryonex Pak + Lua from " + gameLabel + "...", AppUpdater.BANNER_LOADING);
-        new Thread(() -> {
-            CryonexPakDeployer.DeployResult res = CryonexPakDeployer.restoreAndClean(this, gamePkg, hasRoot);
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                refreshShizukuUi();
-                AppUpdater.showBanner(this, res.message, res.ok ? AppUpdater.BANNER_SUCCESS : AppUpdater.BANNER_ERROR);
-            });
-        }, "cx-pak-restore").start();
-    }
-
-    private void onShizukuAuthorizeClicked() {
-        if (ShizukuController.canRunShell()) {
-            AppUpdater.showBanner(this, "Shizuku already authorized & ready!", AppUpdater.BANNER_SUCCESS);
-            refreshShizukuUi();
-            return;
-        }
-        if (ShizukuController.isBinderReady()) {
-            ShizukuController.requestPermission();
-            return;
-        }
-        if (ShizukuController.isInstalled(this)) {
-            CryonexPakDeployer.launchGame(this, ShizukuController.SHIZUKU_PKG);
-            AppUpdater.showBanner(this, "Start Shizuku service via Wireless Debugging, then return here", AppUpdater.BANNER_INFO);
-        } else {
-            AppUpdater.showStyledMessageDialog(
-                    this,
-                    "Install Shizuku",
-                    "Shizuku app (moe.shizuku.privileged.api) is not installed.\nInstall Shizuku to inject Pak+Lua without root.",
-                    false);
-        }
-    }
-
-    private void refreshShizukuUi() {
-        if (txtShizukuStatus == null) return;
-        String badge = ShizukuController.getBadgeText(this);
-        PakInstallRecords.RecordSet rec = PakInstallRecords.load(this);
-        if (rec != null && !rec.packageName.isEmpty()) {
-            txtShizukuStatus.setText(badge + " • INSTALLED");
-        } else {
-            txtShizukuStatus.setText(badge);
-        }
-        int col = ShizukuController.canRunShell() ? R.color.cx_ok
-                : (ShizukuController.isBinderReady() ? R.color.cx_warn : R.color.cx_silver);
-        txtShizukuStatus.setTextColor(ContextCompat.getColor(this, col));
-        if (btnShizukuAuth != null) {
-            btnShizukuAuth.setText(ShizukuController.canRunShell() ? "SHIZUKU OK ✓" : "AUTHORIZE SHIZUKU");
-        }
-    }
-
     private void applyRootModeUi(boolean showPopupIfDenied) {
-        boolean isPak = (CryonexConfig.execMode == CryonexConfig.MODE_PAK_LUA);
-        if (btnModeRoot != null && btnModePak != null) {
-            btnModeRoot.setBackgroundResource(isPak ? R.drawable.btn_outline_cyan : R.drawable.btn_primary);
-            btnModeRoot.setTextColor(ContextCompat.getColor(this, isPak ? R.color.cx_silver : R.color.cx_white));
-            btnModePak.setBackgroundResource(isPak ? R.drawable.btn_primary : R.drawable.btn_outline_cyan);
-            btnModePak.setTextColor(ContextCompat.getColor(this, isPak ? R.color.cx_white : R.color.cx_silver));
-        }
-        if (panelPakControls != null) {
-            panelPakControls.setVisibility(isPak ? View.VISIBLE : View.GONE);
-        }
         if (radioArch != null) {
-            radioArch.setVisibility(isPak ? View.GONE : View.VISIBLE);
+            radioArch.setVisibility(View.VISIBLE);
         }
-        if (isPak) {
-            btnStart.setText("INJECT V" + BuildConfig.VERSION_NAME);
-            txtModeHint.setText("Non-Root (Shizuku) or Root Pak mode.");
-            refreshShizukuUi();
-        } else {
-            btnStart.setText("START CRYONEX V" + BuildConfig.VERSION_NAME);
-            txtModeHint.setText("Root mode for rooted devices.");
+        btnStart.setText("START CRYONEX V" + BuildConfig.VERSION_NAME);
+        if (txtModeHint != null) {
+            txtModeHint.setText("External Root Engine (Zero-Injection).");
         }
-        refreshRootStatus(showPopupIfDenied && !isPak);
+        refreshRootStatus(showPopupIfDenied);
         refreshUnifiedShieldCard();
     }
 

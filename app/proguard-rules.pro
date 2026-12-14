@@ -53,11 +53,6 @@
 -keep class com.main.RootShieldToolkit { *; }
 -keep class com.main.CryonexXposedHook { *; }
 -keep class com.main.CryonexXposedHook$* { *; }
--keep class rikka.shizuku.** { *; }
--keep class rikka.sui.** { *; }
--keep class moe.shizuku.** { *; }
--dontwarn rikka.shizuku.**
--dontwarn moe.shizuku.**
 -dontwarn de.robv.android.xposed.**
 
 # Strip verbose debug log calls in release builds

@@ -106,10 +106,6 @@ jobs:
           gradle assembleRelease --stacktrace
           cp app/build/outputs/apk/release/app-release.apk Cryonex.apk
 
-      - name: Package Cryonex pak.zip (GODXOP folder layout)
-        run: |
-          python3 tools/build_cryonex_pak.py --zip-only --zip pak.zip
-
       - name: Generate update.json manifest
         env:
           VER_CODE: ${{ steps.meta.outputs.version_code }}
@@ -142,7 +138,7 @@ jobs:
           print(json.dumps(manifest, indent=2))
           PY
 
-      - name: Publish Release Assets to GitHub Releases (APK + pak.zip + update.json + daemons)
+      - name: Publish Release Assets to GitHub Releases (APK + update.json + daemons)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REL_TAG: ${{ steps.meta.outputs.release_tag }}
@@ -153,7 +149,6 @@ jobs:
             echo "Updating existing GitHub Release $REL_TAG..."
             gh release upload "$REL_TAG" \
               Cryonex.apk \
-              pak.zip \
               update.json \
               dist-daemons/sock64 \
               dist-daemons/sock \
@@ -168,7 +163,6 @@ jobs:
             echo "Creating new GitHub Release $REL_TAG..."
             gh release create "$REL_TAG" \
               Cryonex.apk \
-              pak.zip \
               update.json \
               dist-daemons/sock64 \
               dist-daemons/sock \
@@ -184,12 +178,6 @@ jobs:
         with:
           name: Cryonex.apk
           path: Cryonex.apk
-
-      - name: Upload pak.zip
-        uses: actions/upload-artifact@v4
-        with:
-          name: pak.zip
-          path: pak.zip
 
       - name: Upload standalone daemons (for remote GitHub Releases hosting)
         uses: actions/upload-artifact@v4

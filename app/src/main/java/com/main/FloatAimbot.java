@@ -401,7 +401,7 @@ public class FloatAimbot extends Service {
             });
 
             floatingView = container;
-            windowManager.addView(floatingView, params);
+            Overlay.safeAddOverlayView(windowManager, floatingView, params);
             instance = this;
             isRunning = true;
         } catch (Throwable t) {

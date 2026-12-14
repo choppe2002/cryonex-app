@@ -1,3 +1,4 @@
-Stronger Non-Root Pak+Lua protection and stability
-Improved asset packaging and startup reliability
-General performance and bug fixes
+Fixed Guest Account Reset for all rooted devices (instant reset, no Xposed or reboot needed)
+Fixed floating menu window error on Android 12-15
+Expanded Root Shield telemetry protection (36 domains)
+Streamlined app to pure Root Engine (smaller APK, faster startup)

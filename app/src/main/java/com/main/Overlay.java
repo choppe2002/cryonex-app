@@ -69,13 +69,40 @@ public class Overlay extends Service {
         } else {
             lp.flags &= ~WindowManager.LayoutParams.FLAG_SECURE;
         }
+        // Never set PRIVATE_FLAG_TRUSTED_OVERLAY (0x20000000) on LayoutParams.privateFlags:
+        // Android 12-15 WindowManagerService rejects addView() with "Adding window failed"
+        // for non-system apps. Clear it defensively if present.
         try {
             java.lang.reflect.Field pf = WindowManager.LayoutParams.class.getField("privateFlags");
             int cur = pf.getInt(lp);
-            if (trusted) cur |= PRIVATE_FLAG_TRUSTED_OVERLAY;
-            else cur &= ~PRIVATE_FLAG_TRUSTED_OVERLAY;
-            pf.setInt(lp, cur);
+            if ((cur & PRIVATE_FLAG_TRUSTED_OVERLAY) != 0) {
+                pf.setInt(lp, cur & ~PRIVATE_FLAG_TRUSTED_OVERLAY);
+            }
         } catch (Throwable ignored) {}
+    }
+
+    public static void safeAddOverlayView(WindowManager wm, View view, WindowManager.LayoutParams lp) {
+        if (wm == null || view == null || lp == null) return;
+        try {
+            wm.addView(view, lp);
+        } catch (Throwable firstErr) {
+            // Strip any reflected privateFlags / cutout flags and retry cleanly
+            try {
+                java.lang.reflect.Field pf = WindowManager.LayoutParams.class.getField("privateFlags");
+                pf.setInt(lp, 0);
+            } catch (Throwable ignored) {}
+            try {
+                wm.addView(view, lp);
+            } catch (Throwable secondErr) {
+                // Final fallback: drop FLAG_SECURE if OEM window manager rejected it
+                if ((lp.flags & WindowManager.LayoutParams.FLAG_SECURE) != 0) {
+                    lp.flags &= ~WindowManager.LayoutParams.FLAG_SECURE;
+                    wm.addView(view, lp);
+                } else {
+                    throw secondErr;
+                }
+            }
+        }
     }
 
     public static void applySurfaceControlPrivacy(View view, boolean trusted) {
@@ -104,7 +131,7 @@ public class Overlay extends Service {
             try { wm.removeView(view); } catch (Throwable ignored) {}
         }
         try {
-            wm.addView(view, lp);
+            safeAddOverlayView(wm, view, lp);
         } catch (Throwable t) {
             try { wm.updateViewLayout(view, lp); } catch (Throwable ignored) {}
         }
@@ -259,7 +286,7 @@ public class Overlay extends Service {
                         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             }
             overlayParams.gravity = Gravity.TOP | Gravity.START;
-            windowManager.addView(overlayView, overlayParams);
+            safeAddOverlayView(windowManager, overlayView, overlayParams);
             overlayView.post(() -> applySurfaceControlPrivacy(overlayView, CryonexConfig.trustedOverlay));
             instance = this;
             isRunning = true;

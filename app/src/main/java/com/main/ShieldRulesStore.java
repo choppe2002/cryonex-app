@@ -25,12 +25,13 @@ public final class ShieldRulesStore {
     private static final String KEY_DOMAINS_JSON = "blocked_domains_json";
     private static final String KEY_REMOTE_VER = "remote_rules_ver";
     private static final String KEY_DEFAULTS_VER = "defaults_ver";
-    private static final int DEFAULTS_VERSION = 2;
+    private static final int DEFAULTS_VERSION = 3;
 
     // Reverse lookup cache (IP -> Domain) populated by DNS/SNI parsers and domain->IP resolver
     private static final ConcurrentHashMap<String, String> IP_TO_DOMAIN_CACHE = new ConcurrentHashMap<>();
 
-    // Safe default telemetry / crash-upload / analytics domains (never blocks login, matchmaking, voice, or CDN)
+    // Safe default telemetry / crash-upload / analytics / anti-cheat-report domains
+    // (never blocks login, matchmaking, voice, or CDN)
     public static final String[] DEFAULT_BLOCKED_DOMAINS = {
             "android.bugly.qq.com",
             "crash.bugly.qq.com",
@@ -38,7 +39,13 @@ public final class ShieldRulesStore {
             "crashsight.qq.com",
             "telemetry.crashsight.qq.com",
             "crashsight.wetest.net",
+            "android.crashsight.wetest.net",
+            "ios.crashsight.wetest.net",
             "crash2.gcloud.qq.com",
+            "logupload.gcloud.qq.com",
+            "report.gcloud.qq.com",
+            "tdos.gcloud.qq.com",
+            "cloudctrl.gcloud.qq.com",
             "beacon.qq.com",
             "otheve.beacon.qq.com",
             "othstr.beacon.qq.com",
@@ -47,8 +54,21 @@ public final class ShieldRulesStore {
             "f.trace.qq.com",
             "v.trace.qq.com",
             "oth.eve.mdt.qq.com",
-            "logupload.gcloud.qq.com",
-            "analytics.m.qq.com"
+            "oth.str.mdt.qq.com",
+            "mdt.qq.com",
+            "analytics.m.qq.com",
+            "report.qq.com",
+            "privacy.qq.com",
+            "privacy.tencent.com",
+            "tss.tencent.com",
+            "anticheatexpert.com",
+            "log.tav.qq.com",
+            "act.tencentyun.com",
+            "logiservice.qcloud.com",
+            "firebaselogging-pa.googleapis.com",
+            "firebaseremoteconfig.googleapis.com",
+            "googleads.g.doubleclick.net",
+            "api.helpshift.com"
     };
 
     public static final class CidrRule {
@@ -263,7 +283,7 @@ public final class ShieldRulesStore {
         String cleanDom = domain.trim().toLowerCase(Locale.US);
         if (cleanDom.endsWith(".")) cleanDom = cleanDom.substring(0, cleanDom.length() - 1);
         if (cleanIp.isEmpty() || cleanDom.isEmpty()) return;
-        if (IP_TO_DOMAIN_CACHE.size() > 512) {
+        if (IP_TO_DOMAIN_CACHE.size() > 1024) {
             IP_TO_DOMAIN_CACHE.clear();
         }
         IP_TO_DOMAIN_CACHE.put(cleanIp, cleanDom);
@@ -285,7 +305,7 @@ public final class ShieldRulesStore {
     public static List<String> resolveDomainsToIps(List<String> domains) {
         Set<String> resolved = new LinkedHashSet<>();
         if (domains == null || domains.isEmpty()) return new ArrayList<>();
-        int limit = Math.min(domains.size(), 32);
+        int limit = Math.min(domains.size(), 64);
         for (int i = 0; i < limit; i++) {
             String dom = domains.get(i);
             if (dom == null || dom.length() < 4) continue;
