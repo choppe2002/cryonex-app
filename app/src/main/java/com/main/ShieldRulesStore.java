@@ -26,7 +26,7 @@ public final class ShieldRulesStore {
     private static final String KEY_REMOTE_VER = "remote_rules_ver";
     private static final String KEY_DEFAULTS_VER = "defaults_ver";
     private static final String KEY_IP_DEFAULTS_VER = "ip_defaults_ver";
-    private static final int DEFAULTS_VERSION = 5;
+    private static final int DEFAULTS_VERSION = 6;
 
     // Reverse lookup cache (IP -> Domain) populated by DNS/SNI parsers and domain->IP resolver
     private static final ConcurrentHashMap<String, String> IP_TO_DOMAIN_CACHE = new ConcurrentHashMap<>();
@@ -42,6 +42,8 @@ public final class ShieldRulesStore {
     // (never blocks login, matchmaking, voice, or CDN)
     public static final String[] DEFAULT_BLOCKED_DOMAINS = {
             "asia.csoversea.mbgame.anticheatexpert.com",
+            "asia.cschannel.anticheatexpert.com",
+            "nj.cschannel.anticheatexpert.com",
             "down.anticheatexpert.com",
             "acs.anticheatexpert.com",
             "api.anticheatexpert.com",

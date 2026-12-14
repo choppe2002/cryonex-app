@@ -13,6 +13,10 @@ import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.Locale;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -33,6 +37,9 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 public class CryonexXposedHook implements IXposedHookLoadPackage {
     private static volatile long cachedMtime = -1L;
     private static volatile String cachedSsaid = null;
+    private static final Pattern PAT_TOUCH_FLAGS = Pattern.compile("\\|flags=(-?\\d+)");
+    private static final Pattern PAT_TOUCH_EXT   = Pattern.compile("\\|external=(-?\\d+)");
+    private static final Pattern PAT_ANO_MI_MA   = Pattern.compile("\\|mi=([0-9.]+)\\|ma=([0-9.]+)");
 
     private static boolean isSupportedPackage(String pkg) {
         if (pkg == null) return false;
@@ -413,5 +420,96 @@ public class CryonexXposedHook implements IXposedHookLoadPackage {
                 });
             }
         } catch (Throwable ignored) {}
+
+        // 7. Java ACE SDK Touch Telemetry & Debug State Neutralizer (zero native .text patching)
+        hookAllSafe(cl, "com.gamesafe.ano.AnoSdk", "ioctl", new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                if (param == null || param.args == null || param.args.length < 1) return;
+                if (!(param.args[0] instanceof String)) return;
+                String cmd = (String) param.args[0];
+                if ("EnableGameReport".equals(cmd)) {
+                    param.setResult("");
+                    return;
+                }
+                if (cmd.startsWith("AddTouchEvent:")) {
+                    String fixed = cmd;
+                    Matcher mf = PAT_TOUCH_FLAGS.matcher(fixed);
+                    if (mf.find()) {
+                        try {
+                            int fl = Integer.parseInt(mf.group(1));
+                            // Clear FLAG_WINDOW_IS_OBSCURED (0x1) & FLAG_WINDOW_IS_PARTIALLY_OBSCURED (0x2)
+                            int cleanFl = fl & ~0x3;
+                            if (cleanFl != fl) {
+                                fixed = mf.replaceFirst("|flags=" + cleanFl);
+                            }
+                        } catch (NumberFormatException ignored) {}
+                    }
+                    Matcher me = PAT_TOUCH_EXT.matcher(fixed);
+                    if (me.find() && !"0".equals(me.group(1))) {
+                        fixed = me.replaceFirst("|external=0");
+                    }
+                    if (!fixed.equals(cmd)) {
+                        param.args[0] = fixed;
+                    }
+                } else if (cmd.startsWith("AddAnoTouchEvent:") && !cmd.contains("capt_proc=")) {
+                    Matcher ma = PAT_ANO_MI_MA.matcher(cmd);
+                    if (ma.find()) {
+                        try {
+                            double mi = Double.parseDouble(ma.group(1));
+                            double mx = Double.parseDouble(ma.group(2));
+                            if (mi <= 0.1 || mx <= 0.1) {
+                                double nMi = 5.4 + ThreadLocalRandom.current().nextDouble(2.2);
+                                double nMa = nMi + 2.1 + ThreadLocalRandom.current().nextDouble(2.4);
+                                param.args[0] = ma.replaceFirst(String.format(Locale.ENGLISH, "|mi=%.1f|ma=%.1f", nMi, nMa));
+                            }
+                        } catch (NumberFormatException ignored) {}
+                    }
+                }
+            }
+        });
+
+        hookAllSafe(cl, "com.gamesafe.ano.AnoSdk", "onruntimeinfo", new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                if (param == null || param.args == null || param.args.length < 1) return;
+                if (!(param.args[0] instanceof byte[])) return;
+                byte[] data = (byte[]) param.args[0];
+                if (data.length >= 6 && data[0] == '*' && data[1] == '#' && data[2] == '0'
+                        && data[3] == '6' && data[4] == '#' && data[5] == ':') {
+                    param.setResult(null);
+                }
+            }
+        });
+
+        hookAllSafe(cl, "android.os.Debug", "isDebuggerConnected", new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                if (param != null) param.setResult(Boolean.FALSE);
+            }
+        });
+
+        XC_MethodHook adbHideStringHook = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                if (param == null || param.args == null || param.args.length < 2) return;
+                Object keyObj = param.args[1];
+                if ("adb_enabled".equals(keyObj) || "development_settings_enabled".equals(keyObj)) {
+                    param.setResult("0");
+                }
+            }
+        };
+        hookAllSafe(cl, "android.provider.Settings$Global", "getStringForUser", adbHideStringHook);
+        hookAllSafe(cl, "android.provider.Settings$Global", "getString", adbHideStringHook);
+        hookAllSafe(cl, "android.provider.Settings$Global", "getInt", new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                if (param == null || param.args == null || param.args.length < 2) return;
+                Object keyObj = param.args[1];
+                if ("adb_enabled".equals(keyObj) || "development_settings_enabled".equals(keyObj)) {
+                    param.setResult(0);
+                }
+            }
+        });
     }
 }

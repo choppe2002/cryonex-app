@@ -42,6 +42,20 @@ public final class RootIptablesFirewall {
             "119.28.121.174",
             "129.226.0.0/16"
     };
+    private static final String[][] TELEMETRY_IP_PORT_TARGETS = {
+            {"49.51.129.54", "18081"},
+            {"101.32.110.252", "8013"},
+            {"101.32.110.253", "8013"},
+            {"101.32.110.254", "8013"},
+            {"101.32.171.190", "8013"},
+            {"101.32.171.191", "8013"},
+            {"103.134.189.138", "8013"},
+            {"150.109.0.77", "8013"},
+            {"119.28.183.144", "8085"},
+            {"129.226.2.165", "15692"},
+            {"150.109.22.214", "3031"},
+            {"150.109.250.19", "8088"}
+    };
 
     public static final AtomicBoolean isRunning = new AtomicBoolean(false);
     public static final AtomicLong blockedPackets = new AtomicLong(0);
@@ -194,12 +208,18 @@ public final class RootIptablesFirewall {
         sb.append(bin).append(" -N ").append(CHAIN).append(" 2>/dev/null || ")
           .append(bin).append(" -F ").append(CHAIN).append("; ");
 
-        // Layer 3/4: Explicit ACE channel (:10012) & fallback / HTTPDNS hard blocks for non-xt_string kernels
+        // Layer 3/4: Explicit ACE channel (:10012) & verified telemetry IP:port hard blocks for non-xt_string kernels
         if (!ipv6) {
             for (String aceTarget : ACE_CHANNEL_10012_TARGETS) {
                 sb.append(bin).append(" -A ").append(CHAIN)
                   .append(" -d ").append(aceTarget)
                   .append(" -p tcp --dport 10012 -j REJECT --reject-with tcp-reset 2>/dev/null || true; ");
+            }
+            for (String[] pair : TELEMETRY_IP_PORT_TARGETS) {
+                sb.append(bin).append(" -A ").append(CHAIN)
+                  .append(" -d ").append(pair[0])
+                  .append(" -p tcp --dport ").append(pair[1])
+                  .append(" -j REJECT --reject-with tcp-reset 2>/dev/null || true; ");
             }
             sb.append(bin).append(" -A ").append(CHAIN)
               .append(" -d 150.109.0.38 -j DROP 2>/dev/null || true; ");
@@ -368,7 +388,9 @@ public final class RootIptablesFirewall {
 
         String script = buildApplySnippet("iptables", uid, portRules, mergedIps, blockedDomains, blockDotQuic, false, false)
                 + buildApplySnippet("ip6tables", uid, portRules, mergedIps, blockedDomains, blockDotQuic, blockIpv6Leak, true)
-                + buildHostsSinkholeSnippet(blockedDomains);
+                + buildHostsSinkholeSnippet(blockedDomains)
+                + "ss -K dport = :10012 2>/dev/null || true; "
+                + "ss -K dst 150.109.0.38 2>/dev/null || true; ";
 
         String out = runSu(script);
         boolean ok = out.contains("CX_IPT_OK");
@@ -615,6 +637,10 @@ public final class RootIptablesFirewall {
                             } else if ("10012".equals(portStr) && "TCP".equals(proto)
                                     && cols.length > dstCol && !"0.0.0.0/0".equals(cols[dstCol])) {
                                 key = "[L4 ACE] " + cols[dstCol] + ":10012";
+                            } else if (("8013".equals(portStr) || "18081".equals(portStr) || "8085".equals(portStr)
+                                    || "15692".equals(portStr) || "8088".equals(portStr) || "3031".equals(portStr))
+                                    && "TCP".equals(proto) && cols.length > dstCol && !"0.0.0.0/0".equals(cols[dstCol])) {
+                                key = "[L4 Telemetry] " + cols[dstCol] + ":" + portStr;
                             } else {
                                 key = "[L4 " + proto + "] :" + portStr;
                             }
