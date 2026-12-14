@@ -103,7 +103,9 @@ namespace Offsets {
     inline constexpr uintptr_t CapsuleHalfHeight       = 0x09F8; // UCapsuleComponent::CapsuleHalfHeight (float)
 
     // AUAECharacter / ASTExtraCharacter / ASTExtraBaseCharacter (verified from dump)
+    inline constexpr uintptr_t PawnPlayerState   = 0x04D0; // APawn::PlayerState (APlayerState*)
     inline constexpr uintptr_t PlayerName        = 0x0960; // AUAECharacter::PlayerName (FString: TArray<wchar_t>)
+    inline constexpr uintptr_t CharPlayerUID     = 0x0998; // AUAECharacter::PlayerUID (FString)
     inline constexpr uintptr_t TeamID            = 0x09A8; // AUAECharacter::TeamID (int32)
     inline constexpr uintptr_t bIsAI             = 0x0A50; // AUAECharacter::bIsAI (bool)
     inline constexpr uintptr_t bIsMLAI           = 0x0A51; // AUAECharacter::bIsMLAI (Super / ML Bot)
@@ -120,8 +122,17 @@ namespace Offsets {
     inline constexpr uintptr_t bIsWeaponFiring   = 0x18B0; // ASTExtraBaseCharacter::bIsWeaponFiring (bool)
     inline constexpr uintptr_t PoseState         = 0x18C0; // ASTExtraBaseCharacter::PoseState (uint8)
     inline constexpr uintptr_t bAIDropToGround   = 0x1DC0; // ASTExtraBaseCharacter::bAIDropToGround (bool: AI sky-spawn drop phase)
+    inline constexpr uintptr_t STExtraPlayerState = 0x2558; // ASTExtraBaseCharacter::STExtraPlayerState (ASTExtraPlayerState*)
     inline constexpr uintptr_t bIsInObjectPool   = 0x3B0C; // ASTExtraBaseCharacter::bIsInObjectPool (bool: pooled inactive pawn)
     inline constexpr uintptr_t CharacterHide     = 0x3B30; // ASTExtraBaseCharacter::CharacterHide (+0 bHideIngame, +1 bStopTick, +2 bCloseCollision)
+
+    // APlayerState / AUAEPlayerState (verified from GObjects-Dump-WithProperties.txt)
+    inline constexpr uintptr_t PS_bIsABot        = 0x04DC; // APlayerState::bIsABot (bit 2 = 0x04)
+    inline constexpr uintptr_t PS_PlayerUID      = 0x0668; // AUAEPlayerState::PlayerUID (FString)
+    inline constexpr uintptr_t PS_MLAIStringUID  = 0x0678; // AUAEPlayerState::MLAIStringUID (FString, non-empty on ML-AI bots)
+    inline constexpr uintptr_t PS_UID            = 0x06C8; // AUAEPlayerState::UID (uint64)
+    inline constexpr uintptr_t PS_MLAIDisplayUID = 0x06D0; // AUAEPlayerState::MLAIDisplayUID (uint64, non-zero on ML-AI bots)
+    inline constexpr uintptr_t PS_OpenID         = 0x06D8; // AUAEPlayerState::OpenID (FString)
 
     // Skeleton / Mesh (com.tencent.ig v4.7.0 dump + live scan)
     inline constexpr uintptr_t Mesh             = 0x0510; // ACharacter::Mesh (USkeletalMeshComponent*)

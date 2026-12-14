@@ -1189,6 +1189,15 @@ public class MainActivity extends AppCompatActivity {
                         AppUpdater.showStyledMessageDialog(
                                 this, "Guest Account Reset", res.message, true,
                                 "REBOOT NOW", () -> new Thread(RootShieldToolkit::rebootDevice, "cx-reboot").start());
+                    } else if (res.lsposedMissing) {
+                        AppUpdater.showStyledMessageDialog(
+                                this, "Guest Account Reset", res.message, true,
+                                "GET LSPOSED", () -> {
+                                    try {
+                                        startActivity(new Intent(Intent.ACTION_VIEW,
+                                                Uri.parse("https://github.com/JingMatrix/LSPosed/releases")));
+                                    } catch (Throwable ignored) {}
+                                });
                     } else {
                         AppUpdater.showStyledMessageDialog(this, "Guest Account Reset", res.message, true);
                     }

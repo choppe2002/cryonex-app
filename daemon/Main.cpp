@@ -597,6 +597,79 @@ static bool IsTrainingTargetClass(const std::string& low) {
            low.find("bullet") == std::string::npos;
 }
 
+// Accurate multi-signal Real Player vs Bot / Super-Bot (ML-AI) classifier using live-verified v4.7.0 offsets.
+static bool HasNonEmptyFString(pid_t pid, uintptr_t fstrAddr) {
+    if (!fstrAddr) return false;
+    uintptr_t dataPtr = 0;
+    int32_t count = 0;
+    if (!Memory::Read(pid, fstrAddr, dataPtr) || !Memory::IsValidPtr(dataPtr)) return false;
+    if (!Memory::Read(pid, fstrAddr + sizeof(uintptr_t), count) || count <= 1 || count > 256) return false;
+    uint16_t firstChar = 0;
+    if (!Memory::Read(pid, dataPtr, firstChar)) return false;
+    // Reject empty or literal "0" placeholder strings
+    if (firstChar == 0) return false;
+    if (count == 2 && firstChar == '0') return false;
+    return true;
+}
+
+static bool IsBotActorVerified(pid_t pid, uintptr_t actor, uintptr_t gNames, bool nameLoaded) {
+    // 1. Direct AUAECharacter AI bools: bIsAI (0x0A50), bIsMLAI (0x0A51), bIsAIWithPet (0x0A52)
+    uint8_t aiFlags[3]{};
+    if (ReadBytes(pid, actor + Offsets::bIsAI, aiFlags, sizeof(aiFlags))) {
+        if (aiFlags[0] == 1 || aiFlags[1] == 1 || aiFlags[2] == 1) return true;
+    }
+
+    // 2. Class name check (AIPlayer / Training Grounds ModelTarget dummies)
+    if (gNames) {
+        uintptr_t cls = 0;
+        int32_t clsNameIdx = 0;
+        if (Memory::Read(pid, actor + Offsets::UObjectClass, cls) && Memory::IsValidPtr(cls) &&
+            Memory::Read(pid, cls + Offsets::UObjectName, clsNameIdx)) {
+            std::string clsLow = ToLowerAscii(GetFName(pid, gNames, clsNameIdx));
+            if (clsLow.find("aiplayer") != std::string::npos ||
+                clsLow.find("pawn_ai") != std::string::npos ||
+                IsTrainingTargetClass(clsLow)) {
+                return true;
+            }
+        }
+    }
+
+    // 3. PlayerState / UAEPlayerState ground-truth bot & Super-Bot (ML-AI) signals
+    uintptr_t ps = 0;
+    if (!Memory::Read(pid, actor + Offsets::STExtraPlayerState, ps) || !Memory::IsValidPtr(ps)) {
+        ps = 0;
+        Memory::Read(pid, actor + Offsets::PawnPlayerState, ps);
+    }
+    if (Memory::IsValidPtr(ps)) {
+        // APlayerState::bIsABot (bit 2 = 0x04 at 0x04DC)
+        uint8_t psBits = 0;
+        if (Memory::Read(pid, ps + Offsets::PS_bIsABot, psBits) && ((psBits & 0x04u) != 0)) {
+            return true;
+        }
+        // UAEPlayerState ML-AI / Super-Bot markers (non-zero ONLY on ML-AI bots!)
+        uint64_t mlaiUid = 0;
+        if (Memory::Read(pid, ps + Offsets::PS_MLAIDisplayUID, mlaiUid) && mlaiUid != 0) {
+            return true;
+        }
+        if (HasNonEmptyFString(pid, ps + Offsets::PS_MLAIStringUID)) {
+            return true;
+        }
+        // Once identity has replicated (nameLoaded), real humans always have a valid UID, PlayerUID, or OpenID;
+        // classic bots & training dummies have UID == 0 and empty UID/OpenID strings.
+        if (nameLoaded) {
+            uint64_t realUid = 0;
+            bool hasUidNum = Memory::Read(pid, ps + Offsets::PS_UID, realUid) && (realUid >= 100000ULL);
+            if (!hasUidNum &&
+                !HasNonEmptyFString(pid, ps + Offsets::PS_PlayerUID) &&
+                !HasNonEmptyFString(pid, actor + Offsets::CharPlayerUID) &&
+                !HasNonEmptyFString(pid, ps + Offsets::PS_OpenID)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 static bool IsNonCombatCharacter(const std::string& low) {
     if (IsTrainingTargetClass(low)) return false;
     return low.find("pet") != std::string::npos ||
@@ -1890,12 +1963,12 @@ int main(int argc, char** argv) {
         setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &hsTv, sizeof(hsTv));
         gClientConnected.store(true);
 
+        constexpr int kVelHistCap = 6;
         struct TrackCache {
             Vec3 pos{};
             Vec3 vel{};
             Vec3 estVel{};
             bool hasEstVel = false;
-            static constexpr int kVelHistCap = 6;
             Vec3 velHistPos[kVelHistCap]{};
             int64_t velHistUs[kVelHistCap]{};
             int velHistHead = 0;
@@ -2372,13 +2445,8 @@ int main(int argc, char** argv) {
 
                 uint8_t curIsBot = isNew ? 0 : existing->second.isBot;
                 if (isNew || refreshMeta) {
-                    // Exact AUAECharacter AI bools (v4.7.0 dump): 0x0A50=bIsAI, 0x0A51=bIsMLAI, 0x0A52=bIsAIWithPet.
-                    // Do NOT use bEnsure/bRepEnsure (0x0A69..0x0A6C) — those can be 1 on real human players in v4.7.0!
-                    uint8_t aiFlags[3]{};
-                    if (ReadBytes(pid, actor + Offsets::bIsAI, aiFlags, sizeof(aiFlags))) {
-                        bool bot = (aiFlags[0] == 1) || (aiFlags[1] == 1) || (aiFlags[2] == 1);
-                        curIsBot = bot ? 1 : 0;
-                    }
+                    bool nameReady = !isNew && existing->second.nameLoaded;
+                    curIsBot = IsBotActorVerified(pid, actor, gNames, nameReady) ? 1 : 0;
                 }
 
                 auto& tr = trackMap[actor];
@@ -2441,8 +2509,8 @@ int main(int argc, char** argv) {
                 }
                 tr.velHistPos[tr.velHistHead] = tr.pos;
                 tr.velHistUs[tr.velHistHead] = frameStartUs;
-                tr.velHistHead = (tr.velHistHead + 1) % TrackCache::kVelHistCap;
-                if (tr.velHistCount < TrackCache::kVelHistCap) tr.velHistCount++;
+                tr.velHistHead = (tr.velHistHead + 1) % kVelHistCap;
+                if (tr.velHistCount < kVelHistCap) tr.velHistCount++;
 
                 // Pick the oldest sample inside [60ms, 220ms] window for smooth, responsive velocity
                 int bestOldIdx = -1;
@@ -2502,7 +2570,10 @@ int main(int argc, char** argv) {
                 if (isNew || refreshMeta) {
                     if (!tr.nameLoaded) {
                         ReadFString(pid, actor + Offsets::PlayerName, tr.name, sizeof(tr.name));
-                        if (tr.name[0] != '\0') tr.nameLoaded = true;
+                        if (tr.name[0] != '\0') {
+                            tr.nameLoaded = true;
+                            tr.isBot = IsBotActorVerified(pid, actor, gNames, true) ? 1 : 0;
+                        }
                     }
                     uintptr_t capsule = 0;
                     float capH = 0.0f;

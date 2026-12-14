@@ -1,4 +1,5 @@
 Instant floating menu launch after tapping START CRYONEX (parallel Shield DNS arming)
-Overhauled Velocity Lead tracking (sliding-window velocity, weapon muzzle-speed table, fixed sticky-lock FOV drop on cars & runners)
+Overhauled Velocity Lead tracking (sliding-window velocity, weapon muzzle-speed table, fixed sticky-lock FOV drop)
+Upgraded Real Player vs Bot / Super-Bot detection (PlayerState bIsABot, ML-AI UID & real UID/OpenID verification)
 Enabled Training Grounds ModelTarget dummy ESP (line, box, skeleton & normalized HP bar)
-Fixed Guest Account Reset for all rooted devices (no Xposed or reboot needed)
+Auto-enables & auto-scopes LSPosed / Vector for Guest Reset + shows install advice if LSPosed is missing
