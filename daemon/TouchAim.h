@@ -127,6 +127,15 @@ public:
         mSprayIntDegY = 0.0f;
         mInFlightYawDeg = 0.0f;
         mInFlightPitchDeg = 0.0f;
+        mHasPrevCam = false;
+        mSubPxAccX = 0.0f;
+        mSubPxAccY = 0.0f;
+        mOscFlipCountX = 0;
+        mOscFlipCountY = 0;
+        mOscWindowTicks = 0;
+        mSentHistHead = 0;
+        mSentHistCount = 0;
+        mVirtDownTicks = 0;
     }
 
     void Release() {
@@ -134,6 +143,15 @@ public:
         mSprayIntDegY = 0.0f;
         mInFlightYawDeg = 0.0f;
         mInFlightPitchDeg = 0.0f;
+        mHasPrevCam = false;
+        mSubPxAccX = 0.0f;
+        mSubPxAccY = 0.0f;
+        mOscFlipCountX = 0;
+        mOscFlipCountY = 0;
+        mOscWindowTicks = 0;
+        mSentHistHead = 0;
+        mSentHistCount = 0;
+        mVirtDownTicks = 0;
         std::lock_guard<std::mutex> lk(mEmitMtx);
         if (!mVirtDown) return;
 
@@ -262,7 +280,7 @@ public:
             if (!mCalibAnchorInit) {
                 mBasePitch = pov.rotation.x;
                 mBaseYaw   = pov.rotation.y;
-                mCalibFov  = std::clamp(pov.fov, 10.0f, 100.0f);
+                mCalibFov  = std::clamp(pov.fov, 3.0f, 110.0f);
                 TouchDownScreen(ax, ay, screenW, screenH, cfg.displayRot);
                 mCalibAnchorInit = true;
                 mStepSubTick = 0;
@@ -272,7 +290,7 @@ public:
             if (mStepSubTick >= 4) {
                 mBasePitch = pov.rotation.x;
                 mBaseYaw   = pov.rotation.y;
-                mCalibFov  = std::clamp(pov.fov, 10.0f, 100.0f);
+                mCalibFov  = std::clamp(pov.fov, 3.0f, 110.0f);
                 mStepSubTick = 0;
                 mCalibState = Proto::CALIB_SWIPE_X;
             }
@@ -388,13 +406,24 @@ public:
         }
     }
 
-    // Critically-damped closed-loop tracking with Smith-predictor latency compensation,
-    // FOV-invariant spray recoil control, safe drag-zone re-anchoring & zero spinout at Smoothness=1
+    static int ClassifyScopeBracket(float povFov, bool isAds) {
+        if (!isAds && povFov >= 66.0f) return 0; // Hipfire / TPP / FPP
+        if (povFov >= 48.0f) return 1;           // Red Dot / Holo / Iron Sight
+        if (povFov >= 34.0f) return 2;           // 2x Scope
+        if (povFov >= 22.0f) return 3;           // 3x Scope
+        if (povFov >= 15.5f) return 4;           // 4x Scope
+        if (povFov >= 10.5f) return 5;           // 6x Scope
+        return 6;                                // 8x / 15x Scope
+    }
+
+    // Closed-loop per-scope adaptive PD tracking with real camera-delta damping (zero hipfire orbiting),
+    // online sensitivity learning per scope (Hipfire..8x), sub-pixel accumulator & smart weapon/scope/distance recoil.
     void AimStep(float targetX, float targetY, float cx, float cy,
                  float screenW, float screenH, float povFov, float projScale,
                  const Proto::TouchAimConfig& cfg, bool isFiring,
                  float feedYawDegPerTick = 0.0f, float feedPitchDegPerTick = 0.0f,
-                 float weaponRecoilMult = 1.0f) {
+                 float smartBaseRecoilDeg = 0.0f, float camPitchDeg = 0.0f,
+                 float camYawDeg = 0.0f, bool isAds = false, bool targetInVehicle = false) {
         if (IsCalibrating()) return;
         if (!EnsureInit(screenW, screenH)) return;
         if (mWarmupTicks > 0) {
@@ -403,9 +432,108 @@ public:
         }
         if (screenW < 64.0f || screenH < 64.0f || projScale < 50.0f) return;
 
-        // Decay previous in-flight virtual rotation (~40ms uinput -> UE4 camera pipeline lag)
-        mInFlightYawDeg   *= 0.50f;
-        mInFlightPitchDeg *= 0.50f;
+        int scopeIdx = ClassifyScopeBracket(povFov, isAds);
+        bool scopeChanged = (mPrevScopeIdx >= 0 && scopeIdx != mPrevScopeIdx) ||
+                            (mHasPrevCam && std::fabs(povFov - mPrevFov) > 5.5f);
+        if (scopeChanged) {
+            mInFlightYawDeg = 0.0f;
+            mInFlightPitchDeg = 0.0f;
+            mHasPrevErr = false;
+            mSubPxAccX = 0.0f;
+            mSubPxAccY = 0.0f;
+            mOscFlipCountX = 0;
+            mOscFlipCountY = 0;
+            mOscWindowTicks = 0;
+            mSentHistHead = 0;
+            mSentHistCount = 0;
+            mSprayIntDegY *= 0.45f;
+        }
+        mPrevScopeIdx = scopeIdx;
+
+        // Measure actual live camera rotation since previous tick
+        float actualCamYaw = 0.0f;
+        float actualCamDown = 0.0f; // > 0 means camera pitched DOWN (matching +errY)
+        bool hasCamDelta = false;
+        if (mHasPrevCam && !scopeChanged) {
+            actualCamYaw  = NormalizeDeg180(camYawDeg - mPrevCamYaw);
+            actualCamDown = -NormalizeDeg180(camPitchDeg - mPrevCamPitch);
+            if (std::fabs(actualCamYaw) < 25.0f && std::fabs(actualCamDown) < 20.0f) {
+                hasCamDelta = true;
+            }
+        }
+        mPrevCamPitch = camPitchDeg;
+        mPrevCamYaw   = camYawDeg;
+        mPrevFov      = povFov;
+        mHasPrevCam   = true;
+
+        float scaleX = std::clamp(cfg.sensScaleX, 0.10f, 5.0f);
+        float scaleY = std::clamp(cfg.sensScaleY, 0.10f, 5.0f);
+        float fovFactor = ComputeFovGainFactor(povFov);
+        // Slightly conservative initial prior on hipfire prevents first-tick overshoot/orbiting on high-sens phones;
+        // online closed-loop learner converges to exact per-scope px/deg within ~80ms.
+        float hipPriorMult = (scopeIdx == 0) ? 0.72f : 1.0f;
+        float priorPxPerDegX = std::clamp(scaleX * kBasePxPerDeg * fovFactor * hipPriorMult, 0.40f, 65.0f);
+        float priorPxPerDegY = std::clamp(scaleY * kBasePxPerDeg * fovFactor * hipPriorMult, 0.40f, 65.0f);
+
+        // Initialize or re-anchor per-scope learned gain when user changes calibration/sensitivity sliders
+        if (std::fabs(scaleX - mLastCfgScaleX) > 0.02f || std::fabs(scaleY - mLastCfgScaleY) > 0.02f) {
+            for (int i = 0; i < kScopeBrackets; ++i) {
+                mScopeGainInitX[i] = false;
+                mScopeGainInitY[i] = false;
+            }
+            mLastCfgScaleX = scaleX;
+            mLastCfgScaleY = scaleY;
+        }
+        if (!mScopeGainInitX[scopeIdx]) {
+            mScopePxPerDegX[scopeIdx] = priorPxPerDegX;
+            mScopeGainInitX[scopeIdx] = true;
+        }
+        if (!mScopeGainInitY[scopeIdx]) {
+            mScopePxPerDegY[scopeIdx] = priorPxPerDegY;
+            mScopeGainInitY[scopeIdx] = true;
+        }
+
+        // Online closed-loop gain learning from delayed sent pixels vs actual camera rotation (~20-40ms lag)
+        if (hasCamDelta && mVirtDownTicks >= 2 && mSentHistCount >= 1) {
+            float sentDxSum = 0.0f, sentDySum = 0.0f;
+            int lookback = std::min(mSentHistCount, 2);
+            for (int k = 1; k <= lookback; ++k) {
+                int idx = (mSentHistHead - k + kSentHistCap) % kSentHistCap;
+                sentDxSum += mSentHistDx[idx];
+                sentDySum += mSentHistDy[idx];
+            }
+            float avgDx = sentDxSum / static_cast<float>(lookback);
+            float avgDy = sentDySum / static_cast<float>(lookback);
+            float minCamDeg = (scopeIdx >= 4) ? 0.05f : 0.12f;
+            if (std::fabs(actualCamYaw) >= minCamDeg && std::fabs(actualCamYaw) <= 14.0f &&
+                std::fabs(avgDx) >= 1.5f && (actualCamYaw * avgDx) > 0.0f) {
+                float obsX = std::clamp(std::fabs(avgDx) / std::fabs(actualCamYaw),
+                                        priorPxPerDegX * 0.20f, priorPxPerDegX * 4.5f);
+                mScopePxPerDegX[scopeIdx] = mScopePxPerDegX[scopeIdx] * 0.82f + obsX * 0.18f;
+            }
+            if (!isFiring && std::fabs(actualCamDown) >= minCamDeg && std::fabs(actualCamDown) <= 12.0f &&
+                std::fabs(avgDy) >= 1.5f && (actualCamDown * avgDy) > 0.0f) {
+                float obsY = std::clamp(std::fabs(avgDy) / std::fabs(actualCamDown),
+                                        priorPxPerDegY * 0.20f, priorPxPerDegY * 4.5f);
+                mScopePxPerDegY[scopeIdx] = mScopePxPerDegY[scopeIdx] * 0.82f + obsY * 0.18f;
+            }
+        }
+
+        // Decay previous in-flight virtual rotation & subtract actual measured camera progress
+        mInFlightYawDeg   *= 0.45f;
+        mInFlightPitchDeg *= 0.45f;
+        if (hasCamDelta) {
+            if (mInFlightYawDeg * actualCamYaw > 0.0f) {
+                mInFlightYawDeg = (mInFlightYawDeg > 0.0f)
+                    ? std::max(0.0f, mInFlightYawDeg - actualCamYaw)
+                    : std::min(0.0f, mInFlightYawDeg - actualCamYaw);
+            }
+            if (mInFlightPitchDeg * actualCamDown > 0.0f) {
+                mInFlightPitchDeg = (mInFlightPitchDeg > 0.0f)
+                    ? std::max(0.0f, mInFlightPitchDeg - actualCamDown)
+                    : std::min(0.0f, mInFlightPitchDeg - actualCamDown);
+            }
+        }
 
         if (mReanchorPauseTicks > 0) {
             mReanchorPauseTicks--;
@@ -416,76 +544,99 @@ public:
         float errY = targetY - cy;
         float errDist = std::hypot(errX, errY);
         float deadzone = std::clamp(cfg.deadzonePx, 0.0f, 15.0f);
-        float scaleX = std::clamp(cfg.sensScaleX, 0.10f, 5.0f);
-        float scaleY = std::clamp(cfg.sensScaleY, 0.10f, 5.0f);
 
         static constexpr float kRad2Deg = 180.0f / 3.14159265358979323846f;
-        float rawYawDeg   = std::atan2(errX, projScale) * kRad2Deg;
-        float rawDownDeg  = std::atan2(errY, projScale) * kRad2Deg; // > 0 when target is below crosshair (recoil kicked UP)
+        float rawYawDeg  = std::atan2(errX, projScale) * kRad2Deg;
+        float rawDownDeg = std::atan2(errY, projScale) * kRad2Deg; // > 0 when target is below crosshair (recoil kicked UP)
 
-        // Subtract in-flight rotation already commanded in prior 1-2 ticks (eliminates overshoot & 360° spinout!)
-        float errYawDeg  = rawYawDeg  - mInFlightYawDeg   * 0.62f;
-        float errDownDeg = rawDownDeg - mInFlightPitchDeg * 0.62f;
-
-        float fovFactor = ComputeFovGainFactor(povFov);
-        float pxPerDegX = scaleX * kBasePxPerDeg * fovFactor;
-        float pxPerDegY = scaleY * kBasePxPerDeg * fovFactor;
-
-        // Scope/FOV-invariant manual recoil pull + gentle firing-only adaptive spray-hold integral
-        // Only accumulates integral when horizontally aligned (< 3.5 deg) so snapping never dives downward
-        float recMult = std::clamp(weaponRecoilMult, 0.45f, 1.85f);
-        float manualRecoilDeg = 0.0f;
-        if (isFiring) {
-            if (cfg.recoilComp > 0.05f) {
-                manualRecoilDeg = std::clamp(cfg.recoilComp, 0.0f, 30.0f) * 0.032f * recMult;
+        // Oscillation / orbiting detector: if sign flips rapidly on X or Y, immediately damp learned gain
+        if (mHasPrevErr) {
+            mOscWindowTicks++;
+            if (errX * mPrevErrX < 0.0f && std::fabs(errX - mPrevErrX) > 3.5f) mOscFlipCountX++;
+            if (errY * mPrevErrY < 0.0f && std::fabs(errY - mPrevErrY) > 3.5f) mOscFlipCountY++;
+            if (mOscWindowTicks >= 7) {
+                if (mOscFlipCountX >= 2) {
+                    mScopePxPerDegX[scopeIdx] = std::max(priorPxPerDegX * 0.20f, mScopePxPerDegX[scopeIdx] * 0.74f);
+                }
+                if (mOscFlipCountY >= 2) {
+                    mScopePxPerDegY[scopeIdx] = std::max(priorPxPerDegY * 0.20f, mScopePxPerDegY[scopeIdx] * 0.74f);
+                }
+                mOscFlipCountX = 0;
+                mOscFlipCountY = 0;
+                mOscWindowTicks = 0;
             }
-            float maxSprayCap = 0.45f * recMult;
-            if (std::fabs(rawYawDeg) < 3.5f) {
-                if (rawDownDeg > 0.08f) {
-                    mSprayIntDegY = std::clamp(mSprayIntDegY + rawDownDeg * 0.06f * recMult, 0.0f, maxSprayCap);
-                } else if (rawDownDeg < -0.08f) {
-                    mSprayIntDegY = std::max(0.0f, mSprayIntDegY + rawDownDeg * 0.25f);
+        }
+
+        // Subtract in-flight rotation + real camera-velocity PD derivative term (kills circling/overshoot!)
+        float dampGain = (scopeIdx == 0) ? 0.56f : 0.46f;
+        float velDampYaw  = (hasCamDelta && (actualCamYaw * rawYawDeg > 0.0f)) ? (actualCamYaw * dampGain) : 0.0f;
+        float velDampDown = (hasCamDelta && !isFiring && (actualCamDown * rawDownDeg > 0.0f)) ? (actualCamDown * dampGain) : 0.0f;
+        float errYawDeg  = rawYawDeg  - mInFlightYawDeg   * 0.58f - velDampYaw;
+        float errDownDeg = rawDownDeg - mInFlightPitchDeg * 0.58f - velDampDown;
+
+        // Prevent derivative/in-flight subtraction from reversing the pull away from target
+        if (errYawDeg * rawYawDeg < 0.0f)   errYawDeg = 0.0f;
+        if (errDownDeg * rawDownDeg < 0.0f) errDownDeg = 0.0f;
+
+        float pxPerDegX = mScopePxPerDegX[scopeIdx];
+        float pxPerDegY = mScopePxPerDegY[scopeIdx];
+
+        // Smart Recoil Control: weapon + attachments + stance + scope + enemy distance + live spray integral
+        float baseRecoilDeg = std::clamp(smartBaseRecoilDeg, 0.0f, 0.85f);
+        bool allowAutoRecoil = isFiring && (baseRecoilDeg > 0.001f);
+        if (allowAutoRecoil) {
+            float maxSprayCap = std::clamp(std::max(0.32f, baseRecoilDeg * 2.2f), 0.30f, 0.85f);
+            float alignGateDeg = (scopeIdx >= 4) ? 2.2f : 3.8f;
+            if (std::fabs(rawYawDeg) < alignGateDeg) {
+                if (rawDownDeg > 0.04f) {
+                    mSprayIntDegY = std::clamp(mSprayIntDegY + rawDownDeg * 0.075f, 0.0f, maxSprayCap);
+                } else if (rawDownDeg < -0.04f) {
+                    mSprayIntDegY = std::max(0.0f, mSprayIntDegY + rawDownDeg * 0.30f);
                 }
             } else {
                 mSprayIntDegY *= 0.85f;
             }
         } else {
-            mSprayIntDegY *= 0.35f;
-            if (mSprayIntDegY < 0.005f) mSprayIntDegY = 0.0f;
+            mSprayIntDegY *= 0.25f;
+            if (mSprayIntDegY < 0.004f) mSprayIntDegY = 0.0f;
         }
 
-        float totalRecoilDeg = isFiring ? (manualRecoilDeg + mSprayIntDegY) : 0.0f;
+        float totalRecoilDeg = allowAutoRecoil ? (baseRecoilDeg + mSprayIntDegY) : 0.0f;
 
-        float ffYawDeg   = std::clamp(feedYawDegPerTick, -1.5f, 1.5f);
-        float ffPitchDeg = std::clamp(feedPitchDegPerTick, -0.9f, 0.9f);
-        bool hasFeed = (std::fabs(ffYawDeg) > 0.02f || std::fabs(ffPitchDeg) > 0.02f);
+        float ffYawDeg   = std::clamp(feedYawDegPerTick, -3.0f, 3.0f);
+        float ffPitchDeg = std::clamp(feedPitchDegPerTick, -1.5f, 1.5f);
+        bool hasFeed = (std::fabs(ffYawDeg) > 0.012f || std::fabs(ffPitchDeg) > 0.012f);
 
-        if (errDist <= deadzone && totalRecoilDeg <= 0.005f && !hasFeed) {
+        if (errDist <= deadzone && totalRecoilDeg <= 0.004f && !hasFeed) {
             mPrevErrX = errX;
             mPrevErrY = errY;
             mHasPrevErr = true;
+            mSentHistDx[mSentHistHead] = 0.0f;
+            mSentHistDy[mSentHistHead] = 0.0f;
+            mSentHistHead = (mSentHistHead + 1) % kSentHistCap;
+            if (mSentHistCount < kSentHistCap) mSentHistCount++;
             return;
         }
 
-        // Critically-damped proportional gain for 50Hz loop with 40-60ms touch pipeline lag:
-        // Smoothness=1 -> 0.38 (fast, crisp lock with zero ringing) .. Smoothness=20 -> 0.06 (ultra smooth)
+        // Critically-damped proportional gain: gentle & rock-steady on hipfire (zero circling), crisp on scopes
         float smooth = static_cast<float>(std::clamp<int>(cfg.smoothness, 1, 20));
-        float stepFactor = 0.38f / (1.0f + (smooth - 1.0f) * 0.28f);
-        float stepFactorY = (isFiring && rawDownDeg > 0.08f && std::fabs(rawYawDeg) < 4.0f)
-                ? std::clamp(std::max(stepFactor, 0.26f), 0.06f, 0.40f)
+        float baseGain = (scopeIdx == 0) ? 0.28f : ((scopeIdx >= 4) ? 0.44f : 0.40f);
+        float stepFactor = baseGain / (1.0f + (smooth - 1.0f) * 0.24f);
+        float stepFactorY = (allowAutoRecoil && rawDownDeg > 0.05f && std::fabs(rawYawDeg) < 4.0f)
+                ? std::clamp(std::max(stepFactor, 0.28f), 0.07f, 0.46f)
                 : stepFactor;
 
-        float modX = 0.95f + RandUnit() * 0.10f;
-        float modY = 0.95f + RandUnit() * 0.10f;
+        float modX = 0.96f + RandUnit() * 0.08f;
+        float modY = 0.96f + RandUnit() * 0.08f;
 
         float cmdYawDeg  = (errDist > deadzone) ? (errYawDeg  * stepFactor  * modX) : 0.0f;
         float cmdDownDeg = (errDist > deadzone) ? (errDownDeg * stepFactorY * modY) : 0.0f;
 
         // Zero-crossing anti-overshoot damper
         if (mHasPrevErr) {
-            if (errX * mPrevErrX < 0.0f) cmdYawDeg *= 0.40f;
-            if (!isFiring && errY * mPrevErrY < 0.0f) cmdDownDeg *= 0.40f;
-            else if (isFiring && errY < 0.0f && mPrevErrY > 0.0f) cmdDownDeg *= 0.45f;
+            if (errX * mPrevErrX < 0.0f) cmdYawDeg *= 0.28f;
+            if (!allowAutoRecoil && errY * mPrevErrY < 0.0f) cmdDownDeg *= 0.28f;
+            else if (allowAutoRecoil && errY < 0.0f && mPrevErrY > 0.0f) cmdDownDeg *= 0.36f;
         }
         mPrevErrX = errX;
         mPrevErrY = errY;
@@ -493,43 +644,50 @@ public:
 
         // Target angular-velocity feedforward for sprinting targets & fast vehicles
         if (hasFeed) {
-            cmdYawDeg  += ffYawDeg * 0.50f;
-            cmdDownDeg += (-ffPitchDeg) * 0.40f;
+            float ffGainX = targetInVehicle ? 0.85f : 0.62f;
+            float ffGainY = targetInVehicle ? 0.60f : 0.45f;
+            cmdYawDeg  += ffYawDeg * ffGainX;
+            cmdDownDeg += (-ffPitchDeg) * ffGainY;
         }
 
-        // Add scope-scaled vertical spray recoil hold (not added to in-flight camera prediction since recoil opposes it)
-        float desiredDx = cmdYawDeg * pxPerDegX;
-        float desiredDy = (cmdDownDeg + totalRecoilDeg) * pxPerDegY;
+        // Convert degrees -> pixels using per-scope learned gain + carry sub-pixel fractional remainder
+        float desiredDx = cmdYawDeg * pxPerDegX + mSubPxAccX;
+        float desiredDy = (cmdDownDeg + totalRecoilDeg) * pxPerDegY + mSubPxAccY;
 
-        float maxStepPx = isFiring ? 32.0f : 26.0f;
+        float maxStepPx = (scopeIdx >= 4) ? (isFiring ? 64.0f : 54.0f)
+                        : (scopeIdx >= 1) ? (isFiring ? 48.0f : 40.0f)
+                                          : (isFiring ? 30.0f : 24.0f);
         float stepMag = std::hypot(desiredDx, desiredDy);
         if (stepMag > maxStepPx) {
             float s = maxStepPx / stepMag;
             desiredDx *= s;
             desiredDy *= s;
-            cmdYawDeg  *= s;
-            cmdDownDeg *= s;
         }
 
-        if (std::fabs(desiredDx) < 0.15f && std::fabs(desiredDy) < 0.15f) {
+        // Sub-pixel accumulator prevents 4x/6x/8x slow tracking from stalling below 1px touch quantization
+        float emitDx = (std::fabs(desiredDx) >= 0.35f) ? desiredDx : 0.0f;
+        float emitDy = (std::fabs(desiredDy) >= 0.35f) ? desiredDy : 0.0f;
+        mSubPxAccX = std::clamp(desiredDx - emitDx, -1.5f, 1.5f);
+        mSubPxAccY = std::clamp(desiredDy - emitDy, -1.5f, 1.5f);
+
+        if (emitDx == 0.0f && emitDy == 0.0f) {
             return;
         }
 
         float scrDx = 0.0f, scrDy = 0.0f;
-        ApplyAxisFlags(desiredDx, desiredDy, cfg.axisFlags, scrDx, scrDy);
+        ApplyAxisFlags(emitDx, emitDy, cfg.axisFlags, scrDx, scrDy);
 
         float ax = std::clamp(cfg.anchorXNorm, 0.12f, 0.92f) * screenW;
         float ay = std::clamp(cfg.anchorYNorm, 0.15f, 0.88f) * screenH;
         float maxRad = std::clamp(cfg.dragRadiusPx, 50.0f, 280.0f);
 
         if (!mVirtDown) {
-            // Stay safely centered inside the user's Drag Zone (mild vertical top bias only while firing)
-            float startX = ax + (RandUnit() - 0.5f) * 12.0f;
-            float startY = ay + (isFiring ? (-0.22f * maxRad) : 0.0f) + (RandUnit() - 0.5f) * 10.0f;
+            float startX = ax + (RandUnit() - 0.5f) * 10.0f;
+            float startY = ay + (isFiring ? (-0.25f * maxRad) : 0.0f) + (RandUnit() - 0.5f) * 8.0f;
             startX = std::clamp(startX, 36.0f, std::max(37.0f, screenW - 36.0f));
             startY = std::clamp(startY, 36.0f, std::max(37.0f, screenH - 36.0f));
             TouchDownScreen(startX, startY, screenW, screenH, cfg.displayRot);
-            return; // Emit clean touchdown frame first so game never merges DOWN+MOVE into a warp jump
+            return;
         }
 
         float nextX = mCurScrX + scrDx;
@@ -540,7 +698,6 @@ public:
                             nextY < 28.0f || nextY > screenH - 28.0f);
 
         if (outOfBounds) {
-            // Clean 1-tick finger lift so Android InputReader / UE4 never treats re-anchor as a giant swipe!
             float savedIntY = mSprayIntDegY;
             Release();
             mSprayIntDegY = savedIntY;
@@ -549,8 +706,18 @@ public:
         }
 
         MoveToScreen(nextX, nextY, screenW, screenH, cfg.displayRot);
-        mInFlightYawDeg   = std::clamp(mInFlightYawDeg   + cmdYawDeg,  -12.0f, 12.0f);
-        mInFlightPitchDeg = std::clamp(mInFlightPitchDeg + cmdDownDeg, -12.0f, 12.0f);
+        if (mVirtDownTicks < 1000) mVirtDownTicks++;
+        mSentHistDx[mSentHistHead] = emitDx;
+        mSentHistDy[mSentHistHead] = emitDy;
+        mSentHistHead = (mSentHistHead + 1) % kSentHistCap;
+        if (mSentHistCount < kSentHistCap) mSentHistCount++;
+
+        float sentYawDeg  = (emitDx != 0.0f && pxPerDegX > 0.1f) ? (emitDx / pxPerDegX) : 0.0f;
+        float sentDownDeg = (emitDy != 0.0f && pxPerDegY > 0.1f)
+            ? std::clamp((emitDy / pxPerDegY) - totalRecoilDeg, -12.0f, 12.0f)
+            : 0.0f;
+        mInFlightYawDeg   = std::clamp(mInFlightYawDeg   + sentYawDeg,  -12.0f, 12.0f);
+        mInFlightPitchDeg = std::clamp(mInFlightPitchDeg + sentDownDeg, -12.0f, 12.0f);
     }
 
     void FillTelemetry(Proto::TouchTelemetry& out) {
@@ -583,8 +750,12 @@ private:
     }
 
     static float ComputeFovGainFactor(float povFov) {
-        float fov = std::clamp(povFov, 10.0f, 100.0f);
-        return std::clamp(std::pow(80.0f / fov, 0.85f), 0.75f, 5.0f);
+        static constexpr float kDeg2Rad = 3.14159265358979323846f / 180.0f;
+        float fov = std::clamp(povFov, 3.0f, 110.0f);
+        float tanRef = std::tan(40.0f * kDeg2Rad); // 80 deg hipfire reference
+        float tanCur = std::tan(fov * 0.5f * kDeg2Rad);
+        if (tanCur < 0.005f) tanCur = 0.005f;
+        return std::clamp(tanRef / tanCur, 0.75f, 14.0f);
     }
 
     static void ApplyAxisFlags(float desiredDx, float desiredDy, uint8_t flags,
@@ -1170,6 +1341,7 @@ private:
     void TouchDownScreen(float sx, float sy, float screenW, float screenH, uint8_t displayRot) {
         mCurScrX = sx;
         mCurScrY = sy;
+        mVirtDownTicks = 0;
         int32_t px = 0, py = 0;
         ScreenToPanel(sx, sy, screenW, screenH, displayRot, px, py);
 
@@ -1310,6 +1482,9 @@ private:
     bool mVirtDown = false;
     bool mLastBtnTouch = false;
 
+    static constexpr int kScopeBrackets = 7;
+    static constexpr int kSentHistCap   = 6;
+
     float mCurScrX = 0.0f;
     float mCurScrY = 0.0f;
     bool  mHasPrevErr = false;
@@ -1318,6 +1493,27 @@ private:
     float mSprayIntDegY = 0.0f;
     float mInFlightYawDeg = 0.0f;
     float mInFlightPitchDeg = 0.0f;
+    int   mPrevScopeIdx = -1;
+    bool  mHasPrevCam = false;
+    float mPrevCamPitch = 0.0f;
+    float mPrevCamYaw = 0.0f;
+    float mPrevFov = 80.0f;
+    float mLastCfgScaleX = -1.0f;
+    float mLastCfgScaleY = -1.0f;
+    bool  mScopeGainInitX[kScopeBrackets]{};
+    bool  mScopeGainInitY[kScopeBrackets]{};
+    float mScopePxPerDegX[kScopeBrackets]{};
+    float mScopePxPerDegY[kScopeBrackets]{};
+    float mSubPxAccX = 0.0f;
+    float mSubPxAccY = 0.0f;
+    int   mOscFlipCountX = 0;
+    int   mOscFlipCountY = 0;
+    int   mOscWindowTicks = 0;
+    float mSentHistDx[kSentHistCap]{};
+    float mSentHistDy[kSentHistCap]{};
+    int   mSentHistHead = 0;
+    int   mSentHistCount = 0;
+    int   mVirtDownTicks = 0;
     uint32_t mRngState = 0x13579BDFu;
 
     uint8_t  mCalibState = Proto::CALIB_IDLE;

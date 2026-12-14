@@ -1206,7 +1206,7 @@ public class FloatLogo extends Service {
             try { SettingValue(17, c); } catch (Throwable ignored) {}
             save();
         });
-        addToggle(tabs[1], "Per-Weapon + Vehicle Recoil", CryonexConfig.perWeaponRecoil, c -> {
+        addToggle(tabs[1], "Smart Recoil (Weapon / Scope / Dist)", CryonexConfig.perWeaponRecoil, c -> {
             CryonexConfig.perWeaponRecoil = c;
             try { SettingValue(18, c); } catch (Throwable ignored) {}
             save();
@@ -1249,7 +1249,7 @@ public class FloatLogo extends Service {
         sbAimSmooth = smSlider.seekBar;
         tvAimSmoothVal = smSlider.valView;
 
-        addSlider(tabs[1], "Max Target Distance", 50, 400, (int) CryonexConfig.aimMaxDist, "m", v -> {
+        addSlider(tabs[1], "Max Target Distance", 50, 450, (int) CryonexConfig.aimMaxDist, "m", v -> {
             CryonexConfig.aimMaxDist = v;
             try { Range(v); } catch (Throwable ignored) {}
         });

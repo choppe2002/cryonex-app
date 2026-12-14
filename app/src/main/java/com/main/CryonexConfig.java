@@ -691,7 +691,7 @@ public final class CryonexConfig {
             aimTriggerMode = Math.max(0, Math.min(3, o.optInt("aimTriggerMode", aimTriggerMode)));
             aimSmoothness = Math.max(1, Math.min(20, o.optInt("aimSmoothness", aimSmoothness)));
             aimFovRadius = Math.max(40f, Math.min(400f, (float) o.optDouble("aimFovRadius", aimFovRadius)));
-            aimMaxDist = Math.max(50f, Math.min(400f, (float) o.optDouble("aimMaxDist", aimMaxDist)));
+            aimMaxDist = Math.max(50f, Math.min(450f, (float) o.optDouble("aimMaxDist", aimMaxDist)));
             aimIgnoreKnocked = o.optBoolean("aimIgnoreKnocked", aimIgnoreKnocked);
             aimIgnoreBots = o.optBoolean("aimIgnoreBots", aimIgnoreBots);
             aimSkipSmoke = o.optBoolean("aimSkipSmoke", aimSkipSmoke);

@@ -89,6 +89,7 @@ namespace Offsets {
     inline constexpr uintptr_t ActorDestroyedByte      = 0x01DC; // bit 3 (0x08): bActorIsBeingDestroyed
     inline constexpr uintptr_t RootComponent           = 0x0208; // AActor::RootComponent
     inline constexpr uintptr_t AttachParent            = 0x0188; // USceneComponent::AttachParent
+    inline constexpr uintptr_t MovementVelocity        = 0x018C; // UMovementComponent::Velocity (FVector, cm/s)
     inline constexpr uintptr_t RelativeLocation        = 0x01E4; // USceneComponent::RelativeLocation (FVector)
     inline constexpr uintptr_t ComponentVelocity       = 0x02C0; // USceneComponent::ComponentVelocity (FVector, cm/s)
     inline constexpr uintptr_t CompToWorldUpdated      = 0x02CC; // USceneComponent::bComponentToWorldUpdated (bit 0)
@@ -139,21 +140,32 @@ namespace Offsets {
     inline constexpr uintptr_t ComponentToWorld = 0x0210; // USceneComponent::ComponentToWorld (FTransform)
     inline constexpr uintptr_t BoneArray        = 0x0A30; // USkinnedMeshComponent::CachedBoneSpaceTransforms (TArray<FTransform>)
 
-    // Held Weapon, Clip Ammo & Ballistic Velocity (verified from dump)
-    inline constexpr uintptr_t WeaponManagerComponent  = 0x2768; // ASTExtraBaseCharacter::WeaponManagerComponent
-    inline constexpr uintptr_t CurrentWeaponReplicated = 0x05E8; // UWeaponManagerComponent::CurrentWeaponReplicated
-    inline constexpr uintptr_t CurrentWeaponSimulate   = 0x05F8; // UWeaponManagerComponent::CurrentWeaponSimulate
-    inline constexpr uintptr_t CurBulletInClip         = 0x1038; // ASTExtraShootWeapon::CurBulletInClip.CurBulletNumInClip (int32)
-    inline constexpr uintptr_t CurMaxBulletInClip      = 0x1050; // ASTExtraShootWeapon::CurMaxBulletNumInOneClip (int32)
-    inline constexpr uintptr_t ShootWeaponEntityComp   = 0x13B8; // ASTExtraShootWeapon::ShootWeaponEntityComp (UShootWeaponEntity*)
-    inline constexpr uintptr_t BulletFireSpeed         = 0x0570; // UShootWeaponEntity::BulletFireSpeed (float, cm/s)
+    // Held Weapon, Clip Ammo, Ballistic Velocity & Recoil (verified from GObjects-Dump-WithProperties.txt v4.7.0)
+    inline constexpr uintptr_t WeaponManagerComponent    = 0x2768; // ASTExtraBaseCharacter::WeaponManagerComponent
+    inline constexpr uintptr_t CurrentWeaponReplicated   = 0x05E8; // UWeaponManagerComponent::CurrentWeaponReplicated
+    inline constexpr uintptr_t CurrentWeaponSimulate     = 0x05F8; // UWeaponManagerComponent::CurrentWeaponSimulate
+    inline constexpr uintptr_t CurBulletInClip           = 0x1038; // ASTExtraShootWeapon::CurBulletInClip.CurBulletNumInClip (int32)
+    inline constexpr uintptr_t CurMaxBulletInClip        = 0x1050; // ASTExtraShootWeapon::CurMaxBulletNumInOneClip (int32)
+    inline constexpr uintptr_t WeaponShootMode           = 0x1131; // ASTExtraShootWeapon::ShootMode (uint8)
+    inline constexpr uintptr_t ShootWeaponEntityComp     = 0x13B8; // ASTExtraShootWeapon::ShootWeaponEntityComp (UShootWeaponEntity*)
+    inline constexpr uintptr_t BulletFireSpeed           = 0x0570; // UShootWeaponEntity::BulletFireSpeed (float, cm/s)
+    inline constexpr uintptr_t ShootInterval             = 0x05B0; // UShootWeaponEntity::ShootInterval (float, sec)
+    inline constexpr uintptr_t VerticalRecoilMin         = 0x0BA8; // UShootWeaponEntity::RecoilInfo (0x0B90) + VerticalRecoilMin (0x18)
+    inline constexpr uintptr_t VerticalRecoilMax         = 0x0BAC; // UShootWeaponEntity::RecoilInfo (0x0B90) + VerticalRecoilMax (0x1C)
+    inline constexpr uintptr_t RecoilModifierStand       = 0x0BEC; // UShootWeaponEntity::RecoilInfo (0x0B90) + RecoilModifierStand (0x5C)
+    inline constexpr uintptr_t RecoilModifierCrouch      = 0x0BF0; // UShootWeaponEntity::RecoilInfo (0x0B90) + RecoilModifierCrouch (0x60)
+    inline constexpr uintptr_t RecoilModifierProne       = 0x0BF4; // UShootWeaponEntity::RecoilInfo (0x0B90) + RecoilModifierProne (0x64)
+    inline constexpr uintptr_t AccessoriesVRecoilFactor  = 0x0BF8; // UShootWeaponEntity::AccessoriesVRecoilFactor (float)
+    inline constexpr uintptr_t ScopeFov                  = 0x1DAC; // ASTExtraBaseCharacter::ScopeFov (float)
 
-    // Vehicle Health / Fuel / Seats & DeathBox / PickUpWrapper (verified from dump)
-    inline constexpr uintptr_t VehicleMesh      = 0x0BE8; // ASTExtraVehicleBase::Mesh
-    inline constexpr uintptr_t VehicleSeats     = 0x0BF0; // ASTExtraVehicleBase::VehicleSeats
-    inline constexpr uintptr_t SeatList         = 0x0268; // UVehicleSeatComponent::Seats
-    inline constexpr uintptr_t SeatOccupiers    = 0x0288; // UVehicleSeatComponent::SeatOccupiers
-    inline constexpr uintptr_t VehicleCommon    = 0x0C08; // ASTExtraVehicleBase::VehicleCommon
+    // Vehicle Health / Fuel / Seats / Movement & DeathBox / PickUpWrapper (verified from dump)
+    inline constexpr uintptr_t VehicleMesh             = 0x0BE8; // ASTExtraVehicleBase::Mesh
+    inline constexpr uintptr_t VehicleSeats            = 0x0BF0; // ASTExtraVehicleBase::VehicleSeats
+    inline constexpr uintptr_t SeatList                = 0x0268; // UVehicleSeatComponent::Seats
+    inline constexpr uintptr_t SeatOccupiers           = 0x0288; // UVehicleSeatComponent::SeatOccupiers
+    inline constexpr uintptr_t VehicleCommon           = 0x0C08; // ASTExtraVehicleBase::VehicleCommon
+    inline constexpr uintptr_t FloatingVehicleMovement = 0x1D50; // ASTExtraFloatingVehicle::FloatingVehicleMovement
+    inline constexpr uintptr_t VehicleMovement         = 0x1E50; // ASTExtraWheeledVehicle::VehicleMovement (UWheeledVehicleMovementComponent*)
     inline constexpr uintptr_t VehicleHPMax     = 0x0350; // UVehicleCommonComponent::HPMax
     inline constexpr uintptr_t VehicleHP        = 0x0354; // UVehicleCommonComponent::HP
     inline constexpr uintptr_t VehicleFuelMax   = 0x0438; // UVehicleCommonComponent::FuelMax

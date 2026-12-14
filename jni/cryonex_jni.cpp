@@ -215,7 +215,7 @@ void SendClientRequest(int fd, int screenW, int screenH) {
     req.touch.lootFlags     = lf;
     req.touch.pad           = 0;
     req.touch.calibSeq      = gSettings.touchCalibSeq.load();
-    req.touch.maxDist       = std::clamp(gSettings.aimRange.load(), 50, 400);
+    req.touch.maxDist       = std::clamp(gSettings.aimRange.load(), 50, 450);
     req.touch.fovRadius     = static_cast<float>(std::clamp(gSettings.aimbotFov.load(), 40, 400));
     req.touch.sensScaleX    = std::clamp(gSettings.touchSensX.load(), 0.10f, 5.0f);
     req.touch.sensScaleY    = std::clamp(gSettings.touchSensY.load(), 0.10f, 5.0f);
@@ -586,7 +586,8 @@ void DrawESP(JNIEnv* env, jobject espView, jobject canvas) {
     if (pCount > 0 && env->PushLocalFrame(64) == 0) {
         jfloatArray jBoneX = gJni.boneXGlobal;
         jfloatArray jBoneY = gJni.boneYGlobal;
-        float marginX = screenW * 0.08f;
+        float marginX = screenW * 0.12f;
+        float marginY = screenH * 0.12f;
 
         for (uint32_t i = 0; i < pCount; ++i) {
             const auto& p = pkt.players[i];
@@ -594,9 +595,16 @@ void DrawESP(JNIEnv* env, jobject espView, jobject canvas) {
             float rx = std::isfinite(p.radarX) ? p.radarX : 0.0f;
             float ry = std::isfinite(p.radarY) ? p.radarY : 0.0f;
 
-            bool offScreen = (p.isBehind != 0) ||
-                             (p.x < -marginX) || (p.x > screenW + marginX) ||
-                             (p.y + p.h < -40.0f) || (p.y > screenH + 40.0f);
+            bool bodyOffScreen = (p.isBehind != 0) ||
+                                 (p.x < -marginX) || (p.x > screenW + marginX) ||
+                                 (p.y + p.h < -marginY) || (p.y > screenH + marginY);
+            bool hasOnScreenLead = (p.isBehind == 0) &&
+                                   std::isfinite(p.leadX) && std::isfinite(p.leadY) &&
+                                   (p.leadX > 1.0f || p.leadY > 1.0f) &&
+                                   (p.leadX >= -marginX && p.leadX <= screenW + marginX &&
+                                    p.leadY >= -marginY && p.leadY <= screenH + marginY);
+            bool isDaemonLocked = (p.isBehind == 0) && ((p.boneMask & Proto::BONE_MASK_LOCKED) != 0);
+            bool offScreen = bodyOffScreen && !hasOnScreenLead && !isDaemonLocked;
 
             if (offScreen) {
                 if (gJni.drawAlert360) {

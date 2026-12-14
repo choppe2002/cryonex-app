@@ -56,7 +56,7 @@ inline float DistMeters(const Vec3& a, const Vec3& b) {
 inline ViewBasis BuildViewBasis(const MinimalViewInfo& pov, float screenW, float screenH) {
     ViewBasis b{};
     if (!IsFiniteVec3(pov.location) || !IsFiniteVec3(pov.rotation)) return b;
-    if (!std::isfinite(pov.fov) || pov.fov < 10.0f || pov.fov > 160.0f) return b;
+    if (!std::isfinite(pov.fov) || pov.fov < 3.0f || pov.fov > 165.0f) return b;
     if (screenW < 64.0f || screenH < 64.0f) return b;
 
     constexpr float DEG2RAD = 3.14159265358979323846f / 180.0f;

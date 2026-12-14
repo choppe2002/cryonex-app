@@ -874,9 +874,11 @@ public class ESPView extends View {
             smoothReticleY += (goalY - smoothReticleY) * alpha;
 
             if (CryonexConfig.aimShowLine) {
+                float lockEndX = useLead ? bestLeadX : bestTargetX;
+                float lockEndY = useLead ? bestLeadY : bestTargetY;
                 linePaint.setColor(COL_LOCK_LINE);
                 linePaint.setStrokeWidth(2.2f);
-                canvas.drawLine(cx, cy, bestTargetX, bestTargetY, linePaint);
+                canvas.drawLine(cx, cy, lockEndX, lockEndY, linePaint);
 
                 // Bone anchor pip
                 healthPaint.setColor(COL_LOCK_LINE);
@@ -1030,7 +1032,8 @@ public class ESPView extends View {
                            int weaponAmmo, boolean isVisible, float leadX, float leadY,
                            float radarX, float radarY) {
         addRadarPoint(radarX, radarY, isBot, isVisible);
-        if (dist > CryonexConfig.maxDistance) return;
+        boolean daemonLocked = (boneMask & 0x8000) != 0;
+        if (!daemonLocked && dist > CryonexConfig.maxDistance) return;
         float w = getWidth();
         float sh = getHeight();
         float hudTopY = Math.max(20f, sh * 0.048f);
@@ -1053,7 +1056,6 @@ public class ESPView extends View {
         jniTempPlayer.name = (name != null) ? name : "";
         jniTempPlayer.weapon = (weapon != null) ? weapon : "";
         jniTempPlayer.weaponAmmo = weaponAmmo;
-        boolean daemonLocked = (boneMask & 0x8000) != 0;
         int cleanBoneMask = boneMask & 0x7FFF;
         jniTempPlayer.hasBones = (cleanBoneMask != 0 && boneX != null && boneY != null);
         jniTempPlayer.boneMask = cleanBoneMask;
@@ -1063,10 +1065,17 @@ public class ESPView extends View {
             System.arraycopy(boneY, 0, jniTempPlayer.boneY, 0, n);
         }
 
-        currentDrawPlayer = jniTempPlayer;
-        drawPlayerEntity(canvas, x, y, h, health, dist, team, isBot, isKnocked, isVisible,
-                jniTempPlayer.name, lineOriginX, lineOriginY);
-        currentDrawPlayer = null;
+        if (dist <= CryonexConfig.maxDistance) {
+            float mX = w * 0.14f;
+            float mY = sh * 0.14f;
+            boolean bodyVisible = (x >= -mX && x <= w + mX && (y + h) >= -mY && y <= sh + mY);
+            if (bodyVisible) {
+                currentDrawPlayer = jniTempPlayer;
+                drawPlayerEntity(canvas, x, y, h, health, dist, team, isBot, isKnocked, isVisible,
+                        jniTempPlayer.name, lineOriginX, lineOriginY);
+                currentDrawPlayer = null;
+            }
+        }
         trackFovCandidate(x, y, h, health, dist, isBot, isKnocked, isVisible,
                 jniTempPlayer.name, boneX, boneY, cleanBoneMask, leadX, leadY, daemonLocked);
     }

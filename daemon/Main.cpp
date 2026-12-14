@@ -395,6 +395,61 @@ struct PlayerPosSample {
     bool isVisible = false;
 };
 
+static bool ReadVehicleVelocity(pid_t pid, uintptr_t curVeh, Vec3& outVel) {
+    outVel = {0.0f, 0.0f, 0.0f};
+    if (!Memory::IsValidPtr(curVeh)) return false;
+
+    auto acceptVel = [&](const Vec3& v) -> bool {
+        if (!IsFiniteVec3(v)) return false;
+        float sq = v.x * v.x + v.y * v.y + v.z * v.z;
+        if (sq > 100.0f && sq < 49000000.0f) { // 10 cm/s .. 7000 cm/s (~252 km/h)
+            outVel = v;
+            return true;
+        }
+        return false;
+    };
+
+    // 1. Live PhysX wheeled vehicle movement velocity (authoritative even when ComponentVelocity == 0)
+    uintptr_t vehMove = 0;
+    if (Offsets::VehicleMovement != 0 &&
+        Memory::Read(pid, curVeh + Offsets::VehicleMovement, vehMove) && Memory::IsValidPtr(vehMove)) {
+        Vec3 mv{};
+        if (Memory::Read(pid, vehMove + Offsets::MovementVelocity, mv) && acceptVel(mv)) return true;
+    }
+
+    // 2. Floating/boat vehicle movement velocity
+    uintptr_t fltMove = 0;
+    if (Offsets::FloatingVehicleMovement != 0 &&
+        Memory::Read(pid, curVeh + Offsets::FloatingVehicleMovement, fltMove) && Memory::IsValidPtr(fltMove)) {
+        Vec3 fv{};
+        if (Memory::Read(pid, fltMove + Offsets::MovementVelocity, fv) && acceptVel(fv)) return true;
+    }
+
+    // 3. RootComponent::ComponentVelocity
+    uintptr_t vRoot = 0;
+    if (Memory::Read(pid, curVeh + Offsets::RootComponent, vRoot) && Memory::IsValidPtr(vRoot)) {
+        Vec3 vv{};
+        if (Memory::Read(pid, vRoot + Offsets::ComponentVelocity, vv) && acceptVel(vv)) return true;
+    }
+
+    // 4. AActor::ReplicatedMovement.LinearVelocity (+0x00)
+    if (Offsets::ReplicatedMovement != 0) {
+        Vec3 repVel{};
+        if (Memory::Read(pid, curVeh + Offsets::ReplicatedMovement, repVel) && acceptVel(repVel)) return true;
+    }
+
+    // 5. VehicleMesh::ComponentVelocity
+    if (Offsets::VehicleMesh != 0) {
+        uintptr_t vMesh = 0;
+        Vec3 mv{};
+        if (Memory::Read(pid, curVeh + Offsets::VehicleMesh, vMesh) && Memory::IsValidPtr(vMesh) &&
+            Memory::Read(pid, vMesh + Offsets::ComponentVelocity, mv) && acceptVel(mv)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Unified single-pass player transform sampler using ONLY live-verified v4.7.0 offsets.
 // Eliminates double ComponentToWorld reads (box/skeleton tearing) without fragile unverified bitfield filters.
 static bool ReadPlayerWorldPosEx(pid_t pid, uintptr_t actor, float halfH, PlayerPosSample& out) {
@@ -426,33 +481,7 @@ static bool ReadPlayerWorldPosEx(pid_t pid, uintptr_t actor, float halfH, Player
         out.inVehicle = true;
         Vec3 vehPos{};
         bool hasVehPos = ReadVehicleWorldPos(pid, curVeh, vehPos);
-        uintptr_t vRoot = 0;
-        if (Memory::Read(pid, curVeh + Offsets::RootComponent, vRoot) && Memory::IsValidPtr(vRoot)) {
-            Vec3 vv{};
-            if (Memory::Read(pid, vRoot + Offsets::ComponentVelocity, vv) && IsFiniteVec3(vv)) out.vel = vv;
-        }
-        float vSq = out.vel.x * out.vel.x + out.vel.y * out.vel.y + out.vel.z * out.vel.z;
-        if (vSq < 100.0f && Offsets::ReplicatedMovement != 0) {
-            Vec3 repVel{};
-            if (Memory::Read(pid, curVeh + Offsets::ReplicatedMovement, repVel) && IsFiniteVec3(repVel)) {
-                float rSq = repVel.x * repVel.x + repVel.y * repVel.y + repVel.z * repVel.z;
-                if (rSq > 100.0f && rSq < 36000000.0f) {
-                    out.vel = repVel;
-                }
-            }
-        }
-        vSq = out.vel.x * out.vel.x + out.vel.y * out.vel.y + out.vel.z * out.vel.z;
-        if (vSq < 100.0f && Offsets::VehicleMesh != 0) {
-            uintptr_t vMesh = 0;
-            Vec3 mv{};
-            if (Memory::Read(pid, curVeh + Offsets::VehicleMesh, vMesh) && Memory::IsValidPtr(vMesh) &&
-                Memory::Read(pid, vMesh + Offsets::ComponentVelocity, mv) && IsFiniteVec3(mv)) {
-                float mSq = mv.x * mv.x + mv.y * mv.y + mv.z * mv.z;
-                if (mSq > 100.0f && mSq < 36000000.0f) {
-                    out.vel = mv;
-                }
-            }
-        }
+        ReadVehicleVelocity(pid, curVeh, out.vel);
         if (out.hasMeshPos && (!hasVehPos || DistMeters(out.meshPos, vehPos) < 12.0f)) {
             out.pos = out.meshPos;
             out.rootPos = out.meshPos;
@@ -1047,31 +1076,107 @@ static bool RayIntersectsSphere(const Vec3& a, const Vec3& b, const Vec3& center
     return (px * px + py * py + pz * pz) <= (radiusCm * radiusCm);
 }
 
-static float GetWeaponRecoilMult(const char* wpnName, bool inVehicle) {
-    float mult = 1.0f;
+// Smart angular recoil predictor (deg/tick at 50Hz) incorporating:
+//  1) Equipped weapon profile + live ShootInterval bolt-action detection
+//  2) Live attachment multiplier (AccessoriesVRecoilFactor: compensator / foregrip / stock)
+//  3) Local stance (Stand / Crouch / Prone / In-Vehicle)
+//  4) Active scope bracket (Hipfire / Red Dot / 2x / 3x / 4x / 6x / 8x)
+//  5) Enemy distance (gentler CQB, tighter vertical anchor on mid/long-range targets)
+//  6) User slider trim (0 = pure Smart Auto, +1..+30 = additive boost)
+static float ComputeSmartRecoilDegPerTick(const char* wpnName, float shootIntervalSec,
+                                          float accVRecoilFactor, uint8_t localPose,
+                                          bool inVehicle, float povFov, bool isAds,
+                                          float enemyDistM, const Proto::TouchAimConfig& cfg) {
+    bool smartEnabled = (cfg.aimFlags & Proto::AIM_OPT_PER_WEAPON_RECOIL) != 0;
+    float userSlider = std::clamp(cfg.recoilComp, 0.0f, 30.0f);
+
+    if (!smartEnabled) {
+        if (userSlider <= 0.01f) return 0.0f;
+        return std::clamp(userSlider * 0.014f, 0.0f, 0.65f);
+    }
+
+    // Bolt-action / pump-action detection via live ShootInterval (>= 0.45s/shot)
+    if (shootIntervalSec >= 0.45f && shootIntervalSec <= 5.0f) {
+        return 0.0f;
+    }
+
+    // 1. Per-weapon base vertical climb in degrees per 20ms tick
+    float baseDeg = 0.145f; // Default 5.56 AR baseline
     if (wpnName && wpnName[0] != '\0') {
         std::string w = ToLowerAscii(wpnName);
-        if (w.find("m762") != std::string::npos || w.find("beryl") != std::string::npos) mult = 1.24f;
-        else if (w.find("mk14") != std::string::npos) mult = 1.32f;
-        else if (w.find("groza") != std::string::npos) mult = 1.20f;
-        else if (w.find("akm") != std::string::npos) mult = 1.16f;
-        else if (w.find("mg3") != std::string::npos) mult = 1.18f;
-        else if (w.find("slr") != std::string::npos || w.find("sks") != std::string::npos) mult = 1.12f;
-        else if (w.find("mk47") != std::string::npos) mult = 1.10f;
-        else if (w.find("m249") != std::string::npos || w.find("dp28") != std::string::npos) mult = 0.96f;
-        else if (w.find("m416") != std::string::npos) mult = 0.92f;
-        else if (w.find("aug") != std::string::npos || w.find("scar") != std::string::npos ||
+        // Zero continuous spray pull for bolt-action snipers, shotguns & crossbow
+        if (w.find("awm") != std::string::npos || w.find("kar98") != std::string::npos ||
+            (w.find("m24") != std::string::npos && w.find("m249") == std::string::npos) ||
+            w.find("mosin") != std::string::npos || w.find("amr") != std::string::npos ||
+            w.find("win94") != std::string::npos || w.find("s1897") != std::string::npos ||
+            w.find("s686") != std::string::npos || w.find("dbs") != std::string::npos ||
+            w.find("crossbow") != std::string::npos) {
+            return 0.0f;
+        }
+        if (w.find("mk14") != std::string::npos) baseDeg = 0.270f;
+        else if (w.find("m762") != std::string::npos || w.find("beryl") != std::string::npos) baseDeg = 0.245f;
+        else if (w.find("groza") != std::string::npos) baseDeg = 0.225f;
+        else if (w.find("akm") != std::string::npos) baseDeg = 0.215f;
+        else if (w.find("mg3") != std::string::npos) baseDeg = 0.210f;
+        else if (w.find("ace32") != std::string::npos || w.find("honey") != std::string::npos) baseDeg = 0.195f;
+        else if (w.find("slr") != std::string::npos || w.find("sks") != std::string::npos) baseDeg = 0.185f;
+        else if (w.find("mk47") != std::string::npos || w.find("mutant") != std::string::npos) baseDeg = 0.175f;
+        else if (w.find("famas") != std::string::npos) baseDeg = 0.170f;
+        else if (w.find("m249") != std::string::npos || w.find("dp28") != std::string::npos || w.find("dp-28") != std::string::npos) baseDeg = 0.160f;
+        else if (w.find("m416") != std::string::npos) baseDeg = 0.150f;
+        else if (w.find("scar") != std::string::npos || w.find("aug") != std::string::npos ||
                  w.find("qbz") != std::string::npos || w.find("g36") != std::string::npos ||
-                 w.find("famas") != std::string::npos || w.find("honey") != std::string::npos) mult = 0.86f;
-        else if (w.find("tommy") != std::string::npos || w.find("p90") != std::string::npos) mult = 0.82f;
+                 w.find("m16") != std::string::npos) baseDeg = 0.142f;
+        else if (w.find("tommy") != std::string::npos || w.find("thompson") != std::string::npos ||
+                 w.find("p90") != std::string::npos) baseDeg = 0.120f;
         else if (w.find("vector") != std::string::npos || w.find("uzi") != std::string::npos ||
-                 w.find("mini14") != std::string::npos || w.find("qbu") != std::string::npos) mult = 0.76f;
+                 w.find("mini14") != std::string::npos || w.find("qbu") != std::string::npos ||
+                 w.find("mk12") != std::string::npos) baseDeg = 0.105f;
         else if (w.find("ump") != std::string::npos || w.find("bizon") != std::string::npos ||
                  w.find("pp-19") != std::string::npos || w.find("mp5") != std::string::npos ||
-                 w.find("vss") != std::string::npos) mult = 0.68f;
+                 w.find("vss") != std::string::npos) baseDeg = 0.088f;
     }
-    if (inVehicle) mult *= 1.20f;
-    return std::clamp(mult, 0.45f, 1.80f);
+
+    // 2. Live attachment factor (compensator + vertical/half grip + stock)
+    float attMult = (accVRecoilFactor >= 0.45f && accVRecoilFactor <= 1.25f) ? accVRecoilFactor : 1.0f;
+
+    // 3. Stance / vehicle factor
+    float stanceMult = 1.0f;
+    if (inVehicle) {
+        stanceMult = 1.18f;
+    } else if (localPose == 2) { // Prone
+        stanceMult = 0.58f;
+    } else if (localPose == 1) { // Crouch
+        stanceMult = 0.78f;
+    }
+
+    // 4. Scope bracket factor (hipfire needs gentler pull; 3x/4x/6x need stronger vertical pin)
+    int scopeIdx = TouchAim::ClassifyScopeBracket(povFov, isAds);
+    static constexpr float kScopeMult[7] = {
+        0.62f, // 0: Hipfire
+        0.95f, // 1: Red Dot / Holo / Iron
+        1.02f, // 2: 2x
+        1.08f, // 3: 3x
+        1.14f, // 4: 4x
+        1.18f, // 5: 6x
+        1.12f  // 6: 8x / 15x
+    };
+    float scopeMult = kScopeMult[std::clamp(scopeIdx, 0, 6)];
+
+    // 5. Enemy distance factor: gentler in CQB (<25m) so shots don't pull into feet; tighter at long range (>80m)
+    float distMult = 1.0f;
+    if (enemyDistM > 0.5f) {
+        if (enemyDistM < 25.0f) {
+            distMult = 0.80f + (enemyDistM / 25.0f) * 0.20f; // 0.80 .. 1.00
+        } else if (enemyDistM > 80.0f) {
+            distMult = 1.0f + std::clamp((enemyDistM - 80.0f) / 170.0f, 0.0f, 1.0f) * 0.22f; // 1.00 .. 1.22
+        }
+    }
+
+    // 6. User trim slider: 0 ("Auto") = 1.00x, +1..+30 = +4.5% per step
+    float trimMult = 1.0f + userSlider * 0.045f;
+
+    return std::clamp(baseDeg * attMult * stanceMult * scopeMult * distMult * trimMult, 0.0f, 0.75f);
 }
 
 static bool IsBoxEmpty(pid_t pid, uintptr_t boxAddr) {
@@ -1458,7 +1563,7 @@ static void ScannerThread() {
                          std::isfinite(curTs) && curTs > 0.1f &&
                          Memory::Read(pid, lockedCam + Offsets::CameraCachePOV, checkPov) &&
                          IsValidWorldPos(checkPov.location) && std::isfinite(checkPov.fov) &&
-                         checkPov.fov >= 20.0f && checkPov.fov <= 140.0f;
+                         checkPov.fov >= 3.0f && checkPov.fov <= 165.0f;
             if (!okCam) {
                 lockedCam = 0;
                 lockedCamTs = -1.0f;
@@ -1513,7 +1618,7 @@ static void ScannerThread() {
                             std::isfinite(ts) && ts > bestTs && ts > 0.1f &&
                             Memory::Read(pid, obj + Offsets::CameraCachePOV, tmp) &&
                             IsValidWorldPos(tmp.location) && std::isfinite(tmp.fov) &&
-                            tmp.fov >= 20.0f && tmp.fov <= 140.0f) {
+                            tmp.fov >= 3.0f && tmp.fov <= 165.0f) {
                             bestTs = ts;
                             bestCam = obj;
                         }
@@ -1963,7 +2068,7 @@ int main(int argc, char** argv) {
         setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &hsTv, sizeof(hsTv));
         gClientConnected.store(true);
 
-        constexpr int kVelHistCap = 6;
+        constexpr int kVelHistCap = 10;
         struct TrackCache {
             Vec3 pos{};
             Vec3 vel{};
@@ -2040,8 +2145,12 @@ int main(int argc, char** argv) {
         uintptr_t cachedUe4 = 0;
         uintptr_t cachedGNames = 0;
         float localBulletSpeedMps = 780.0f;
+        float localShootIntervalSec = 0.09f;
+        float localAccVRecoilFactor = 1.0f;
+        uint8_t localPose = 0;
         char localWeaponName[24]{};
         bool localInVehicle = false;
+        Vec3 localVehVel{0.0f, 0.0f, 0.0f};
         bool smoothTrackingEnabled = true;
         bool antiFlickerEnabled = true;
         bool itemsEnabled = true;
@@ -2054,6 +2163,7 @@ int main(int argc, char** argv) {
         uintptr_t stickyActor = 0;
         int stickyMissTicks = 0;
         int fireGraceTicks = 0;
+        int recoilGraceTicks = 0;
         uint32_t lastAppliedCalibAck = 0;
 
         TouchAim touchAim;
@@ -2216,7 +2326,7 @@ int main(int argc, char** argv) {
                     if (!Memory::Read(pid, activeCam + Offsets::CameraCachePOV, cur)) return false;
                     bool okTs2 = Memory::Read(pid, activeCam + Offsets::CameraCacheTimeStamp, tsAfter);
                     if (!IsValidWorldPos(cur.location) || !IsFiniteVec3(cur.rotation) ||
-                        !std::isfinite(cur.fov) || cur.fov < 12.0f || cur.fov > 140.0f) continue;
+                        !std::isfinite(cur.fov) || cur.fov < 3.0f || cur.fov > 165.0f) continue;
                     cur.rotation.x = NormalizeDeg180(cur.rotation.x);
                     cur.rotation.y = NormalizeDeg180(cur.rotation.y);
                     cur.rotation.z = NormalizeDeg180(cur.rotation.z);
@@ -2237,7 +2347,7 @@ int main(int argc, char** argv) {
 
             MinimalViewInfo pov{};
             bool okPov = readValidPov(pov);
-            if (okPov && povFailStreak == 0 && lastValidPov.fov >= 12.0f) {
+            if (okPov && povFailStreak == 0 && lastValidPov.fov >= 3.0f) {
                 float dPitch = AngleDeltaDeg(pov.rotation.x, lastValidPov.rotation.x);
                 if (dPitch > 110.0f) {
                     okPov = false;
@@ -2245,7 +2355,7 @@ int main(int argc, char** argv) {
             }
             if (!okPov) {
                 int maxHold = antiFlickerEnabled ? 18 : 4;
-                if (povFailStreak < maxHold && lastValidPov.fov >= 12.0f) {
+                if (povFailStreak < maxHold && lastValidPov.fov >= 3.0f) {
                     pov = lastValidPov;
                     povFailStreak++;
                 } else {
@@ -2287,6 +2397,9 @@ int main(int argc, char** argv) {
             }
 
             uint32_t frameFlags = 0;
+            bool fovScoped = (pov.fov >= 3.0f && pov.fov <= 64.0f);
+            bool rawFiringNow = false;
+            localVehVel = {0.0f, 0.0f, 0.0f};
             if (Memory::IsValidPtr(localChar)) {
                 int32_t tid = -1;
                 if (Memory::Read(pid, localChar + Offsets::TeamID, tid) && tid > 0 && tid < 1000) {
@@ -2295,23 +2408,38 @@ int main(int argc, char** argv) {
                 }
                 uint8_t firing = 0, ads = 0;
                 if (Memory::Read(pid, localChar + Offsets::bIsWeaponFiring, firing) && firing != 0) {
-                    fireGraceTicks = 10; // ~200ms hold prevents burst/recoil target-lock flicker
-                } else if (fireGraceTicks > 0) {
-                    fireGraceTicks--;
+                    rawFiringNow = true;
+                    fireGraceTicks = 10;   // ~200ms hold prevents burst/recoil target-lock flicker
+                    recoilGraceTicks = 2;  // ~40ms tight bridge prevents post-burst downward dip
+                } else {
+                    if (fireGraceTicks > 0) fireGraceTicks--;
+                    if (recoilGraceTicks > 0) recoilGraceTicks--;
                 }
                 if (fireGraceTicks > 0) {
                     frameFlags |= Proto::FLAG_LOCAL_FIRING;
                 }
-                if (Memory::Read(pid, localChar + Offsets::bIsGunADS, ads) && ads != 0) {
+                if ((Memory::Read(pid, localChar + Offsets::bIsGunADS, ads) && ads != 0) || fovScoped) {
                     frameFlags |= Proto::FLAG_LOCAL_ADS;
                 }
-                // Refresh actual equipped weapon projectile speed, weapon name & vehicle state every 5 ticks (~100ms)
+                // Live shooter vehicle velocity (for accurate drive-by relative lead)
+                uintptr_t localVehNow = 0;
+                if (Memory::Read(pid, localChar + Offsets::CurrentVehicle, localVehNow) && Memory::IsValidPtr(localVehNow)) {
+                    localInVehicle = true;
+                    ReadVehicleVelocity(pid, localVehNow, localVehVel);
+                } else {
+                    localInVehicle = false;
+                }
+                // Refresh actual equipped weapon projectile speed, weapon name, stance & recoil metadata every 5 ticks (~100ms)
                 if ((frameTick % 5) == 1) {
-                    uintptr_t localVeh = 0;
-                    localInVehicle = (Memory::Read(pid, localChar + Offsets::CurrentVehicle, localVeh) && Memory::IsValidPtr(localVeh));
+                    uint8_t lp = 0;
+                    if (Offsets::PoseState != 0 && Memory::Read(pid, localChar + Offsets::PoseState, lp)) {
+                        localPose = lp;
+                    }
                     uintptr_t lWpnMgr = 0, lCurWpn = 0, lEntity = 0;
                     float bSpeedCm = 0.0f;
                     bool gotLiveSpeed = false;
+                    localShootIntervalSec = 0.09f;
+                    localAccVRecoilFactor = 1.0f;
                     if (Memory::Read(pid, localChar + Offsets::WeaponManagerComponent, lWpnMgr) && Memory::IsValidPtr(lWpnMgr)) {
                         Memory::Read(pid, lWpnMgr + Offsets::CurrentWeaponReplicated, lCurWpn);
                         if (!Memory::IsValidPtr(lCurWpn) && Offsets::CurrentWeaponSimulate != 0) {
@@ -2330,11 +2458,22 @@ int main(int argc, char** argv) {
                                     }
                                 }
                             }
-                            if (Memory::Read(pid, lCurWpn + Offsets::ShootWeaponEntityComp, lEntity) && Memory::IsValidPtr(lEntity) &&
-                                Memory::Read(pid, lEntity + Offsets::BulletFireSpeed, bSpeedCm) &&
-                                std::isfinite(bSpeedCm) && bSpeedCm >= 15000.0f && bSpeedCm <= 150000.0f) {
-                                localBulletSpeedMps = bSpeedCm * 0.01f;
-                                gotLiveSpeed = true;
+                            if (Memory::Read(pid, lCurWpn + Offsets::ShootWeaponEntityComp, lEntity) && Memory::IsValidPtr(lEntity)) {
+                                if (Memory::Read(pid, lEntity + Offsets::BulletFireSpeed, bSpeedCm) &&
+                                    std::isfinite(bSpeedCm) && bSpeedCm >= 15000.0f && bSpeedCm <= 150000.0f) {
+                                    localBulletSpeedMps = bSpeedCm * 0.01f;
+                                    gotLiveSpeed = true;
+                                }
+                                float sInt = 0.0f;
+                                if (Memory::Read(pid, lEntity + Offsets::ShootInterval, sInt) &&
+                                    std::isfinite(sInt) && sInt >= 0.02f && sInt <= 4.0f) {
+                                    localShootIntervalSec = sInt;
+                                }
+                                float accV = 1.0f;
+                                if (Memory::Read(pid, lEntity + Offsets::AccessoriesVRecoilFactor, accV) &&
+                                    std::isfinite(accV) && accV >= 0.45f && accV <= 1.25f) {
+                                    localAccVRecoilFactor = accV;
+                                }
                             }
                         }
                     }
@@ -2364,20 +2503,25 @@ int main(int argc, char** argv) {
                         else if (wn.find("THOMPSON") != std::string::npos || wn.find("TOMMY") != std::string::npos) localBulletSpeedMps = 280.0f;
                     }
                 }
-            } else if (!hasLocalTeam) {
-                float bestSelfD = 6.0f;
-                for (uintptr_t actor : localPlayers) {
-                    Vec3 pos{};
-                    bool inVeh = false;
-                    if (!ReadPlayerWorldPos(pid, actor, 88.0f, pos, inVeh)) continue;
-                    float d = DistMeters(pov.location, pos);
-                    if (d < bestSelfD) {
-                        int32_t tid = -1;
-                        if (Memory::Read(pid, actor + Offsets::TeamID, tid) && tid > 0 && tid < 1000) {
-                            bestSelfD = d;
-                            localTeamID = tid;
-                            hasLocalTeam = true;
-                            localChar = actor;
+            } else {
+                if (fovScoped) {
+                    frameFlags |= Proto::FLAG_LOCAL_ADS;
+                }
+                if (!hasLocalTeam) {
+                    float bestSelfD = 6.0f;
+                    for (uintptr_t actor : localPlayers) {
+                        Vec3 pos{};
+                        bool inVeh = false;
+                        if (!ReadPlayerWorldPos(pid, actor, 88.0f, pos, inVeh)) continue;
+                        float d = DistMeters(pov.location, pos);
+                        if (d < bestSelfD) {
+                            int32_t tid = -1;
+                            if (Memory::Read(pid, actor + Offsets::TeamID, tid) && tid > 0 && tid < 1000) {
+                                bestSelfD = d;
+                                localTeamID = tid;
+                                hasLocalTeam = true;
+                                localChar = actor;
+                            }
                         }
                     }
                 }
@@ -2512,12 +2656,12 @@ int main(int argc, char** argv) {
                 tr.velHistHead = (tr.velHistHead + 1) % kVelHistCap;
                 if (tr.velHistCount < kVelHistCap) tr.velHistCount++;
 
-                // Pick the oldest sample inside [60ms, 220ms] window for smooth, responsive velocity
+                // Pick the oldest sample inside [60ms, 160ms] window for smooth, responsive velocity
                 int bestOldIdx = -1;
                 int64_t bestDtUs = 0;
                 for (int k = 0; k < tr.velHistCount; ++k) {
                     int64_t dtUs = frameStartUs - tr.velHistUs[k];
-                    if (dtUs >= 60000LL && dtUs <= 220000LL && dtUs > bestDtUs) {
+                    if (dtUs >= 60000LL && dtUs <= 160000LL && dtUs > bestDtUs) {
                         bestDtUs = dtUs;
                         bestOldIdx = k;
                     }
@@ -2530,14 +2674,15 @@ int main(int argc, char** argv) {
                         (tr.pos.z - tr.velHistPos[bestOldIdx].z) / dtSec
                     };
                     float winSq = winVel.x * winVel.x + winVel.y * winVel.y + winVel.z * winVel.z;
-                    if (winSq < 36000000.0f) { // < 6000 cm/s (~216 km/h)
+                    if (winSq < 49000000.0f) { // < 7000 cm/s (~252 km/h)
                         if (!tr.hasEstVel) {
                             tr.estVel = winVel;
                             tr.hasEstVel = true;
                         } else {
-                            tr.estVel.x = tr.estVel.x * 0.35f + winVel.x * 0.65f;
-                            tr.estVel.y = tr.estVel.y * 0.35f + winVel.y * 0.65f;
-                            tr.estVel.z = tr.estVel.z * 0.35f + winVel.z * 0.65f;
+                            float alpha = sample.inVehicle ? 0.72f : 0.60f;
+                            tr.estVel.x = tr.estVel.x * (1.0f - alpha) + winVel.x * alpha;
+                            tr.estVel.y = tr.estVel.y * (1.0f - alpha) + winVel.y * alpha;
+                            tr.estVel.z = tr.estVel.z * (1.0f - alpha) + winVel.z * alpha;
                         }
                     }
                 }
@@ -2716,8 +2861,19 @@ int main(int argc, char** argv) {
                         boxX = headScr.x;
                         boxY = headScr.y;
                     }
-                    // Clamp cleanly instead of flipping to isBehind!
-                    boxH = std::clamp(boxH, 10.0f, screenH * 1.45f);
+                    // Preserve visible vertical span when zoomed in with high-power scopes (4x/6x/8x)
+                    // so a close/mid enemy whose head is above the screen top NEVER gets clipped off-screen!
+                    if (boxH > screenH * 1.45f) {
+                        float boxBot = boxY + boxH;
+                        if (boxY < -screenH * 0.45f && boxBot > 0.0f) {
+                            boxY = std::max(boxY, -screenH * 0.45f);
+                            boxH = std::clamp(boxBot - boxY, 10.0f, screenH * 1.45f);
+                        } else {
+                            boxH = screenH * 1.45f;
+                        }
+                    } else if (boxH < 10.0f) {
+                        boxH = 10.0f;
+                    }
                 }
 
                 pktActorAddrs[outIdx] = actor;
@@ -2740,9 +2896,10 @@ int main(int argc, char** argv) {
                 p.hasBones = 0;
                 p.boneMask = 0;
                 bool onScreen = (!isBehind &&
-                                 boxX >= -80.0f && boxX <= screenW + 80.0f &&
-                                 boxY + boxH >= -80.0f && boxY <= screenH + 80.0f);
-                if (onScreen && dist <= 220.0f && Offsets::BoneArray != 0) {
+                                 boxX >= -120.0f && boxX <= screenW + 120.0f &&
+                                 boxY + boxH >= -120.0f && boxY <= screenH + 120.0f);
+                float maxBoneDist = (pov.fov < 45.0f) ? 380.0f : 220.0f;
+                if (onScreen && dist <= maxBoneDist && Offsets::BoneArray != 0) {
                     float scale = std::clamp(screenH / 900.0f, 0.75f, 2.2f);
                     float boxW = boxH * 0.5f;
                     float padX = std::max(scale * 110.0f, boxW * 2.2f);
@@ -2866,15 +3023,16 @@ int main(int argc, char** argv) {
                 p.y = boxY;
                 p.h = boxH;
 
-                // Ballistic velocity lead for running targets & vehicles (drag-adjusted TOF + clean latency split)
+                // Ballistic velocity lead for running targets & fast vehicles
+                // (2-step iterative intercept + shooter-vehicle relative velocity + fresh-bone guard)
                 p.leadX = 0.0f;
                 p.leadY = 0.0f;
                 Vec3 resolvedVel{};
-                if (!isBehind && dist >= 2.5f && dist <= 400.0f) {
+                if (!isBehind && dist >= 2.5f && dist <= 450.0f) {
                     float rawSq = tr.vel.x * tr.vel.x + tr.vel.y * tr.vel.y + tr.vel.z * tr.vel.z;
                     float estSq = tr.hasEstVel ? (tr.estVel.x * tr.estVel.x + tr.estVel.y * tr.estVel.y + tr.estVel.z * tr.estVel.z) : 0.0f;
-                    bool rawOk = (rawSq >= 400.0f && rawSq < 36000000.0f);
-                    bool estOk = (tr.hasEstVel && estSq >= 400.0f && estSq < 36000000.0f);
+                    bool rawOk = (rawSq >= 250.0f && rawSq < 49000000.0f);
+                    bool estOk = (tr.hasEstVel && estSq >= 250.0f && estSq < 49000000.0f);
 
                     Vec3 useVel{};
                     if (estOk && rawOk) {
@@ -2884,10 +3042,14 @@ int main(int argc, char** argv) {
                         if (dot <= 0.0f || ratio > 4.5f || ratio < 0.22f) {
                             useVel = tr.estVel;
                         } else {
-                            useVel.x = tr.vel.x * 0.55f + tr.estVel.x * 0.45f;
-                            useVel.y = tr.vel.y * 0.55f + tr.estVel.y * 0.45f;
-                            useVel.z = tr.vel.z * 0.55f + tr.estVel.z * 0.45f;
+                            float rawW = (tr.pose == 3) ? 0.65f : 0.55f;
+                            useVel.x = tr.vel.x * rawW + tr.estVel.x * (1.0f - rawW);
+                            useVel.y = tr.vel.y * rawW + tr.estVel.y * (1.0f - rawW);
+                            useVel.z = tr.vel.z * rawW + tr.estVel.z * (1.0f - rawW);
                         }
+                    } else if (rawOk && tr.pose == 3) {
+                        // Live VehicleMovement velocity is valid even on the first frame before estVel warms up
+                        useVel = tr.vel;
                     } else if (estOk) {
                         useVel = tr.estVel;
                     } else if (rawOk && !tr.hasEstVel) {
@@ -2897,26 +3059,48 @@ int main(int argc, char** argv) {
                     if (tr.pose != 3 && std::fabs(useVel.z) < 45.0f) {
                         useVel.z = 0.0f;
                     }
-                    float speedSq = useVel.x * useVel.x + useVel.y * useVel.y + useVel.z * useVel.z;
-                    bool isMoving = (speedSq >= 400.0f && speedSq < 36000000.0f);
+                    // Subtract shooter's own vehicle velocity during drive-by fights
+                    Vec3 relVel = {
+                        useVel.x - localVehVel.x,
+                        useVel.y - localVehVel.y,
+                        useVel.z - localVehVel.z
+                    };
+                    float speedSq = relVel.x * relVel.x + relVel.y * relVel.y + relVel.z * relVel.z;
+                    bool isMoving = (speedSq >= 250.0f && speedSq < 49000000.0f);
                     if (isMoving) {
-                        resolvedVel = useVel;
+                        resolvedVel = relVel;
                     }
                     if (isMoving || dist >= 65.0f) {
-                        float rawT = dist / std::max(localBulletSpeedMps, 250.0f);
-                        float dragMult = 1.0f + std::clamp(dist * 0.00085f, 0.0f, 0.35f);
-                        float flightT = std::clamp(rawT * dragMult, 0.0f, 0.90f);
-                        float leadT = isMoving ? std::clamp(flightT + 0.025f, 0.025f, 0.95f) : flightT;
-                        float dropCm = 0.5f * 980.0f * flightT * flightT * 0.42f;
                         int leadBoneIdx = (aimBoneMode == 0) ? 0 : (aimBoneMode == 1 ? 2 : (aimBoneMode == 2 ? 3 : 11));
                         Vec3 baseAimWorld = {
                             tr.pos.x,
                             tr.pos.y,
                             tr.pos.z + ((aimBoneMode == 0) ? tr.halfH * 0.78f : (aimBoneMode == 1 ? tr.halfH * 0.36f : 0.0f))
                         };
-                        if (tr.boneWorldMask != 0 && ((tr.boneWorldMask >> leadBoneIdx) & 1u) != 0) {
+                        // CRITICAL: Only use cached bone world pos when updated THIS frame and synced with live tr.pos!
+                        if (tr.boneMissFrames == 0 && tr.boneWorldMask != 0 &&
+                            ((tr.boneWorldMask >> leadBoneIdx) & 1u) != 0 &&
+                            DistMeters(tr.boneWorld[leadBoneIdx], tr.pos) < 2.5f) {
                             baseAimWorld = tr.boneWorld[leadBoneIdx];
                         }
+                        float extraLatency = (tr.pose == 3) ? 0.045f : 0.025f;
+                        float effDist = dist;
+                        float flightT = 0.0f;
+                        for (int iter = 0; iter < 2; ++iter) {
+                            float rawT = effDist / std::max(localBulletSpeedMps, 250.0f);
+                            float dragMult = 1.0f + std::clamp(effDist * 0.00085f, 0.0f, 0.38f);
+                            flightT = std::clamp(rawT * dragMult, 0.0f, 1.10f);
+                            if (!isMoving) break;
+                            float predT = std::clamp(flightT + extraLatency, extraLatency, 1.15f);
+                            Vec3 predPos = {
+                                baseAimWorld.x + resolvedVel.x * predT,
+                                baseAimWorld.y + resolvedVel.y * predT,
+                                baseAimWorld.z + resolvedVel.z * predT
+                            };
+                            effDist = DistMeters(pov.location, predPos);
+                        }
+                        float leadT = isMoving ? std::clamp(flightT + extraLatency, extraLatency, 1.15f) : flightT;
+                        float dropCm = 0.5f * 980.0f * flightT * flightT * 0.42f;
                         Vec3 aimWorld = {
                             baseAimWorld.x + resolvedVel.x * leadT,
                             baseAimWorld.y + resolvedVel.y * leadT,
@@ -2924,9 +3108,11 @@ int main(int argc, char** argv) {
                         };
                         Vec2 leadScr{};
                         float lDepth = 0.0f;
+                        float leadPadX = screenW * 0.35f;
+                        float leadPadY = screenH * 0.35f;
                         if (ProjectWithBasis(aimWorld, pov, basis, leadScr, lDepth) &&
-                            leadScr.x >= -120.0f && leadScr.x <= screenW + 120.0f &&
-                            leadScr.y >= -120.0f && leadScr.y <= screenH + 120.0f) {
+                            leadScr.x >= -leadPadX && leadScr.x <= screenW + leadPadX &&
+                            leadScr.y >= -leadPadY && leadScr.y <= screenH + leadPadY) {
                             p.leadX = leadScr.x;
                             p.leadY = leadScr.y;
                         }
@@ -3163,6 +3349,7 @@ int main(int argc, char** argv) {
             int lockedIdx = -1;
             float lockedAimX = screenW * 0.5f;
             float lockedAimY = screenH * 0.5f;
+            bool holdExistingLock = false;
 
             if (visualAimEnabled || touchCfg.enabled != 0) {
                 float cx = screenW * 0.5f;
@@ -3171,10 +3358,9 @@ int main(int argc, char** argv) {
                 float maxFovSq = maxFov * maxFov;
                 float stickyFov = trigOk ? std::max(maxFov * 2.4f, 380.0f) : maxFov;
                 float stickyFovSq = stickyFov * stickyFov;
-                float maxDistM = static_cast<float>(std::clamp<int32_t>(touchCfg.maxDist, 50, 400));
+                float maxDistM = static_cast<float>(std::clamp<int32_t>(touchCfg.maxDist, 50, 450));
 
                 // 1. Strictly hold onto existing sticky target while trigger is active (zero mid-spray jumping!)
-                bool holdExistingLock = false;
                 if (stickyActor != 0 && trigOk) {
                     bool targetTerminated = false;
                     for (uint32_t i = 0; i < pkt.playerCount; ++i) {
@@ -3290,23 +3476,36 @@ int main(int argc, char** argv) {
                     touchAim.EnsureInit(screenW, screenH);
                 }
                 if (trigOk && lockedIdx >= 0) {
+                    const auto& lockedPl = pkt.players[lockedIdx];
+                    bool targetInVeh = (lockedPl.pose == 3);
                     float feedYawDeg = 0.0f;
                     float feedPitchDeg = 0.0f;
                     if (touchCfg.useLead != 0) {
                         const Vec3& tv = pktTargetVel[lockedIdx];
-                        float distCm = std::max(pkt.players[lockedIdx].dist * 100.0f, 200.0f);
+                        float distCm = std::max(lockedPl.dist * 100.0f, 200.0f);
                         float vRight = tv.x * basis.axisY.x + tv.y * basis.axisY.y + tv.z * basis.axisY.z;
                         float vUp    = tv.x * basis.axisZ.x + tv.y * basis.axisZ.y + tv.z * basis.axisZ.z;
                         static constexpr float kRad2DegTick = (180.0f / 3.14159265358979323846f) * 0.02f;
                         feedYawDeg   = (vRight / distCm) * kRad2DegTick;
                         feedPitchDeg = (vUp / distCm) * kRad2DegTick;
                     }
-                    float recMult = ((touchCfg.aimFlags & Proto::AIM_OPT_PER_WEAPON_RECOIL) != 0)
-                        ? GetWeaponRecoilMult(localWeaponName, localInVehicle)
-                        : 1.0f;
+                    bool recoilFiring = rawFiringNow || (recoilGraceTicks > 0);
+                    float smartBaseRecoilDeg = ComputeSmartRecoilDegPerTick(
+                        localWeaponName, localShootIntervalSec, localAccVRecoilFactor,
+                        localPose, localInVehicle, pov.fov, adsNow, lockedPl.dist, touchCfg);
                     touchAim.AimStep(lockedAimX, lockedAimY, screenW * 0.5f, screenH * 0.5f,
-                                     screenW, screenH, pov.fov, basis.projScale, touchCfg, firingNow,
-                                     feedYawDeg, feedPitchDeg, recMult);
+                                     screenW, screenH, pov.fov, basis.projScale, touchCfg, recoilFiring,
+                                     feedYawDeg, feedPitchDeg, smartBaseRecoilDeg,
+                                     pov.rotation.x, pov.rotation.y, adsNow, targetInVeh);
+                } else if (trigOk && holdExistingLock && (rawFiringNow || recoilGraceTicks > 0)) {
+                    // Hold steady recoil compensation across brief 1-2 tick lock glitches without dropping touch slot
+                    float smartBaseRecoilDeg = ComputeSmartRecoilDegPerTick(
+                        localWeaponName, localShootIntervalSec, localAccVRecoilFactor,
+                        localPose, localInVehicle, pov.fov, adsNow, 60.0f, touchCfg);
+                    touchAim.AimStep(screenW * 0.5f, screenH * 0.5f, screenW * 0.5f, screenH * 0.5f,
+                                     screenW, screenH, pov.fov, basis.projScale, touchCfg, true,
+                                     0.0f, 0.0f, smartBaseRecoilDeg,
+                                     pov.rotation.x, pov.rotation.y, adsNow, false);
                 } else {
                     touchAim.Release();
                 }
