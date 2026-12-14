@@ -643,8 +643,8 @@ public class MainActivity extends AppCompatActivity {
         }
 
         if (CryonexConfig.firewallEnabled) {
-            applyRootIptablesFirewallAsync(true);
-            return;
+            // Arm Kernel Shield in background without delaying the floating menu launch
+            applyRootIptablesFirewallAsync(false);
         }
         completeLaunchCryonex();
     }

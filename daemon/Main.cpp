@@ -21,6 +21,7 @@
 #include <unistd.h>
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cerrno>
 #include <cmath>
 #include <cstddef>
@@ -1866,6 +1867,12 @@ int main(int argc, char** argv) {
             Vec3 pos{};
             Vec3 vel{};
             Vec3 estVel{};
+            bool hasEstVel = false;
+            static constexpr int kVelHistCap = 6;
+            Vec3 velHistPos[kVelHistCap]{};
+            int64_t velHistUs[kVelHistCap]{};
+            int velHistHead = 0;
+            int velHistCount = 0;
             Vec3 prevWorldPos{};
             int64_t prevWorldUs = 0;
             bool hasPrevWorld = false;
@@ -2198,31 +2205,63 @@ int main(int argc, char** argv) {
                 if (Memory::Read(pid, localChar + Offsets::bIsGunADS, ads) && ads != 0) {
                     frameFlags |= Proto::FLAG_LOCAL_ADS;
                 }
-                // Refresh actual equipped weapon projectile speed, weapon name & vehicle state every 15 ticks (~150ms)
-                if ((frameTick % 15) == 1) {
+                // Refresh actual equipped weapon projectile speed, weapon name & vehicle state every 5 ticks (~100ms)
+                if ((frameTick % 5) == 1) {
                     uintptr_t localVeh = 0;
                     localInVehicle = (Memory::Read(pid, localChar + Offsets::CurrentVehicle, localVeh) && Memory::IsValidPtr(localVeh));
                     uintptr_t lWpnMgr = 0, lCurWpn = 0, lEntity = 0;
                     float bSpeedCm = 0.0f;
-                    if (Memory::Read(pid, localChar + Offsets::WeaponManagerComponent, lWpnMgr) && Memory::IsValidPtr(lWpnMgr) &&
-                        Memory::Read(pid, lWpnMgr + Offsets::CurrentWeaponReplicated, lCurWpn) && Memory::IsValidPtr(lCurWpn)) {
-                        if (cachedGNames) {
-                            int32_t lwIdx = 0;
-                            if (Memory::Read(pid, lCurWpn + Offsets::UObjectName, lwIdx)) {
-                                std::string lwn = GetFName(pid, cachedGNames, lwIdx);
-                                if (!lwn.empty()) {
-                                    char tmpWpn[20]{};
-                                    CleanWeaponName(lwn, tmpWpn);
-                                    strncpy(localWeaponName, tmpWpn, sizeof(localWeaponName) - 1);
-                                    localWeaponName[sizeof(localWeaponName) - 1] = '\0';
+                    bool gotLiveSpeed = false;
+                    if (Memory::Read(pid, localChar + Offsets::WeaponManagerComponent, lWpnMgr) && Memory::IsValidPtr(lWpnMgr)) {
+                        Memory::Read(pid, lWpnMgr + Offsets::CurrentWeaponReplicated, lCurWpn);
+                        if (!Memory::IsValidPtr(lCurWpn) && Offsets::CurrentWeaponSimulate != 0) {
+                            Memory::Read(pid, lWpnMgr + Offsets::CurrentWeaponSimulate, lCurWpn);
+                        }
+                        if (Memory::IsValidPtr(lCurWpn)) {
+                            if (cachedGNames) {
+                                int32_t lwIdx = 0;
+                                if (Memory::Read(pid, lCurWpn + Offsets::UObjectName, lwIdx)) {
+                                    std::string lwn = GetFName(pid, cachedGNames, lwIdx);
+                                    if (!lwn.empty()) {
+                                        char tmpWpn[20]{};
+                                        CleanWeaponName(lwn, tmpWpn);
+                                        strncpy(localWeaponName, tmpWpn, sizeof(localWeaponName) - 1);
+                                        localWeaponName[sizeof(localWeaponName) - 1] = '\0';
+                                    }
                                 }
                             }
+                            if (Memory::Read(pid, lCurWpn + Offsets::ShootWeaponEntityComp, lEntity) && Memory::IsValidPtr(lEntity) &&
+                                Memory::Read(pid, lEntity + Offsets::BulletFireSpeed, bSpeedCm) &&
+                                std::isfinite(bSpeedCm) && bSpeedCm >= 15000.0f && bSpeedCm <= 150000.0f) {
+                                localBulletSpeedMps = bSpeedCm * 0.01f;
+                                gotLiveSpeed = true;
+                            }
                         }
-                        if (Memory::Read(pid, lCurWpn + Offsets::ShootWeaponEntityComp, lEntity) && Memory::IsValidPtr(lEntity) &&
-                            Memory::Read(pid, lEntity + Offsets::BulletFireSpeed, bSpeedCm) &&
-                            std::isfinite(bSpeedCm) && bSpeedCm >= 15000.0f && bSpeedCm <= 150000.0f) {
-                            localBulletSpeedMps = bSpeedCm * 0.01f;
-                        }
+                    }
+                    if (!gotLiveSpeed && localWeaponName[0] != '\0') {
+                        // Accurate per-weapon PUBG muzzle velocity fallback when BulletFireSpeed read is unavailable
+                        std::string wn(localWeaponName);
+                        for (char& c : wn) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                        if (wn.find("MINI") != std::string::npos) localBulletSpeedMps = 990.0f;
+                        else if (wn.find("AWM") != std::string::npos) localBulletSpeedMps = 945.0f;
+                        else if (wn.find("AUG") != std::string::npos) localBulletSpeedMps = 940.0f;
+                        else if (wn.find("M249") != std::string::npos) localBulletSpeedMps = 915.0f;
+                        else if (wn.find("M16") != std::string::npos) localBulletSpeedMps = 900.0f;
+                        else if (wn.find("M416") != std::string::npos) localBulletSpeedMps = 880.0f;
+                        else if (wn.find("SCAR") != std::string::npos || wn.find("G36") != std::string::npos || wn.find("QBZ") != std::string::npos) localBulletSpeedMps = 870.0f;
+                        else if (wn.find("MK14") != std::string::npos) localBulletSpeedMps = 853.0f;
+                        else if (wn.find("SLR") != std::string::npos) localBulletSpeedMps = 840.0f;
+                        else if (wn.find("MG3") != std::string::npos) localBulletSpeedMps = 820.0f;
+                        else if (wn.find("SKS") != std::string::npos) localBulletSpeedMps = 800.0f;
+                        else if (wn.find("M24") != std::string::npos) localBulletSpeedMps = 790.0f;
+                        else if (wn.find("KAR98") != std::string::npos || wn.find("MOSIN") != std::string::npos) localBulletSpeedMps = 760.0f;
+                        else if (wn.find("AKM") != std::string::npos || wn.find("M762") != std::string::npos || wn.find("GROZA") != std::string::npos || wn.find("DP") != std::string::npos || wn.find("P90") != std::string::npos) localBulletSpeedMps = 715.0f;
+                        else if (wn.find("MP5") != std::string::npos) localBulletSpeedMps = 400.0f;
+                        else if (wn.find("BIZON") != std::string::npos || wn.find("PP-19") != std::string::npos) localBulletSpeedMps = 380.0f;
+                        else if (wn.find("UMP") != std::string::npos) localBulletSpeedMps = 360.0f;
+                        else if (wn.find("VECTOR") != std::string::npos || wn.find("UZI") != std::string::npos) localBulletSpeedMps = 350.0f;
+                        else if (wn.find("VSS") != std::string::npos) localBulletSpeedMps = 330.0f;
+                        else if (wn.find("THOMPSON") != std::string::npos || wn.find("TOMMY") != std::string::npos) localBulletSpeedMps = 280.0f;
                     }
                 }
             } else if (!hasLocalTeam) {
@@ -2355,25 +2394,46 @@ int main(int argc, char** argv) {
                 }
 
                 tr.vel = sample.vel;
-                // Finite-difference world velocity estimator guarantees accurate velocity lead even when
-                // UE4 ComponentVelocity is zero on simulated remote player proxies!
-                if (tr.hasPrevWorld) {
-                    int64_t dtUs = frameStartUs - tr.prevWorldUs;
-                    if (dtUs >= 8000LL && dtUs <= 400000LL) {
-                        float dtSec = static_cast<float>(dtUs) * 1e-6f;
-                        Vec3 instVel = {
-                            (tr.pos.x - tr.prevWorldPos.x) / dtSec,
-                            (tr.pos.y - tr.prevWorldPos.y) / dtSec,
-                            (tr.pos.z - tr.prevWorldPos.z) / dtSec
-                        };
-                        float instSq = instVel.x * instVel.x + instVel.y * instVel.y + instVel.z * instVel.z;
-                        if (instSq < 36000000.0f) { // < 6000 cm/s (~216 km/h — supports motorcycles & Coupe RB)
-                            tr.estVel.x = tr.estVel.x * 0.45f + instVel.x * 0.55f;
-                            tr.estVel.y = tr.estVel.y * 0.45f + instVel.y * 0.55f;
-                            tr.estVel.z = tr.estVel.z * 0.45f + instVel.z * 0.55f;
+                // Multi-frame sliding-window (60..220ms) world velocity estimator eliminates 20Hz-vs-50Hz
+                // UE4 replication aliasing that previously caused single-frame estVel to bounce 0 <-> 2x!
+                if (tr.hasPrevWorld && ((frameStartUs - tr.prevWorldUs) > 400000LL || DistMeters(tr.prevWorldPos, tr.pos) > 18.0f)) {
+                    tr.velHistHead = 0;
+                    tr.velHistCount = 0;
+                    tr.estVel = {0.0f, 0.0f, 0.0f};
+                    tr.hasEstVel = false;
+                }
+                tr.velHistPos[tr.velHistHead] = tr.pos;
+                tr.velHistUs[tr.velHistHead] = frameStartUs;
+                tr.velHistHead = (tr.velHistHead + 1) % TrackCache::kVelHistCap;
+                if (tr.velHistCount < TrackCache::kVelHistCap) tr.velHistCount++;
+
+                // Pick the oldest sample inside [60ms, 220ms] window for smooth, responsive velocity
+                int bestOldIdx = -1;
+                int64_t bestDtUs = 0;
+                for (int k = 0; k < tr.velHistCount; ++k) {
+                    int64_t dtUs = frameStartUs - tr.velHistUs[k];
+                    if (dtUs >= 60000LL && dtUs <= 220000LL && dtUs > bestDtUs) {
+                        bestDtUs = dtUs;
+                        bestOldIdx = k;
+                    }
+                }
+                if (bestOldIdx >= 0) {
+                    float dtSec = static_cast<float>(bestDtUs) * 1e-6f;
+                    Vec3 winVel = {
+                        (tr.pos.x - tr.velHistPos[bestOldIdx].x) / dtSec,
+                        (tr.pos.y - tr.velHistPos[bestOldIdx].y) / dtSec,
+                        (tr.pos.z - tr.velHistPos[bestOldIdx].z) / dtSec
+                    };
+                    float winSq = winVel.x * winVel.x + winVel.y * winVel.y + winVel.z * winVel.z;
+                    if (winSq < 36000000.0f) { // < 6000 cm/s (~216 km/h)
+                        if (!tr.hasEstVel) {
+                            tr.estVel = winVel;
+                            tr.hasEstVel = true;
+                        } else {
+                            tr.estVel.x = tr.estVel.x * 0.35f + winVel.x * 0.65f;
+                            tr.estVel.y = tr.estVel.y * 0.35f + winVel.y * 0.65f;
+                            tr.estVel.z = tr.estVel.z * 0.35f + winVel.z * 0.65f;
                         }
-                    } else if (dtUs > 400000LL) {
-                        tr.estVel = {0.0f, 0.0f, 0.0f};
                     }
                 }
                 tr.prevWorldPos = tr.pos;
@@ -2698,35 +2758,48 @@ int main(int argc, char** argv) {
                 p.y = boxY;
                 p.h = boxH;
 
-                // Ballistic velocity lead for running targets & vehicles (drag-adjusted TOF + pipeline latency)
+                // Ballistic velocity lead for running targets & vehicles (drag-adjusted TOF + clean latency split)
                 p.leadX = 0.0f;
                 p.leadY = 0.0f;
                 Vec3 resolvedVel{};
                 if (!isBehind && dist >= 2.5f && dist <= 400.0f) {
-                    Vec3 useVel = tr.vel;
-                    float speedSq = useVel.x * useVel.x + useVel.y * useVel.y + useVel.z * useVel.z;
-                    if (speedSq < 900.0f || speedSq > 36000000.0f) {
-                        useVel = tr.estVel;
-                        speedSq = useVel.x * useVel.x + useVel.y * useVel.y + useVel.z * useVel.z;
-                    } else if (tr.pose == 3) {
-                        // In vehicles, blend ReplicatedMovement/ComponentVelocity with live world-pos velocity for smooth turns
-                        float estSq = tr.estVel.x * tr.estVel.x + tr.estVel.y * tr.estVel.y + tr.estVel.z * tr.estVel.z;
-                        if (estSq >= 900.0f && estSq < 36000000.0f) {
-                            useVel.x = useVel.x * 0.65f + tr.estVel.x * 0.35f;
-                            useVel.y = useVel.y * 0.65f + tr.estVel.y * 0.35f;
-                            useVel.z = useVel.z * 0.65f + tr.estVel.z * 0.35f;
-                            speedSq = useVel.x * useVel.x + useVel.y * useVel.y + useVel.z * useVel.z;
+                    float rawSq = tr.vel.x * tr.vel.x + tr.vel.y * tr.vel.y + tr.vel.z * tr.vel.z;
+                    float estSq = tr.hasEstVel ? (tr.estVel.x * tr.estVel.x + tr.estVel.y * tr.estVel.y + tr.estVel.z * tr.estVel.z) : 0.0f;
+                    bool rawOk = (rawSq >= 400.0f && rawSq < 36000000.0f);
+                    bool estOk = (tr.hasEstVel && estSq >= 400.0f && estSq < 36000000.0f);
+
+                    Vec3 useVel{};
+                    if (estOk && rawOk) {
+                        float dot = tr.vel.x * tr.estVel.x + tr.vel.y * tr.estVel.y + tr.vel.z * tr.estVel.z;
+                        float ratio = rawSq / std::max(estSq, 1.0f);
+                        // Trust live world-position estimator whenever ComponentVelocity is stale/reversed/wildly off
+                        if (dot <= 0.0f || ratio > 4.5f || ratio < 0.22f) {
+                            useVel = tr.estVel;
+                        } else {
+                            useVel.x = tr.vel.x * 0.55f + tr.estVel.x * 0.45f;
+                            useVel.y = tr.vel.y * 0.55f + tr.estVel.y * 0.45f;
+                            useVel.z = tr.vel.z * 0.55f + tr.estVel.z * 0.45f;
                         }
+                    } else if (estOk) {
+                        useVel = tr.estVel;
+                    } else if (rawOk && !tr.hasEstVel) {
+                        useVel = tr.vel;
                     }
-                    bool isMoving = (speedSq >= 900.0f && speedSq < 36000000.0f);
+                    // Suppress minor terrain slope Z-noise on foot unless jumping/falling
+                    if (tr.pose != 3 && std::fabs(useVel.z) < 45.0f) {
+                        useVel.z = 0.0f;
+                    }
+                    float speedSq = useVel.x * useVel.x + useVel.y * useVel.y + useVel.z * useVel.z;
+                    bool isMoving = (speedSq >= 400.0f && speedSq < 36000000.0f);
                     if (isMoving) {
                         resolvedVel = useVel;
                     }
                     if (isMoving || dist >= 65.0f) {
                         float rawT = dist / std::max(localBulletSpeedMps, 250.0f);
-                        float dragMult = 1.0f + std::clamp(dist * 0.00075f, 0.0f, 0.30f);
-                        float travelT = std::clamp(rawT * dragMult + 0.035f, 0.035f, 0.95f);
-                        float dropCm = 0.5f * 980.0f * travelT * travelT * 0.45f;
+                        float dragMult = 1.0f + std::clamp(dist * 0.00085f, 0.0f, 0.35f);
+                        float flightT = std::clamp(rawT * dragMult, 0.0f, 0.90f);
+                        float leadT = isMoving ? std::clamp(flightT + 0.025f, 0.025f, 0.95f) : flightT;
+                        float dropCm = 0.5f * 980.0f * flightT * flightT * 0.42f;
                         int leadBoneIdx = (aimBoneMode == 0) ? 0 : (aimBoneMode == 1 ? 2 : (aimBoneMode == 2 ? 3 : 11));
                         Vec3 baseAimWorld = {
                             tr.pos.x,
@@ -2737,15 +2810,15 @@ int main(int argc, char** argv) {
                             baseAimWorld = tr.boneWorld[leadBoneIdx];
                         }
                         Vec3 aimWorld = {
-                            baseAimWorld.x + resolvedVel.x * travelT,
-                            baseAimWorld.y + resolvedVel.y * travelT,
-                            baseAimWorld.z + resolvedVel.z * travelT + dropCm
+                            baseAimWorld.x + resolvedVel.x * leadT,
+                            baseAimWorld.y + resolvedVel.y * leadT,
+                            baseAimWorld.z + resolvedVel.z * leadT + dropCm
                         };
                         Vec2 leadScr{};
                         float lDepth = 0.0f;
                         if (ProjectWithBasis(aimWorld, pov, basis, leadScr, lDepth) &&
-                            leadScr.x >= -60.0f && leadScr.x <= screenW + 60.0f &&
-                            leadScr.y >= -60.0f && leadScr.y <= screenH + 60.0f) {
+                            leadScr.x >= -120.0f && leadScr.x <= screenW + 120.0f &&
+                            leadScr.y >= -120.0f && leadScr.y <= screenH + 120.0f) {
                             p.leadX = leadScr.x;
                             p.leadY = leadScr.y;
                         }
@@ -3008,18 +3081,19 @@ int main(int argc, char** argv) {
                         }
                         float tx = 0.0f, ty = 0.0f;
                         if (!resolveAimPoint(pl, tx, ty)) break;
-                        float dx = tx - cx, dy = ty - cy;
-                        if (dx * dx + dy * dy <= stickyFovSq) {
+                        bool hasLeadPt = (touchCfg.useLead != 0 && (pl.leadX > 1.0f || pl.leadY > 1.0f) &&
+                                          std::isfinite(pl.leadX) && std::isfinite(pl.leadY));
+                        float dxBody = tx - cx, dyBody = ty - cy;
+                        float d2Check = dxBody * dxBody + dyBody * dyBody;
+                        if (hasLeadPt) {
+                            float dxLead = pl.leadX - cx, dyLead = pl.leadY - cy;
+                            d2Check = std::min(d2Check, dxLead * dxLead + dyLead * dyLead);
+                        }
+                        if (d2Check <= stickyFovSq) {
                             lockedIdx = static_cast<int>(i);
                             stickyMissTicks = 0;
-                            if (touchCfg.useLead != 0 && (pl.leadX > 1.0f || pl.leadY > 1.0f) &&
-                                std::isfinite(pl.leadX) && std::isfinite(pl.leadY)) {
-                                lockedAimX = pl.leadX;
-                                lockedAimY = pl.leadY;
-                            } else {
-                                lockedAimX = tx;
-                                lockedAimY = ty;
-                            }
+                            lockedAimX = hasLeadPt ? pl.leadX : tx;
+                            lockedAimY = hasLeadPt ? pl.leadY : ty;
                         }
                         break;
                     }
@@ -3048,8 +3122,14 @@ int main(int argc, char** argv) {
 
                         float tx = 0.0f, ty = 0.0f;
                         if (!resolveAimPoint(pl, tx, ty)) continue;
-                        float dx = tx - cx, dy = ty - cy;
-                        float d2 = dx * dx + dy * dy;
+                        bool hasLeadPt = (touchCfg.useLead != 0 && (pl.leadX > 1.0f || pl.leadY > 1.0f) &&
+                                          std::isfinite(pl.leadX) && std::isfinite(pl.leadY));
+                        float dxBody = tx - cx, dyBody = ty - cy;
+                        float d2 = dxBody * dxBody + dyBody * dyBody;
+                        if (hasLeadPt) {
+                            float dxLead = pl.leadX - cx, dyLead = pl.leadY - cy;
+                            d2 = std::min(d2, dxLead * dxLead + dyLead * dyLead);
+                        }
                         if (d2 > maxFovSq) continue;
 
                         float score = d2;
@@ -3063,14 +3143,8 @@ int main(int argc, char** argv) {
                         if (score < bestScore) {
                             bestScore = score;
                             lockedIdx = static_cast<int>(i);
-                            if (touchCfg.useLead != 0 && (pl.leadX > 1.0f || pl.leadY > 1.0f) &&
-                                std::isfinite(pl.leadX) && std::isfinite(pl.leadY)) {
-                                lockedAimX = pl.leadX;
-                                lockedAimY = pl.leadY;
-                            } else {
-                                lockedAimX = tx;
-                                lockedAimY = ty;
-                            }
+                            lockedAimX = hasLeadPt ? pl.leadX : tx;
+                            lockedAimY = hasLeadPt ? pl.leadY : ty;
                         }
                     }
                 }

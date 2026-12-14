@@ -299,34 +299,52 @@ public final class ShieldRulesStore {
     }
 
     /**
-     * Resolves blocked telemetry domains to live IPv4/IPv6 addresses (used as a reliable L3 fallback
-     * on kernels without xt_string and to populate reverse-DNS labels in Blocked Activity logs).
+     * Resolves blocked telemetry domains to live IPv4/IPv6 addresses in parallel (capped to a fast
+     * 2.5s budget so Shield arming never stalls on slow/unreachable mobile DNS).
      */
     public static List<String> resolveDomainsToIps(List<String> domains) {
-        Set<String> resolved = new LinkedHashSet<>();
         if (domains == null || domains.isEmpty()) return new ArrayList<>();
         int limit = Math.min(domains.size(), 64);
+        List<String> validDoms = new ArrayList<>(limit);
         for (int i = 0; i < limit; i++) {
             String dom = domains.get(i);
-            if (dom == null || dom.length() < 4) continue;
-            try {
-                InetAddress[] addrs = InetAddress.getAllByName(dom);
-                if (addrs == null) continue;
-                int perDom = 0;
-                for (InetAddress a : addrs) {
-                    if (a == null || a.isAnyLocalAddress() || a.isLoopbackAddress()) continue;
-                    String hostAddr = a.getHostAddress();
-                    if (hostAddr == null || hostAddr.isEmpty()) continue;
-                    int pct = hostAddr.indexOf('%');
-                    if (pct > 0) hostAddr = hostAddr.substring(0, pct);
-                    if ("0.0.0.0".equals(hostAddr) || "::".equals(hostAddr)) continue;
-                    rememberIpDomain(hostAddr, dom);
-                    resolved.add(hostAddr);
-                    if (++perDom >= 4) break;
-                }
-            } catch (Throwable ignored) {}
+            if (dom != null && dom.length() >= 4) validDoms.add(dom);
         }
-        return new ArrayList<>(resolved);
+        if (validDoms.isEmpty()) return new ArrayList<>();
+
+        final Set<String> resolved = java.util.Collections.synchronizedSet(new LinkedHashSet<>());
+        int threads = Math.min(8, validDoms.size());
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
+        for (final String dom : validDoms) {
+            pool.submit(() -> {
+                try {
+                    InetAddress[] addrs = InetAddress.getAllByName(dom);
+                    if (addrs == null) return;
+                    int perDom = 0;
+                    for (InetAddress a : addrs) {
+                        if (a == null || a.isAnyLocalAddress() || a.isLoopbackAddress()) continue;
+                        String hostAddr = a.getHostAddress();
+                        if (hostAddr == null || hostAddr.isEmpty()) continue;
+                        int pct = hostAddr.indexOf('%');
+                        if (pct > 0) hostAddr = hostAddr.substring(0, pct);
+                        if ("0.0.0.0".equals(hostAddr) || "::".equals(hostAddr)) continue;
+                        rememberIpDomain(hostAddr, dom);
+                        resolved.add(hostAddr);
+                        if (++perDom >= 4) break;
+                    }
+                } catch (Throwable ignored) {}
+            });
+        }
+        pool.shutdown();
+        try {
+            pool.awaitTermination(2500L, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+        pool.shutdownNow();
+        synchronized (resolved) {
+            return new ArrayList<>(resolved);
+        }
     }
 
     public static int getSyncedRemoteVersion(Context ctx) {

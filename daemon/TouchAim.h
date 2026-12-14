@@ -493,8 +493,8 @@ public:
 
         // Target angular-velocity feedforward for sprinting targets & fast vehicles
         if (hasFeed) {
-            cmdYawDeg  += ffYawDeg * 0.75f;
-            cmdDownDeg += (-ffPitchDeg) * 0.55f;
+            cmdYawDeg  += ffYawDeg * 0.50f;
+            cmdDownDeg += (-ffPitchDeg) * 0.40f;
         }
 
         // Add scope-scaled vertical spray recoil hold (not added to in-flight camera prediction since recoil opposes it)

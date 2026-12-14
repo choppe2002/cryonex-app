@@ -1,4 +1,3 @@
-Fixed Guest Account Reset for all rooted devices (instant reset, no Xposed or reboot needed)
-Fixed floating menu window error on Android 12-15
-Expanded Root Shield telemetry protection (36 domains)
-Streamlined app to pure Root Engine (smaller APK, faster startup)
+Instant floating menu launch after tapping START CRYONEX (parallel Shield DNS arming)
+Overhauled Velocity Lead tracking (sliding-window velocity, weapon muzzle-speed table, fixed sticky-lock FOV drop on cars & runners)
+Fixed Guest Account Reset for all rooted devices (no Xposed or reboot needed)
