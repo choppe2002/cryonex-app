@@ -1,3 +1,3 @@
-Cryonex v1.9.1: Added Java ACE SDK touch telemetry sanitizer (AnoSdk.ioctl / onruntimeinfo / adb_enabled / debugger checks) in CryonexXposedHook
-Added full non-xt_string telemetry IP:port rules (8013, 18081, 8085, 15692, 8088, 3031) + ss -K :10012 socket teardown in RootIptablesFirewall
-Added asia.cschannel.anticheatexpert.com and nj.cschannel.anticheatexpert.com to ShieldRulesStore
+Cryonex v1.9.2: Integrated CryonexFirewall protection layers into CryonexApp Root Shield (no separate firewall app needed for CryonexApp)
+Added local Root UDP/53 DNS filter proxy (nat:15353) scoped per game UID, default DoT/QUIC + IPv6 Leak Guard, and 128 curated ACE/telemetry domains
+Added custom CryonexFilter.json importer in Shield Privacy & Defaults with safe protected-domain and game-port guards

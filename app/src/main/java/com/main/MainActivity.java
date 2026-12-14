@@ -3,6 +3,7 @@ package com.main;
 import android.animation.AnimatorSet;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
+import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
@@ -41,8 +42,11 @@ import androidx.core.content.FileProvider;
 import com.cryonex.app.BuildConfig;
 import com.cryonex.app.R;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -51,6 +55,7 @@ import java.util.Locale;
 public class MainActivity extends AppCompatActivity {
     public static final String PUBG_GLOBAL_PKG = "com.tencent.ig";
     public static String daemonPath = "";
+    private static final int REQ_IMPORT_FILTER_JSON = 7102;
 
     private boolean hasRoot = false;
     private boolean hasSelectedGame = false;
@@ -1005,7 +1010,15 @@ public class MainActivity extends AppCompatActivity {
         swTrusted.setChecked(CryonexConfig.trustedOverlay);
         box.addView(swTrusted);
 
-        new AlertDialog.Builder(this)
+        Button btnImportFilter = new Button(this);
+        btnImportFilter.setText("Import CryonexFilter.json (" + ShieldRulesStore.loadBlockedIpPorts(this).size() + " IP:Port rules)");
+        LinearLayout.LayoutParams lpImp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lpImp.topMargin = Math.round(12 * getResources().getDisplayMetrics().density);
+        btnImportFilter.setLayoutParams(lpImp);
+        box.addView(btnImportFilter);
+
+        AlertDialog dlg = new AlertDialog.Builder(this)
                 .setTitle("Shield Privacy & Defaults")
                 .setView(box)
                 .setPositiveButton("Save", (d, w) -> {
@@ -1024,7 +1037,59 @@ public class MainActivity extends AppCompatActivity {
                     AppUpdater.showBanner(this, "Default L3/L6/L7 rules restored", AppUpdater.BANNER_SUCCESS);
                 })
                 .setNegativeButton("Cancel", null)
-                .show();
+                .create();
+
+        btnImportFilter.setOnClickListener(v -> {
+            dlg.dismiss();
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "text/plain", "application/octet-stream"});
+            startActivityForResult(intent, REQ_IMPORT_FILTER_JSON);
+        });
+        dlg.show();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_IMPORT_FILTER_JSON && resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+            final Uri uri = data.getData();
+            final String pkg = VirtualSpaceManager.resolveInstalledPackage(this, selectedGame);
+            AppUpdater.showBanner(this, "Importing CryonexFilter JSON...", AppUpdater.BANNER_INFO);
+            new Thread(() -> {
+                try (InputStream is = getContentResolver().openInputStream(uri)) {
+                    if (is == null) throw new IllegalStateException("Unable to open selected file");
+                    StringBuilder sb = new StringBuilder();
+                    try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+                        char[] buf = new char[8192];
+                        int n;
+                        int total = 0;
+                        while ((n = br.read(buf)) != -1) {
+                            total += n;
+                            if (total > 8 * 1024 * 1024) {
+                                throw new IllegalArgumentException("Filter JSON exceeds 8 MB limit");
+                            }
+                            sb.append(buf, 0, n);
+                        }
+                    }
+                    ShieldRulesStore.ImportSummary summary = ShieldRulesStore.importCryonexFilterJson(this, sb.toString(), pkg);
+                    runOnUiThread(() -> {
+                        reloadFirewallIfRunning();
+                        refreshUnifiedShieldCard();
+                        AppUpdater.showBanner(
+                                this,
+                                "Imported +" + summary.addedDomains + " domains, " + summary.addedIpPorts + " IP:Port rules",
+                                AppUpdater.BANNER_SUCCESS);
+                    });
+                } catch (Exception e) {
+                    runOnUiThread(() -> AppUpdater.showBanner(
+                            this,
+                            "Import failed: " + (e.getMessage() != null ? e.getMessage() : "invalid JSON"),
+                            AppUpdater.BANNER_ERROR));
+                }
+            }, "cx-import-filter").start();
+        }
     }
 
     private void showLiveSocketsDialog() {

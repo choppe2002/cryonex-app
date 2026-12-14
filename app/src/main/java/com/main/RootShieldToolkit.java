@@ -570,6 +570,10 @@ public final class RootShieldToolkit {
         rows.add(new HealthRow("ACE MRPCS Cache (ano_tmp)",
                 anoCount > 0 ? (anoCount + " CACHED (TAP CLEAN)") : "CLEAN",
                 anoCount > 0 ? 2 : 1));
+        boolean dnsProxyActive = RootDnsProxy.isRunning() && RootIptablesFirewall.dnsNatActive;
+        rows.add(new HealthRow("Local DNS Filter (nat:15353)",
+                dnsProxyActive ? ("ACTIVE (" + RootDnsProxy.LISTEN_PORT + ")") : "STANDBY",
+                dnsProxyActive ? 1 : (iptOk ? 2 : 0)));
         rows.add(new HealthRow("Capture Privacy (FLAG_SECURE)",
                 CryonexConfig.hideFromCapture ? "ON" : "OFF",
                 CryonexConfig.hideFromCapture ? 1 : 2));

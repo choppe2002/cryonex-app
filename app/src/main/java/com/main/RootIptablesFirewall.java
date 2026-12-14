@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class RootIptablesFirewall {
     private static final String CHAIN = "CRYONEX_FW";
+    private static final String DNS_CHAIN = "CRYONEX_DNS";
     private static final String HOSTS_BEGIN = "# CRYONEX_SHIELD_BEGIN";
     private static final String HOSTS_END   = "# CRYONEX_SHIELD_END";
     private static final String[] ACE_CHANNEL_10012_TARGETS = {
@@ -65,6 +66,8 @@ public final class RootIptablesFirewall {
     private static final AtomicLong baseBlockedPackets = new AtomicLong(0);
     private static final AtomicLong baseAllowedPackets = new AtomicLong(0);
     private static final ConcurrentHashMap<String, Long> baseRuleHits = new ConcurrentHashMap<>();
+    private static final AtomicLong dnsBlockedPackets = new AtomicLong(0);
+    private static final ConcurrentHashMap<String, Long> dnsRuleHits = new ConcurrentHashMap<>();
     public static volatile String activePackage = "";
     public static volatile int activeUid = -1;
     public static volatile String lastError = "";
@@ -72,6 +75,7 @@ public final class RootIptablesFirewall {
     public static volatile boolean dotQuicGuardActive = false;
     public static volatile boolean ipv6LeakGuardActive = false;
     public static volatile boolean ipv6ChainSupported = false;
+    public static volatile boolean dnsNatActive = false;
     public static volatile int resolvedFallbackIpCount = 0;
 
     private static final Object APPLY_LOCK = new Object();
@@ -92,6 +96,14 @@ public final class RootIptablesFirewall {
             this.message = message;
             this.uid = uid;
         }
+    }
+
+    public static void recordDnsBlocked(String domain) {
+        dnsBlockedPackets.incrementAndGet();
+        blockedPackets.incrementAndGet();
+        String key = "[L7 DNS] " + (domain != null ? domain : "blocked");
+        dnsRuleHits.merge(key, 1L, Long::sum);
+        blockedRuleHits.merge(key, 1L, Long::sum);
     }
 
     public static List<String> getBlockedSummary() {
@@ -196,9 +208,27 @@ public final class RootIptablesFirewall {
         return res.isEmpty() ? "dns" : res;
     }
 
+    private static String buildNatDnsCleanupSnippet() {
+        return "for n in $(iptables -t nat -L OUTPUT --line-numbers -n 2>/dev/null | grep " + DNS_CHAIN
+                + " | awk '{print $1}' | sort -rn); do "
+                + "iptables -t nat -D OUTPUT \"$n\" 2>/dev/null; done; "
+                + "iptables -t nat -F " + DNS_CHAIN + " 2>/dev/null; "
+                + "iptables -t nat -X " + DNS_CHAIN + " 2>/dev/null; ";
+    }
+
+    private static String buildNatDnsApplySnippet(int uid) {
+        return buildNatDnsCleanupSnippet()
+                + "iptables -t nat -N " + DNS_CHAIN + " 2>/dev/null || iptables -t nat -F " + DNS_CHAIN + "; "
+                + "iptables -t nat -A " + DNS_CHAIN + " -p udp --dport 53 -j REDIRECT --to-ports "
+                + RootDnsProxy.LISTEN_PORT + " 2>/dev/null && "
+                + "iptables -t nat -I OUTPUT 1 -m owner --uid-owner " + uid + " -j " + DNS_CHAIN
+                + " 2>/dev/null && echo CX_DNS_NAT_OK; ";
+    }
+
     private static String buildApplySnippet(String bin, int uid,
                                             List<FirewallRuleStore.PortRule> portRules,
                                             List<String> blockedIps,
+                                            List<ShieldRulesStore.IpPortRule> extraIpPorts,
                                             List<String> blockedDomains,
                                             boolean blockDotQuic,
                                             boolean blockIpv6Leak,
@@ -220,6 +250,26 @@ public final class RootIptablesFirewall {
                   .append(" -d ").append(pair[0])
                   .append(" -p tcp --dport ").append(pair[1])
                   .append(" -j REJECT --reject-with tcp-reset 2>/dev/null || true; ");
+            }
+            if (extraIpPorts != null && !extraIpPorts.isEmpty()) {
+                int cap = Math.min(extraIpPorts.size(), 256);
+                for (int i = 0; i < cap; i++) {
+                    ShieldRulesStore.IpPortRule r = extraIpPorts.get(i);
+                    if (r == null) continue;
+                    String cleanIp = sanitizeShellToken(r.ip);
+                    if (cleanIp.isEmpty() || cleanIp.contains(":")) continue;
+                    if ("udp".equals(r.proto)) {
+                        sb.append(bin).append(" -A ").append(CHAIN)
+                          .append(" -d ").append(cleanIp)
+                          .append(" -p udp --dport ").append(r.port)
+                          .append(" -j DROP 2>/dev/null || true; ");
+                    } else {
+                        sb.append(bin).append(" -A ").append(CHAIN)
+                          .append(" -d ").append(cleanIp)
+                          .append(" -p tcp --dport ").append(r.port)
+                          .append(" -j REJECT --reject-with tcp-reset 2>/dev/null || true; ");
+                    }
+                }
             }
             sb.append(bin).append(" -A ").append(CHAIN)
               .append(" -d 150.109.0.38 -j DROP 2>/dev/null || true; ");
@@ -370,6 +420,7 @@ public final class RootIptablesFirewall {
 
         List<FirewallRuleStore.PortRule> portRules = FirewallRuleStore.loadRules(ctx);
         List<String> userBlockedIps = ShieldRulesStore.loadBlockedIps(ctx);
+        List<ShieldRulesStore.IpPortRule> extraIpPorts = ShieldRulesStore.loadBlockedIpPorts(ctx);
         List<String> blockedDomains = ShieldRulesStore.loadBlockedDomains(ctx);
         boolean blockDotQuic = CryonexConfig.shieldBlockDotQuic
                 || CryonexConfig.shieldProfile == CryonexConfig.SHIELD_PROFILE_STRICT;
@@ -379,6 +430,9 @@ public final class RootIptablesFirewall {
         // Wipe stale ACE MRPCS / tss_tmp bytecode cache before arming rules
         RootShieldToolkit.cleanAceRuntimeCache(targetPkg);
 
+        // Start local Root DNS filter proxy (127.0.0.1:15353) so UDP/53 blocks work even without xt_string or bindhosts
+        boolean dnsProxyReady = RootDnsProxy.start(blockedDomains, blockIpv6Leak);
+
         // Resolve blocked telemetry domains to live IPs as a reliable L3 fallback on kernels without xt_string
         List<String> resolvedDomIps = ShieldRulesStore.resolveDomainsToIps(blockedDomains);
         Set<String> allBlockedIps = new LinkedHashSet<>(userBlockedIps);
@@ -386,8 +440,9 @@ public final class RootIptablesFirewall {
         List<String> mergedIps = new ArrayList<>(allBlockedIps);
         resolvedFallbackIpCount = resolvedDomIps.size();
 
-        String script = buildApplySnippet("iptables", uid, portRules, mergedIps, blockedDomains, blockDotQuic, false, false)
-                + buildApplySnippet("ip6tables", uid, portRules, mergedIps, blockedDomains, blockDotQuic, blockIpv6Leak, true)
+        String script = buildApplySnippet("iptables", uid, portRules, mergedIps, extraIpPorts, blockedDomains, blockDotQuic, false, false)
+                + buildApplySnippet("ip6tables", uid, portRules, mergedIps, extraIpPorts, blockedDomains, blockDotQuic, blockIpv6Leak, true)
+                + (dnsProxyReady ? buildNatDnsApplySnippet(uid) : buildNatDnsCleanupSnippet())
                 + buildHostsSinkholeSnippet(blockedDomains)
                 + "ss -K dport = :10012 2>/dev/null || true; "
                 + "ss -K dst 150.109.0.38 2>/dev/null || true; ";
@@ -396,6 +451,10 @@ public final class RootIptablesFirewall {
         boolean ok = out.contains("CX_IPT_OK");
         ipv6ChainSupported = out.contains("CX_IPT6_OK");
         hostsSinkholeActive = out.contains("CX_HOSTS_OK");
+        dnsNatActive = dnsProxyReady && out.contains("CX_DNS_NAT_OK");
+        if (!dnsNatActive && dnsProxyReady) {
+            RootDnsProxy.stop();
+        }
         dotQuicGuardActive = ok && blockDotQuic;
         ipv6LeakGuardActive = ipv6ChainSupported && blockIpv6Leak;
         if (ok) {
@@ -407,6 +466,8 @@ public final class RootIptablesFirewall {
                 baseBlockedPackets.set(0);
                 baseAllowedPackets.set(0);
                 baseRuleHits.clear();
+                dnsBlockedPackets.set(0);
+                dnsRuleHits.clear();
                 blockedPackets.set(0);
                 allowedPackets.set(0);
                 blockedRuleHits.clear();
@@ -416,6 +477,8 @@ public final class RootIptablesFirewall {
             String profile = CryonexConfig.getShieldProfileLabel(CryonexConfig.shieldProfile);
             return new ApplyResult(true, "Kernel Shield active (" + profile + ", UID " + uid + ")", uid);
         } else {
+            RootDnsProxy.stop();
+            dnsNatActive = false;
             isRunning.set(false);
             if (lastError.isEmpty()) {
                 lastError = "iptables command failed (check root/kernel owner match)";
@@ -428,14 +491,17 @@ public final class RootIptablesFirewall {
     public static void clear() {
       synchronized (APPLY_LOCK) {
         stopWatchdog();
+        RootDnsProxy.stop();
         String script = buildCleanupSnippet("iptables")
                 + buildCleanupSnippet("ip6tables")
+                + buildNatDnsCleanupSnippet()
                 + buildHostsSinkholeSnippet(null)
                 + "true";
         runSu(script);
         isRunning.set(false);
         ipv6ChainSupported = false;
         hostsSinkholeActive = false;
+        dnsNatActive = false;
         dotQuicGuardActive = false;
         ipv6LeakGuardActive = false;
         resolvedFallbackIpCount = 0;
@@ -444,6 +510,8 @@ public final class RootIptablesFirewall {
         baseBlockedPackets.set(0);
         baseAllowedPackets.set(0);
         baseRuleHits.clear();
+        dnsBlockedPackets.set(0);
+        dnsRuleHits.clear();
         blockedPackets.set(0);
         allowedPackets.set(0);
         blockedRuleHits.clear();
@@ -525,14 +593,17 @@ public final class RootIptablesFirewall {
                 String check = runSu(
                         "V4=$(iptables -L OUTPUT -n 2>/dev/null | grep -c " + CHAIN + "); "
                         + "V6=$(ip6tables -L OUTPUT -n 2>/dev/null | grep -c " + CHAIN + "); "
-                        + "echo ${V4:-0}:${V6:-0}");
+                        + "NAT=$(iptables -t nat -L OUTPUT -n 2>/dev/null | grep -c " + DNS_CHAIN + "); "
+                        + "echo ${V4:-0}:${V6:-0}:${NAT:-0}");
                 String[] parts = check.trim().split(":");
-                int v4 = 0, v6 = 0;
+                int v4 = 0, v6 = 0, nat = 0;
                 try { if (parts.length > 0) v4 = Integer.parseInt(parts[0].trim()); } catch (NumberFormatException ignored) {}
                 try { if (parts.length > 1) v6 = Integer.parseInt(parts[1].trim()); } catch (NumberFormatException ignored) {}
+                try { if (parts.length > 2) nat = Integer.parseInt(parts[2].trim()); } catch (NumberFormatException ignored) {}
                 boolean missingV6 = ipv6ChainSupported && (v6 == 0);
-                if ((v4 == 0 || missingV6) && isRunning.get() && watchdogCtx != null && !activePackage.isEmpty()) {
-                    // Android netd flushed IPv4 or IPv6 OUTPUT on network handover — re-apply immediately!
+                boolean missingNat = dnsNatActive && (nat == 0 || !RootDnsProxy.isRunning());
+                if ((v4 == 0 || missingV6 || missingNat) && isRunning.get() && watchdogCtx != null && !activePackage.isEmpty()) {
+                    // Android netd flushed IPv4, IPv6, or nat DNS OUTPUT on network handover — re-apply immediately!
                     watchdogReapplies.incrementAndGet();
                     applyInternal(watchdogCtx, activePackage, true);
                 }
@@ -664,12 +735,14 @@ public final class RootIptablesFirewall {
             } catch (NumberFormatException ignored) {}
         }
         if (sawChain) {
-            blockedPackets.set(baseBlockedPackets.get() + blocked);
+            blockedPackets.set(baseBlockedPackets.get() + blocked + dnsBlockedPackets.get());
             allowedPackets.set(baseAllowedPackets.get() + allowed);
             Map<String, Long> merged = new LinkedHashMap<>(baseRuleHits);
             for (Map.Entry<String, Long> e : perRule.entrySet()) {
-                Long prev = merged.get(e.getKey());
-                merged.put(e.getKey(), (prev != null ? prev : 0L) + e.getValue());
+                merged.merge(e.getKey(), e.getValue(), Long::sum);
+            }
+            for (Map.Entry<String, Long> e : dnsRuleHits.entrySet()) {
+                merged.merge(e.getKey(), e.getValue(), Long::sum);
             }
             blockedRuleHits.clear();
             blockedRuleHits.putAll(merged);

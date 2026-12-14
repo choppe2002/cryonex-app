@@ -9,6 +9,7 @@ import org.json.JSONObject;
 import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -23,10 +24,11 @@ public final class ShieldRulesStore {
     private static final String PREFS = "cryonex_shield_l3_l6_v1";
     private static final String KEY_IPS_JSON = "blocked_ips_json";
     private static final String KEY_DOMAINS_JSON = "blocked_domains_json";
+    private static final String KEY_IP_PORTS_JSON = "blocked_ip_ports_json";
     private static final String KEY_REMOTE_VER = "remote_rules_ver";
     private static final String KEY_DEFAULTS_VER = "defaults_ver";
     private static final String KEY_IP_DEFAULTS_VER = "ip_defaults_ver";
-    private static final int DEFAULTS_VERSION = 6;
+    private static final int DEFAULTS_VERSION = 8;
 
     // Reverse lookup cache (IP -> Domain) populated by DNS/SNI parsers and domain->IP resolver
     private static final ConcurrentHashMap<String, String> IP_TO_DOMAIN_CACHE = new ConcurrentHashMap<>();
@@ -44,6 +46,7 @@ public final class ShieldRulesStore {
             "asia.csoversea.mbgame.anticheatexpert.com",
             "asia.cschannel.anticheatexpert.com",
             "nj.cschannel.anticheatexpert.com",
+            "anticheatcloud.tencent.com",
             "down.anticheatexpert.com",
             "acs.anticheatexpert.com",
             "api.anticheatexpert.com",
@@ -52,13 +55,24 @@ public final class ShieldRulesStore {
             "down.qq.com",
             "dl.listdl.com",
             "log.igamecj.com",
+            "live-log.igamecj.com",
+            "analytics.igamecj.com",
+            "report.igamecj.com",
+            "monitor.igamecj.com",
+            "audit.igamecj.com",
+            "ad.igamecj.com",
             "reportcomplaintpubgm.iegcom.com",
             "cloud.gsdk.proximabeta.com",
+            "security.proximabeta.com",
+            "security.tencent.com",
+            "tpstelemetry.tencent.com",
+            "taps-api.tencent.com",
             "android.perfsight.wetest.net",
             "appsupport.qq.com",
             "tdm.oa.com",
             "android.bugly.qq.com",
             "crash.bugly.qq.com",
+            "bugly.qq.com",
             "rqd.uu.qq.com",
             "crashsight.qq.com",
             "telemetry.crashsight.qq.com",
@@ -68,6 +82,7 @@ public final class ShieldRulesStore {
             "crash2.gcloud.qq.com",
             "logupload.gcloud.qq.com",
             "report.gcloud.qq.com",
+            "cloud.gcloud.qq.com",
             "tdos.gcloud.qq.com",
             "log.tdos.qq.com",
             "cloudctrl.gcloud.qq.com",
@@ -85,9 +100,17 @@ public final class ShieldRulesStore {
             "oth.str.mdt.qq.com",
             "mdt.qq.com",
             "tdid.m.qq.com",
+            "tp.m.qq.com",
             "analytics.m.qq.com",
+            "data.qq.com",
+            "monitor.qq.com",
+            "mtgs.qq.com",
             "sdkostrace.qq.com",
             "syzsdk.qq.com",
+            "ac.tgc.qq.com",
+            "acs.tgc.qq.com",
+            "log.tgc.qq.com",
+            "report.tgc.qq.com",
             "report.qq.com",
             "privacy.qq.com",
             "privacy.tencent.com",
@@ -95,12 +118,119 @@ public final class ShieldRulesStore {
             "log.tav.qq.com",
             "act.tencentyun.com",
             "logiservice.qcloud.com",
+            "telemetry.pubgmobile.com",
+            "report.pubgmobile.com",
+            "log.pubgmobile.com",
+            "shield.pubgmobile.com",
+            "stats.pubgcorp.com",
             "firebaselogging-pa.googleapis.com",
             "firebaseremoteconfig.googleapis.com",
             "googleads.g.doubleclick.net",
             "api.helpshift.com",
-            "cloud.vmp.onezapp.com"
+            "exp.helpshift.com",
+            "helpshift.me",
+            "cloud.vmp.onezapp.com",
+            "ac.anticheatexpert.com",
+            "ace.tencent.com",
+            "analytics.tencent.com",
+            "analyze.tencent.com",
+            "anti.tencent.com",
+            "anticheat.me",
+            "anticheat.net",
+            "anticheat.report.com",
+            "anticheat.tencent.com",
+            "app-measurement.com",
+            "audit.tencent.com",
+            "cheatdetect.pubg.com",
+            "crashlytics.com",
+            "data.tencent.com",
+            "datamining.tencent.com",
+            "downanticheat.com",
+            "fairplay.pubg.com",
+            "feedback.tencent.com",
+            "filescan.tencent.com",
+            "firebaselogging.googleapis.com",
+            "integrity.tencent.com",
+            "log.tencent.com",
+            "matchban.pubg.com",
+            "monitor.tencent.com",
+            "pubg.report.com",
+            "punish.tencent.com",
+            "report.tencent.com",
+            "reportlog.cdn.qq.com",
+            "restriction.pubg.com",
+            "rootcheck.tencent.com",
+            "sanction.tencent.com",
+            "statics.tencent.com",
+            "suspicious.pubg.com",
+            "tamper.tencent.com",
+            "tempban.tencent.com",
+            "trace.tencent.com",
+            "track.tencent.com",
+            "verify.pubg.com",
+            "verify.tencent.com",
+            "violation.tencent.com",
+            "vpncheck.tencent.com"
     };
+
+    // Core PUBG login, lobby, patch, CDN & social auth domains that must NEVER be blocked
+    private static final Set<String> PROTECTED_DOMAINS = new HashSet<>(Arrays.asList(
+            "igamecj.com", "intlgame.com", "pubgmobile.com", "lobby.igamecj.com",
+            "gcloud.pubgmobile.com", "gcloud.intlgame.com", "gcloud.qq.com",
+            "game.pubgmobile.com", "api.pubgmobile.com", "www.pubgmobile.com",
+            "download.pubgmobile.com", "file.igamecj.com", "config.igamecj.com",
+            "updata.igamecj.com", "p.igamecj.com", "live.igamecj.com",
+            "ig-us-notice.igamecj.com", "opensdk.tencent.com",
+            "api.facebook.com", "graph.facebook.com", "b-api.facebook.com",
+            "api.twitter.com", "abs.twimg.com", "android.googleapis.com",
+            "fonts.googleapis.com", "qq.com", "tencent.com"
+    ));
+
+    public static boolean isSafeBlockableDomain(String raw) {
+        if (raw == null) return false;
+        String d = raw.trim().toLowerCase(Locale.US);
+        if (d.startsWith("*.")) d = d.substring(2);
+        if (d.isEmpty() || d.contains("*") || !d.contains(".") || d.length() < 4) return false;
+        int lastDot = d.lastIndexOf('.');
+        String tld = (lastDot >= 0 && lastDot + 1 < d.length()) ? d.substring(lastDot + 1) : "";
+        if (tld.length() < 2) return false;
+        boolean hasLetter = false;
+        for (int i = 0; i < tld.length(); i++) {
+            char c = tld.charAt(i);
+            if (c >= 'a' && c <= 'z') hasLetter = true;
+            else if (c < '0' || c > '9') return false;
+        }
+        return hasLetter && !PROTECTED_DOMAINS.contains(d);
+    }
+
+    private static boolean isPrivateOrReservedIpv4(int ip) {
+        int a = (ip >>> 24) & 0xFF;
+        int b = (ip >>> 16) & 0xFF;
+        return (a == 10 || a == 127 || a == 0 || (a == 192 && b == 168)
+                || (a == 172 && b >= 16 && b <= 31) || (a == 169 && b == 254));
+    }
+
+    public static final class IpPortRule {
+        public final String ip;
+        public final int port;
+        public final String proto;
+
+        public IpPortRule(String ip, int port, String proto) {
+            this.ip = ip;
+            this.port = port;
+            this.proto = proto;
+        }
+    }
+
+    public static final class ImportSummary {
+        public final int addedDomains;
+        public final int addedIpPorts;
+
+        public ImportSummary(int addedDomains, int addedIpPorts) {
+            this.addedDomains = addedDomains;
+            this.addedIpPorts = addedIpPorts;
+        }
+    }
 
     public static final class CidrRule {
         public final String raw;
@@ -252,9 +382,105 @@ public final class ShieldRulesStore {
         }
     }
 
+    public static List<IpPortRule> loadBlockedIpPorts(Context ctx) {
+        List<IpPortRule> out = new ArrayList<>();
+        if (ctx == null) return out;
+        String raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_IP_PORTS_JSON, "[]");
+        try {
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String ip = o.optString("ip", "").trim();
+                int port = o.optInt("port", -1);
+                String proto = "udp".equalsIgnoreCase(o.optString("proto", "tcp")) ? "udp" : "tcp";
+                if (!ip.isEmpty() && port >= 1 && port <= 65535 && parseIpv4Cidr(ip) != null) {
+                    out.add(new IpPortRule(ip, port, proto));
+                }
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    public static void saveBlockedIpPorts(Context ctx, List<IpPortRule> rules) {
+        if (ctx == null) return;
+        JSONArray arr = new JSONArray();
+        if (rules != null) {
+            for (IpPortRule r : rules) {
+                if (r == null) continue;
+                try {
+                    JSONObject o = new JSONObject();
+                    o.put("ip", r.ip);
+                    o.put("port", r.port);
+                    o.put("proto", r.proto);
+                    arr.put(o);
+                } catch (Exception ignored) {}
+            }
+        }
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_IP_PORTS_JSON, arr.toString()).apply();
+    }
+
+    public static ImportSummary importCryonexFilterJson(Context ctx, String jsonText, String targetPkg) throws Exception {
+        JSONObject root = new JSONObject(jsonText);
+        JSONArray filters = root.optJSONArray("filters");
+        if (filters == null) throw new IllegalArgumentException("Missing 'filters' array.");
+
+        Set<String> domains = new LinkedHashSet<>(loadBlockedDomains(ctx));
+        List<IpPortRule> ipPorts = new ArrayList<>();
+        Set<String> ipPortDedup = new HashSet<>();
+        int domAdded = 0, ipPortAdded = 0;
+
+        for (int i = 0; i < filters.length(); i++) {
+            JSONObject f = filters.optJSONObject(i);
+            if (f == null) continue;
+            String pkg = f.optString("pkg1Name", "").trim();
+            if (!"*".equals(pkg) && !pkg.equals(targetPkg)) continue;
+            if (!"deny".equalsIgnoreCase(f.optString("wifi", "")) || !"deny".equalsIgnoreCase(f.optString("mobile", ""))) continue;
+
+            String server = f.optString("server", "").trim();
+            int port = f.optInt("port", -1);
+            String proto = "udp".equalsIgnoreCase(f.optString("proto", "tcp")) ? "udp" : "tcp";
+            if ("*".equals(server)) continue;
+
+            for (String token : server.split(",")) {
+                String t = token.trim();
+                if (t.isEmpty()) continue;
+                int sp = t.indexOf(' ');
+                if (sp > 0) t = t.substring(0, sp).trim();
+                CidrRule cidr = parseIpv4Cidr(t);
+                if (cidr != null) {
+                    if (isPrivateOrReservedIpv4(cidr.network) || port < 1 || port > 65535) continue;
+                    // Never block essential match/login ports (443, 80, 17500, 17000, 10013, 3013, 53) globally via raw JSON
+                    if (port == 53 || port == 80 || port == 443 || port == 3013 || port == 10013 || port == 17000 || port == 17500) continue;
+                    String k = proto + "|" + t + "|" + port;
+                    if (ipPortDedup.add(k)) {
+                        ipPorts.add(new IpPortRule(t, port, proto));
+                        ipPortAdded++;
+                    }
+                } else {
+                    String clean = t.toLowerCase(Locale.US);
+                    if (clean.startsWith("https://")) clean = clean.substring(8);
+                    if (clean.startsWith("http://")) clean = clean.substring(7);
+                    int sl = clean.indexOf('/');
+                    if (sl > 0) clean = clean.substring(0, sl);
+                    int co = clean.indexOf(':');
+                    if (co > 0) clean = clean.substring(0, co);
+                    if (isSafeBlockableDomain(clean) && domains.add(clean)) {
+                        domAdded++;
+                    }
+                }
+            }
+        }
+        saveBlockedDomains(ctx, new ArrayList<>(domains));
+        saveBlockedIpPorts(ctx, ipPorts);
+        return new ImportSummary(domAdded, ipPortAdded);
+    }
+
     public static void resetDefaults(Context ctx) {
         saveBlockedIps(ctx, buildDefaultIps());
         saveBlockedDomains(ctx, buildDefaultDomains());
+        saveBlockedIpPorts(ctx, new ArrayList<>());
         if (ctx != null) {
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                     .putInt(KEY_DEFAULTS_VER, DEFAULTS_VERSION)
