@@ -472,8 +472,8 @@ public:
         // Slightly conservative initial prior on hipfire prevents first-tick overshoot/orbiting on high-sens phones;
         // online closed-loop learner converges to exact per-scope px/deg within ~80ms.
         float hipPriorMult = (scopeIdx == 0) ? 0.72f : 1.0f;
-        float priorPxPerDegX = std::clamp(scaleX * kBasePxPerDeg * fovFactor * hipPriorMult, 0.40f, 65.0f);
-        float priorPxPerDegY = std::clamp(scaleY * kBasePxPerDeg * fovFactor * hipPriorMult, 0.40f, 65.0f);
+        float priorPxPerDegX = std::clamp(scaleX * kBasePxPerDeg * fovFactor * hipPriorMult, 0.40f, 115.0f);
+        float priorPxPerDegY = std::clamp(scaleY * kBasePxPerDeg * fovFactor * hipPriorMult, 0.40f, 115.0f);
 
         // Initialize or re-anchor per-scope learned gain when user changes calibration/sensitivity sliders
         if (std::fabs(scaleX - mLastCfgScaleX) > 0.02f || std::fabs(scaleY - mLastCfgScaleY) > 0.02f) {
@@ -686,9 +686,9 @@ public:
 
         if (!mVirtDown) {
             float startX = ax + (RandUnit() - 0.5f) * 10.0f;
-            float startY = ay + (isFiring ? (-0.68f * maxRad) : 0.0f) + (RandUnit() - 0.5f) * 8.0f;
+            float startY = ay + (isFiring ? (-0.82f * maxRad) : 0.0f) + (RandUnit() - 0.5f) * 8.0f;
             startX = std::clamp(startX, 36.0f, std::max(37.0f, screenW - 36.0f));
-            startY = std::clamp(startY, 36.0f, std::max(37.0f, screenH - 36.0f));
+            startY = std::clamp(startY, 44.0f, std::max(45.0f, screenH - 44.0f));
             TouchDownScreen(startX, startY, screenW, screenH, cfg.displayRot);
             return;
         }
@@ -701,10 +701,22 @@ public:
                             nextY < 28.0f || nextY > screenH - 28.0f);
 
         if (outOfBounds) {
+            if (isFiring) {
+                // Atomic lift-and-reanchor on a fresh tracking ID at top of drag zone (zero dead-tick recoil jump on 6x/8x!)
+                float startX = ax + (RandUnit() - 0.5f) * 10.0f;
+                float startY = ay - 0.82f * maxRad + (RandUnit() - 0.5f) * 8.0f;
+                startX = std::clamp(startX, 36.0f, std::max(37.0f, screenW - 36.0f));
+                startY = std::clamp(startY, 44.0f, std::max(45.0f, screenH - 44.0f));
+                AtomicReanchorScreen(startX, startY, screenW, screenH, cfg.displayRot);
+                // Carry partial unemitted recoil pull into next tick's immediate drag
+                mSubPxAccX = std::clamp(emitDx * 0.40f, -14.0f, 14.0f);
+                mSubPxAccY = std::clamp(emitDy * 0.60f, -26.0f, 26.0f);
+                return;
+            }
             float savedIntY = mSprayIntDegY;
             Release();
             mSprayIntDegY = savedIntY;
-            mReanchorPauseTicks = isFiring ? 0 : 1;
+            mReanchorPauseTicks = 1;
             return;
         }
 
@@ -1357,6 +1369,85 @@ private:
             mActiveVirtSlot = slot;
             mOutSlotOwner[slot] = OWNER_VIRT;
 
+            if (mLastEmittedSlot != slot) {
+                EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, slot);
+                mLastEmittedSlot = slot;
+            }
+            EmitRaw(mUinputFd, EV_ABS, ABS_MT_TRACKING_ID, mVirtTrackId);
+            EmitRaw(mUinputFd, EV_ABS, ABS_MT_POSITION_X, px);
+            EmitRaw(mUinputFd, EV_ABS, ABS_MT_POSITION_Y, py);
+            if (mHasTouchMajor) {
+                int maj = 10 + static_cast<int>(RandUnit() * 6.0f);
+                EmitRaw(mUinputFd, EV_ABS, ABS_MT_TOUCH_MAJOR, std::clamp(maj, mAbsTouchMajor.minimum, mAbsTouchMajor.maximum));
+            }
+            if (mHasPressure) {
+                int prs = 36 + static_cast<int>(RandUnit() * 14.0f);
+                EmitRaw(mUinputFd, EV_ABS, ABS_MT_PRESSURE, std::clamp(prs, mAbsPressure.minimum, mAbsPressure.maximum));
+            }
+            mVirtDown = true;
+            if (!mLastBtnTouch) {
+                EmitRaw(mUinputFd, EV_KEY, BTN_TOUCH, 1);
+                EmitRaw(mUinputFd, EV_KEY, BTN_TOOL_FINGER, 1);
+                mLastBtnTouch = true;
+            }
+            EmitRaw(mUinputFd, EV_SYN, SYN_REPORT, 0);
+        } else if (mBackend == BACKEND_EVDEV && mRealFd >= 0) {
+            mActiveVirtSlot = mEvdevSlot;
+            EmitRaw(mRealFd, EV_ABS, ABS_MT_SLOT, mEvdevSlot);
+            EmitRaw(mRealFd, EV_ABS, ABS_MT_TRACKING_ID, mVirtTrackId);
+            EmitRaw(mRealFd, EV_ABS, ABS_MT_POSITION_X, px);
+            EmitRaw(mRealFd, EV_ABS, ABS_MT_POSITION_Y, py);
+            EmitRaw(mRealFd, EV_KEY, BTN_TOUCH, 1);
+            EmitRaw(mRealFd, EV_KEY, BTN_TOOL_FINGER, 1);
+            EmitRaw(mRealFd, EV_SYN, SYN_REPORT, 0);
+            mVirtDown = true;
+        }
+    }
+
+    void AtomicReanchorScreen(float sx, float sy, float screenW, float screenH, uint8_t displayRot) {
+        int32_t px = 0, py = 0;
+        ScreenToPanel(sx, sy, screenW, screenH, displayRot, px, py);
+
+        std::lock_guard<std::mutex> lk(mEmitMtx);
+        // 1. Cleanly lift existing virtual finger with its own SYN_REPORT so InputReader ends old gesture
+        if (mVirtDown) {
+            if (mBackend == BACKEND_UINPUT && mUinputFd >= 0 && mActiveVirtSlot >= 0) {
+                if (mLastEmittedSlot != mActiveVirtSlot) {
+                    EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, mActiveVirtSlot);
+                    mLastEmittedSlot = mActiveVirtSlot;
+                }
+                EmitRaw(mUinputFd, EV_ABS, ABS_MT_TRACKING_ID, -1);
+                mOutSlotOwner[mActiveVirtSlot] = OWNER_NONE;
+                mActiveVirtSlot = -1;
+                mVirtDown = false;
+                if (CountOutActiveLocked() == 0 && mLastBtnTouch) {
+                    EmitRaw(mUinputFd, EV_KEY, BTN_TOUCH, 0);
+                    EmitRaw(mUinputFd, EV_KEY, BTN_TOOL_FINGER, 0);
+                    mLastBtnTouch = false;
+                }
+                EmitRaw(mUinputFd, EV_SYN, SYN_REPORT, 0);
+            } else if (mBackend == BACKEND_EVDEV && mRealFd >= 0) {
+                EmitRaw(mRealFd, EV_ABS, ABS_MT_SLOT, mEvdevSlot);
+                EmitRaw(mRealFd, EV_ABS, ABS_MT_TRACKING_ID, -1);
+                EmitRaw(mRealFd, EV_SYN, SYN_REPORT, 0);
+                mVirtDown = false;
+                mActiveVirtSlot = -1;
+            } else {
+                mVirtDown = false;
+                mActiveVirtSlot = -1;
+            }
+        }
+
+        // 2. Immediately touch down fresh tracking ID at top of drag zone in a second SYN_REPORT (zero dead ticks)
+        mCurScrX = sx;
+        mCurScrY = sy;
+        mVirtDownTicks = 0;
+        mVirtTrackId = NextNaturalTrackIdLocked();
+        if (mBackend == BACKEND_UINPUT && mUinputFd >= 0) {
+            int slot = AllocFreeOutSlotLocked(1);
+            if (slot < 0) return;
+            mActiveVirtSlot = slot;
+            mOutSlotOwner[slot] = OWNER_VIRT;
             if (mLastEmittedSlot != slot) {
                 EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, slot);
                 mLastEmittedSlot = slot;

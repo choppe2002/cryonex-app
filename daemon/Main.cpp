@@ -1159,9 +1159,9 @@ static float ComputeSmartRecoilDegPerTick(const char* wpnName, float shootInterv
         0.95f, // 1: Red Dot / Holo / Iron
         1.02f, // 2: 2x
         1.08f, // 3: 3x
-        1.14f, // 4: 4x
-        1.20f, // 5: 6x
-        1.12f  // 6: 8x / 15x
+        1.15f, // 4: 4x
+        1.26f, // 5: 6x
+        1.20f  // 6: 8x / 15x
     };
     float scopeMult = kScopeMult[std::clamp(scopeIdx, 0, 6)];
 
