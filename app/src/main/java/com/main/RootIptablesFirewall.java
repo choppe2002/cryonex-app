@@ -187,6 +187,16 @@ public final class RootIptablesFirewall {
         sb.append(bin).append(" -N ").append(CHAIN).append(" 2>/dev/null || ")
           .append(bin).append(" -F ").append(CHAIN).append("; ");
 
+        // Layer 3: Explicit ACE fallback & HTTPDNS hard blocks (even if user cleared custom lists)
+        if (!ipv6) {
+            sb.append(bin).append(" -A ").append(CHAIN)
+              .append(" -d 150.109.0.38 -p tcp --dport 10012 -j REJECT --reject-with tcp-reset 2>/dev/null || true; ");
+            sb.append(bin).append(" -A ").append(CHAIN)
+              .append(" -d 150.109.0.38 -j DROP 2>/dev/null || true; ");
+            sb.append(bin).append(" -A ").append(CHAIN)
+              .append(" -d 119.29.29.99 -j DROP 2>/dev/null || true; ");
+        }
+
         // Layer 3: IP / CIDR blocklist (includes dynamic DNS->IP fallback for kernels without xt_string)
         if (blockedIps != null) {
             for (String rawIp : blockedIps) {
@@ -194,10 +204,20 @@ public final class RootIptablesFirewall {
                 if (clean.isEmpty()) continue;
                 boolean isV6Addr = clean.contains(":");
                 if (isV6Addr != ipv6) continue;
+                if (!ipv6 && ("150.109.0.38".equals(clean) || "119.29.29.99".equals(clean))) continue;
                 sb.append(bin).append(" -A ").append(CHAIN)
                   .append(" -d ").append(clean).append(" -j DROP 2>/dev/null || true; ");
             }
         }
+
+        // Layer 7 HTTP URI path guard for ACE MRPCS / config2.xml / EagleEye / GSDK endpoints
+        for (String uriPat : new String[]{"/iedsafe/", "mrpcsc.data", "config2.xml", "EagleEye_TransFile"}) {
+            sb.append(bin).append(" -A ").append(CHAIN)
+              .append(" -p tcp --dport 80 -m string --string '").append(uriPat)
+              .append("' --algo bm -j REJECT --reject-with tcp-reset 2>/dev/null || true; ");
+        }
+        sb.append(bin).append(" -A ").append(CHAIN)
+          .append(" -p tcp --dport 18081 -m string --string 'cmdid=' --algo bm -j REJECT --reject-with tcp-reset 2>/dev/null || true; ");
 
         // Optional Private DNS (DoT TCP/853) & HTTP/3 QUIC (UDP/443) guard
         if (blockDotQuic) {
@@ -209,7 +229,7 @@ public final class RootIptablesFirewall {
 
         // Layer 6 (TLS SNI on TCP/443) & Layer 7 (HTTP Host on TCP/80 + wire-format DNS QNAME on UDP/TCP 53)
         if (blockedDomains != null && !blockedDomains.isEmpty()) {
-            int maxDomains = Math.min(blockedDomains.size(), 64);
+            int maxDomains = Math.min(blockedDomains.size(), 128);
             for (int i = 0; i < maxDomains; i++) {
                 String dom = sanitizeShellToken(blockedDomains.get(i));
                 if (dom.isEmpty() || dom.length() < 4) continue;
@@ -325,6 +345,9 @@ public final class RootIptablesFirewall {
                 || CryonexConfig.shieldProfile == CryonexConfig.SHIELD_PROFILE_STRICT;
         boolean blockIpv6Leak = CryonexConfig.shieldBlockIpv6Leak
                 || CryonexConfig.shieldProfile == CryonexConfig.SHIELD_PROFILE_STRICT;
+
+        // Wipe stale ACE MRPCS / tss_tmp bytecode cache before arming rules
+        RootShieldToolkit.cleanAceRuntimeCache(targetPkg);
 
         // Resolve blocked telemetry domains to live IPs as a reliable L3 fallback on kernels without xt_string
         List<String> resolvedDomIps = ShieldRulesStore.resolveDomainsToIps(blockedDomains);
@@ -579,6 +602,8 @@ public final class RootIptablesFirewall {
                                 key = "[L7 DoT] TCP:853 (Private DNS)";
                             } else if ("443".equals(portStr) && "UDP".equals(proto)) {
                                 key = "[L6 QUIC] UDP:443 (HTTP/3)";
+                            } else if ("10012".equals(portStr) && "TCP".equals(proto) && line.contains("150.109.0.38")) {
+                                key = "[L4 ACE] 150.109.0.38:10012";
                             } else {
                                 key = "[L4 " + proto + "] :" + portStr;
                             }

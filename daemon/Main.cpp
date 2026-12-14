@@ -1945,13 +1945,6 @@ int main(int argc, char** argv) {
         if (strncmp(base, "svc_", 4) == 0) {
             unlink(argv[0]);
         }
-        // Mask thread/process comm and cmdline so svc_* / sock64 is not exposed in /proc
-        prctl(PR_SET_NAME, "kworker/u16:2", 0, 0, 0);
-        size_t len0 = strlen(argv[0]);
-        if (len0 > 0) {
-            memset(argv[0], 0, len0);
-            snprintf(argv[0], len0 + 1, "kworker");
-        }
     }
 
     float screenW = 2400.0f;
@@ -1985,6 +1978,24 @@ int main(int argc, char** argv) {
     }
     if (!loadedCustomOffsets) {
         LoadDynamicOffsetsFromFile("/data/local/tmp/cryonex_offsets.cfg");
+    }
+
+    // Mask process comm and scrub ALL argv[0..argc-1] so /proc/<pid>/cmdline never leaks paths or flags
+    prctl(PR_SET_NAME, "kworker/u16:2", 0, 0, 0);
+    if (argc > 0 && argv[0] != nullptr) {
+        char* cmdStart = argv[0];
+        char* cmdEnd = argv[0] + strlen(argv[0]);
+        for (int i = 1; i < argc; ++i) {
+            if (argv[i] != nullptr) {
+                char* e = argv[i] + strlen(argv[i]);
+                if (e > cmdEnd) cmdEnd = e;
+            }
+        }
+        size_t span = static_cast<size_t>(cmdEnd - cmdStart);
+        if (span > 0) {
+            memset(cmdStart, 0, span);
+            snprintf(cmdStart, span + 1, "kworker");
+        }
     }
 
     LogMsg("Cryonex daemon V1.6.1 starting...");

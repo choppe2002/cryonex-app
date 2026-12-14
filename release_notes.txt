@@ -1,3 +1,3 @@
-Eliminated late-mag 6x/8x spray jump with zero-dead-tick atomic touch re-anchor (preserves spray integral & carries pull across reset)
-Expanded continuous downward spray travel (-0.82x drag zone start) and raised 6x/8x gain ceiling (115 px/deg) + 6x/8x recoil curve
-3x & 6x full-mag Auto sprays now stay locked flat on head/chest without late-mag lift
+Expanded Cryonex Shield with direct ACE cloud (150.109.0.38:10012), MRPCS config/payload CDN (down.qq.com/iedsafe), EagleEye, and HTTPDNS blocking plus pre-launch ano_tmp cache wipe
+Hardened daemon cmdline/process isolation, real-finger touch contact profiles, and LSPosed package visibility hiding
+Updated default cloud Shield rules and Health diagnostics for ACE protection checks

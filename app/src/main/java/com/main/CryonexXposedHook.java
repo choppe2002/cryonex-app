@@ -1,6 +1,9 @@
 package com.main;
 
 import android.content.ContentResolver;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 
 import org.json.JSONObject;
 
@@ -40,6 +43,13 @@ public class CryonexXposedHook implements IXposedHookLoadPackage {
                 || "com.vng.pubgmobile".equals(pkg)
                 || "com.rekoo.pubgm".equals(pkg)
                 || "com.rekoo.pubg".equals(pkg);
+    }
+
+    private static boolean isHiddenToolPackage(String pkg) {
+        if (pkg == null) return false;
+        return "com.cryonex.app".equals(pkg)
+                || "com.cryonex.firewall".equals(pkg)
+                || "com.excean.gspace".equals(pkg);
     }
 
     private static boolean isValidHex16(String s) {
@@ -346,5 +356,62 @@ public class CryonexXposedHook implements IXposedHookLoadPackage {
                 } catch (Throwable ignored) {}
             }
         });
+
+        // 6. PackageManager visibility guard (hides Cryonex packages from libanort/AnoSdk enumeration when HMA is absent)
+        try {
+            final Class<?> apmCls = XposedHelpers.findClassIfExists("android.app.ApplicationPackageManager", cl);
+            if (apmCls != null) {
+                XC_MethodHook throwIfHidden = new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param != null && param.args != null && param.args.length > 0 && param.args[0] instanceof String) {
+                            String target = (String) param.args[0];
+                            if (isHiddenToolPackage(target)) {
+                                param.setThrowable(new PackageManager.NameNotFoundException(target));
+                            }
+                        }
+                    }
+                };
+                XposedBridge.hookAllMethods(apmCls, "getPackageInfo", throwIfHidden);
+                XposedBridge.hookAllMethods(apmCls, "getApplicationInfo", throwIfHidden);
+
+                XposedBridge.hookAllMethods(apmCls, "getInstalledPackages", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        Object res = param != null ? param.getResult() : null;
+                        if (!(res instanceof java.util.List<?>)) return;
+                        java.util.List<?> src = (java.util.List<?>) res;
+                        java.util.ArrayList<Object> filtered = new java.util.ArrayList<>(src.size());
+                        boolean changed = false;
+                        for (Object item : src) {
+                            if (item instanceof PackageInfo && isHiddenToolPackage(((PackageInfo) item).packageName)) {
+                                changed = true;
+                            } else {
+                                filtered.add(item);
+                            }
+                        }
+                        if (changed) param.setResult(filtered);
+                    }
+                });
+                XposedBridge.hookAllMethods(apmCls, "getInstalledApplications", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        Object res = param != null ? param.getResult() : null;
+                        if (!(res instanceof java.util.List<?>)) return;
+                        java.util.List<?> src = (java.util.List<?>) res;
+                        java.util.ArrayList<Object> filtered = new java.util.ArrayList<>(src.size());
+                        boolean changed = false;
+                        for (Object item : src) {
+                            if (item instanceof ApplicationInfo && isHiddenToolPackage(((ApplicationInfo) item).packageName)) {
+                                changed = true;
+                            } else {
+                                filtered.add(item);
+                            }
+                        }
+                        if (changed) param.setResult(filtered);
+                    }
+                });
+            }
+        } catch (Throwable ignored) {}
     }
 }

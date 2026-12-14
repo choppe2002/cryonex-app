@@ -25,14 +25,36 @@ public final class ShieldRulesStore {
     private static final String KEY_DOMAINS_JSON = "blocked_domains_json";
     private static final String KEY_REMOTE_VER = "remote_rules_ver";
     private static final String KEY_DEFAULTS_VER = "defaults_ver";
-    private static final int DEFAULTS_VERSION = 4;
+    private static final String KEY_IP_DEFAULTS_VER = "ip_defaults_ver";
+    private static final int DEFAULTS_VERSION = 5;
 
     // Reverse lookup cache (IP -> Domain) populated by DNS/SNI parsers and domain->IP resolver
     private static final ConcurrentHashMap<String, String> IP_TO_DOMAIN_CACHE = new ConcurrentHashMap<>();
 
+    // Hardcoded ACE fallback / HTTPDNS / probe IPs verified from libanort.so & DEX analysis
+    public static final String[] DEFAULT_BLOCKED_IPS = {
+            "150.109.0.38",      // libanort.so XOR-0x5A fallback ACE cloud IP (TCP:10012)
+            "119.29.29.99",      // DNSPod Public HTTPDNS (bypasses UDP/53 & hosts sinkhole)
+            "120.196.166.156"    // Subao telemetry/probe endpoint
+    };
+
     // Safe default telemetry / crash-upload / analytics / anti-cheat-report domains
     // (never blocks login, matchmaking, voice, or CDN)
     public static final String[] DEFAULT_BLOCKED_DOMAINS = {
+            "asia.csoversea.mbgame.anticheatexpert.com",
+            "down.anticheatexpert.com",
+            "acs.anticheatexpert.com",
+            "api.anticheatexpert.com",
+            "data.anticheatexpert.com",
+            "anticheatexpert.com",
+            "down.qq.com",
+            "dl.listdl.com",
+            "log.igamecj.com",
+            "reportcomplaintpubgm.iegcom.com",
+            "cloud.gsdk.proximabeta.com",
+            "android.perfsight.wetest.net",
+            "appsupport.qq.com",
+            "tdm.oa.com",
             "android.bugly.qq.com",
             "crash.bugly.qq.com",
             "rqd.uu.qq.com",
@@ -45,7 +67,11 @@ public final class ShieldRulesStore {
             "logupload.gcloud.qq.com",
             "report.gcloud.qq.com",
             "tdos.gcloud.qq.com",
+            "log.tdos.qq.com",
             "cloudctrl.gcloud.qq.com",
+            "sngd.gcloud.qq.com",
+            "tracer.gcloud.qq.com",
+            "feedback.wh.gcloud.qq.com",
             "beacon.qq.com",
             "otheve.beacon.qq.com",
             "othstr.beacon.qq.com",
@@ -56,12 +82,14 @@ public final class ShieldRulesStore {
             "oth.eve.mdt.qq.com",
             "oth.str.mdt.qq.com",
             "mdt.qq.com",
+            "tdid.m.qq.com",
             "analytics.m.qq.com",
+            "sdkostrace.qq.com",
+            "syzsdk.qq.com",
             "report.qq.com",
             "privacy.qq.com",
             "privacy.tencent.com",
             "tss.tencent.com",
-            "anticheatexpert.com",
             "log.tav.qq.com",
             "act.tencentyun.com",
             "logiservice.qcloud.com",
@@ -92,9 +120,20 @@ public final class ShieldRulesStore {
 
     private ShieldRulesStore() {}
 
+    public static List<String> buildDefaultIps() {
+        return new ArrayList<>(Arrays.asList(DEFAULT_BLOCKED_IPS));
+    }
+
     public static List<String> loadBlockedIps(Context ctx) {
-        if (ctx == null) return new ArrayList<>();
-        String raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_IPS_JSON, "[]");
+        if (ctx == null) return buildDefaultIps();
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        if (!sp.contains(KEY_IPS_JSON)) {
+            List<String> defs = buildDefaultIps();
+            saveBlockedIps(ctx, defs);
+            sp.edit().putInt(KEY_IP_DEFAULTS_VER, DEFAULTS_VERSION).apply();
+            return defs;
+        }
+        String raw = sp.getString(KEY_IPS_JSON, "[]");
         List<String> out = new ArrayList<>();
         try {
             JSONArray arr = new JSONArray(raw);
@@ -103,6 +142,14 @@ public final class ShieldRulesStore {
                 if (!s.isEmpty()) out.add(s);
             }
         } catch (Exception ignored) {}
+        int curIpDefVer = sp.getInt(KEY_IP_DEFAULTS_VER, 1);
+        if (curIpDefVer < DEFAULTS_VERSION) {
+            Set<String> merged = new LinkedHashSet<>(out);
+            for (String ip : DEFAULT_BLOCKED_IPS) merged.add(ip);
+            out = new ArrayList<>(merged);
+            saveBlockedIps(ctx, out);
+            sp.edit().putInt(KEY_IP_DEFAULTS_VER, DEFAULTS_VERSION).apply();
+        }
         return out;
     }
 
@@ -204,8 +251,14 @@ public final class ShieldRulesStore {
     }
 
     public static void resetDefaults(Context ctx) {
-        saveBlockedIps(ctx, new ArrayList<>());
+        saveBlockedIps(ctx, buildDefaultIps());
         saveBlockedDomains(ctx, buildDefaultDomains());
+        if (ctx != null) {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putInt(KEY_DEFAULTS_VER, DEFAULTS_VERSION)
+                    .putInt(KEY_IP_DEFAULTS_VER, DEFAULTS_VERSION)
+                    .apply();
+        }
     }
 
     public static List<CidrRule> compileIpv4Cidrs(List<String> rawList) {
@@ -305,7 +358,7 @@ public final class ShieldRulesStore {
      */
     public static List<String> resolveDomainsToIps(List<String> domains) {
         if (domains == null || domains.isEmpty()) return new ArrayList<>();
-        int limit = Math.min(domains.size(), 64);
+        int limit = Math.min(domains.size(), 128);
         List<String> validDoms = new ArrayList<>(limit);
         for (int i = 0; i < limit; i++) {
             String dom = domains.get(i);

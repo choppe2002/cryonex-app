@@ -348,7 +348,8 @@ public class Overlay extends Service {
                     killCmd.append("if [ -f ").append(shellQuote(pidFilePath)).append(" ]; then kill -9 $(cat ")
                            .append(shellQuote(pidFilePath)).append(") 2>/dev/null; rm -f ")
                            .append(shellQuote(pidFilePath)).append(" 2>/dev/null; fi; ");
-                    // Kill masked kworker daemon instances (matches only userspace --game arg, never kernel [kworker/...])
+                    // Kill masked daemon instances via /proc/<pid>/exe target (works even after argv scrubbing)
+                    killCmd.append("for p in /proc/[0-9]*; do e=$(readlink \"$p/exe\" 2>/dev/null); case \"$e\" in *svc_*|*sock64*|*sock_x86*) kill -9 \"${p#/proc/}\" 2>/dev/null;; esac; done; ");
                     killCmd.append("pkill -9 -f 'kworker.*game' 2>/dev/null; ");
                     killCmd.append("pkill -9 -f ").append(shellQuote(svcPrefix)).append(" 2>/dev/null; ");
                     killCmd.append("pkill -9 -f sock64 2>/dev/null; killall -9 sock64 sock_x86_64 libsock64.so 2>/dev/null; ");
@@ -432,6 +433,7 @@ public class Overlay extends Service {
                 cmd.append("if [ -f ").append(shellQuote(pidFilePath)).append(" ]; then kill -9 $(cat ")
                    .append(shellQuote(pidFilePath)).append(") 2>/dev/null; rm -f ")
                    .append(shellQuote(pidFilePath)).append(" 2>/dev/null; fi; ");
+                cmd.append("for p in /proc/[0-9]*; do e=$(readlink \"$p/exe\" 2>/dev/null); case \"$e\" in *svc_*|*sock64*|*sock_x86*) kill -9 \"${p#/proc/}\" 2>/dev/null;; esac; done; ");
                 cmd.append("pkill -9 -f 'kworker.*game' 2>/dev/null; ");
                 cmd.append("pkill -9 -f ").append(shellQuote(svcPrefix)).append(" 2>/dev/null; ");
                 cmd.append("pkill -9 -f sock64 2>/dev/null; killall -9 sock64 sock_x86_64 libsock64.so 2>/dev/null; ");

@@ -216,6 +216,22 @@ public final class RootShieldToolkit {
     }
 
     /**
+     * Surgically clears cached ACE MRPCS bytecode payloads (ano_tmp/mpmc.dat) and tss_tmp
+     * inside the target package's private files directory without touching user settings or Paks.
+     */
+    public static void cleanAceRuntimeCache(String pkg) {
+        String safe = sanitizePkg(pkg);
+        if (safe.isEmpty()) return;
+        String script =
+                "for DATA_DIR in \"/data/user/0/" + safe + "\" \"/data/data/" + safe + "\"; do " +
+                "[ -d \"$DATA_DIR\" ] || continue; " +
+                "rm -rf \"$DATA_DIR/files/tss_tmp/\"* \"$DATA_DIR/files/ano_tmp/\"* " +
+                "\"$DATA_DIR/cache/bugly\"* \"$DATA_DIR/cache/crash\"* 2>/dev/null || true; " +
+                "done";
+        runSu(script);
+    }
+
+    /**
      * Cleans local UE4 log and temporary crash cache files for the selected package.
      */
     public static String cleanAppLogs(String pkg) {
@@ -466,10 +482,14 @@ public final class RootShieldToolkit {
                 "HMA_DIS=$([ -n \"$HMA_MOD\" ] && [ -f \"$HMA_MOD/disable\" ] && echo 1 || echo 0); " +
                 "echo HMA=${HMA_STAT}:${HMA_CFG}:${HMA_DIS}; " +
                 "echo DBG=$(getprop ro.debuggable 2>/dev/null || echo 0); " +
-                "echo WRAP=$(getprop wrap." + safe + " 2>/dev/null); ";
+                "echo WRAP=$(getprop wrap." + safe + " 2>/dev/null); " +
+                "echo ACE10012=$(iptables -L CRYONEX_FW -n 2>/dev/null | grep -F -c '150.109.0.38'); " +
+                "ANO_CNT=0; for D in \"/data/user/0/" + safe + "\" \"/data/data/" + safe + "\"; do " +
+                "if [ -d \"$D/files/ano_tmp\" ]; then ANO_CNT=$((ANO_CNT + $(ls -A \"$D/files/ano_tmp\" 2>/dev/null | wc -l))); fi; done; " +
+                "echo ANOTMP=$ANO_CNT; ";
         String raw = runSu(script);
 
-        String selinux = "Unknown", adb = "0", pdns = "off", iptVer = "", ipt = "0", ipt6 = "0", xts = "NO", tmpStale = "0", rootType = "OTHER", hmaRaw = "", dbgProp = "0", wrap = "";
+        String selinux = "Unknown", adb = "0", pdns = "off", iptVer = "", ipt = "0", ipt6 = "0", xts = "NO", tmpStale = "0", rootType = "OTHER", hmaRaw = "", dbgProp = "0", wrap = "", ace10012 = "0", anoTmp = "0";
         for (String l : raw.split("\n")) {
             if (l.startsWith("SELINUX=")) selinux = l.substring(8).trim();
             else if (l.startsWith("ADB=")) adb = l.substring(4).trim();
@@ -483,6 +503,8 @@ public final class RootShieldToolkit {
             else if (l.startsWith("HMA=")) hmaRaw = l.substring(4).trim();
             else if (l.startsWith("DBG=")) dbgProp = l.substring(4).trim();
             else if (l.startsWith("WRAP=")) wrap = l.substring(5).trim();
+            else if (l.startsWith("ACE10012=")) ace10012 = l.substring(9).trim();
+            else if (l.startsWith("ANOTMP=")) anoTmp = l.substring(7).trim();
         }
 
         boolean seOk = "Enforcing".equalsIgnoreCase(selinux);
@@ -538,6 +560,16 @@ public final class RootShieldToolkit {
         rows.add(new HealthRow("ro.debuggable Property", dbgDirty ? "1 (WARN)" : "0 (SAFE)", dbgDirty ? 2 : 1));
         boolean wrapDirty = !wrap.isEmpty();
         rows.add(new HealthRow("Root Shield Isolation", wrapDirty ? "WRAP SET (WARN)" : "EXTERNAL-ONLY (SAFE)", wrapDirty ? 2 : 1));
+        boolean aceGuardOk = false;
+        try { aceGuardOk = Integer.parseInt(ace10012.trim()) > 0; } catch (NumberFormatException ignored) {}
+        rows.add(new HealthRow("ACE Cloud Guard (150.109.0.38)",
+                aceGuardOk ? "BLOCKED (TCP:10012)" : "STANDBY",
+                aceGuardOk ? 1 : 2));
+        int anoCount = 0;
+        try { anoCount = Integer.parseInt(anoTmp.trim()); } catch (NumberFormatException ignored) {}
+        rows.add(new HealthRow("ACE MRPCS Cache (ano_tmp)",
+                anoCount > 0 ? (anoCount + " CACHED (TAP CLEAN)") : "CLEAN",
+                anoCount > 0 ? 2 : 1));
         rows.add(new HealthRow("Capture Privacy (FLAG_SECURE)",
                 CryonexConfig.hideFromCapture ? "ON" : "OFF",
                 CryonexConfig.hideFromCapture ? 1 : 2));

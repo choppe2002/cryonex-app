@@ -883,12 +883,13 @@ private:
                         mRealName = (devName[0] != '\0') ? devName : "sec_touchscreen";
 
                         struct input_id devId{};
-                        if (ioctl(fd, EVIOCGID, &devId) == 0) {
-                            mRealId = devId;
-                            mHasRealId = true;
-                        } else {
-                            mHasRealId = false;
+                        bool gotId = (ioctl(fd, EVIOCGID, &devId) == 0);
+                        if (gotId && devId.bustype == BUS_VIRTUAL) {
+                            close(fd);
+                            continue;
                         }
+                        mRealId = devId;
+                        mHasRealId = gotId;
 
                         char physBuf[128]{};
                         if (ioctl(fd, EVIOCGPHYS(sizeof(physBuf) - 1), physBuf) > 0) {
@@ -1214,6 +1215,11 @@ private:
                     (ev.code == ABS_MT_TOUCH_MAJOR && mHasTouchMajor) ||
                     (ev.code == ABS_MT_WIDTH_MAJOR && mHasWidthMajor) ||
                     (ev.code == ABS_MT_PRESSURE && mHasPressure)) {
+                    if (ev.code == ABS_MT_TOUCH_MAJOR && ev.value > 0) {
+                        mLastPhysMajor = ev.value;
+                    } else if (ev.code == ABS_MT_PRESSURE && ev.value > 0) {
+                        mLastPhysPressure = ev.value;
+                    }
                     if (mLastEmittedSlot != outS) {
                         EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, outS);
                         mLastEmittedSlot = outS;
@@ -1377,12 +1383,10 @@ private:
             EmitRaw(mUinputFd, EV_ABS, ABS_MT_POSITION_X, px);
             EmitRaw(mUinputFd, EV_ABS, ABS_MT_POSITION_Y, py);
             if (mHasTouchMajor) {
-                int maj = 10 + static_cast<int>(RandUnit() * 6.0f);
-                EmitRaw(mUinputFd, EV_ABS, ABS_MT_TOUCH_MAJOR, std::clamp(maj, mAbsTouchMajor.minimum, mAbsTouchMajor.maximum));
+                EmitRaw(mUinputFd, EV_ABS, ABS_MT_TOUCH_MAJOR, SampleNaturalTouchMajor());
             }
             if (mHasPressure) {
-                int prs = 36 + static_cast<int>(RandUnit() * 14.0f);
-                EmitRaw(mUinputFd, EV_ABS, ABS_MT_PRESSURE, std::clamp(prs, mAbsPressure.minimum, mAbsPressure.maximum));
+                EmitRaw(mUinputFd, EV_ABS, ABS_MT_PRESSURE, SampleNaturalPressure());
             }
             mVirtDown = true;
             if (!mLastBtnTouch) {
@@ -1397,6 +1401,8 @@ private:
             EmitRaw(mRealFd, EV_ABS, ABS_MT_TRACKING_ID, mVirtTrackId);
             EmitRaw(mRealFd, EV_ABS, ABS_MT_POSITION_X, px);
             EmitRaw(mRealFd, EV_ABS, ABS_MT_POSITION_Y, py);
+            if (mHasTouchMajor) EmitRaw(mRealFd, EV_ABS, ABS_MT_TOUCH_MAJOR, SampleNaturalTouchMajor());
+            if (mHasPressure)   EmitRaw(mRealFd, EV_ABS, ABS_MT_PRESSURE, SampleNaturalPressure());
             EmitRaw(mRealFd, EV_KEY, BTN_TOUCH, 1);
             EmitRaw(mRealFd, EV_KEY, BTN_TOOL_FINGER, 1);
             EmitRaw(mRealFd, EV_SYN, SYN_REPORT, 0);
@@ -1456,12 +1462,10 @@ private:
             EmitRaw(mUinputFd, EV_ABS, ABS_MT_POSITION_X, px);
             EmitRaw(mUinputFd, EV_ABS, ABS_MT_POSITION_Y, py);
             if (mHasTouchMajor) {
-                int maj = 10 + static_cast<int>(RandUnit() * 6.0f);
-                EmitRaw(mUinputFd, EV_ABS, ABS_MT_TOUCH_MAJOR, std::clamp(maj, mAbsTouchMajor.minimum, mAbsTouchMajor.maximum));
+                EmitRaw(mUinputFd, EV_ABS, ABS_MT_TOUCH_MAJOR, SampleNaturalTouchMajor());
             }
             if (mHasPressure) {
-                int prs = 36 + static_cast<int>(RandUnit() * 14.0f);
-                EmitRaw(mUinputFd, EV_ABS, ABS_MT_PRESSURE, std::clamp(prs, mAbsPressure.minimum, mAbsPressure.maximum));
+                EmitRaw(mUinputFd, EV_ABS, ABS_MT_PRESSURE, SampleNaturalPressure());
             }
             mVirtDown = true;
             if (!mLastBtnTouch) {
@@ -1476,6 +1480,8 @@ private:
             EmitRaw(mRealFd, EV_ABS, ABS_MT_TRACKING_ID, mVirtTrackId);
             EmitRaw(mRealFd, EV_ABS, ABS_MT_POSITION_X, px);
             EmitRaw(mRealFd, EV_ABS, ABS_MT_POSITION_Y, py);
+            if (mHasTouchMajor) EmitRaw(mRealFd, EV_ABS, ABS_MT_TOUCH_MAJOR, SampleNaturalTouchMajor());
+            if (mHasPressure)   EmitRaw(mRealFd, EV_ABS, ABS_MT_PRESSURE, SampleNaturalPressure());
             EmitRaw(mRealFd, EV_KEY, BTN_TOUCH, 1);
             EmitRaw(mRealFd, EV_KEY, BTN_TOOL_FINGER, 1);
             EmitRaw(mRealFd, EV_SYN, SYN_REPORT, 0);
@@ -1500,20 +1506,18 @@ private:
             EmitRaw(mUinputFd, EV_ABS, ABS_MT_POSITION_X, px);
             EmitRaw(mUinputFd, EV_ABS, ABS_MT_POSITION_Y, py);
             if (mHasTouchMajor) {
-                int maj = 10 + static_cast<int>(RandUnit() * 6.0f);
-                EmitRaw(mUinputFd, EV_ABS, ABS_MT_TOUCH_MAJOR,
-                        std::clamp(maj, mAbsTouchMajor.minimum, mAbsTouchMajor.maximum));
+                EmitRaw(mUinputFd, EV_ABS, ABS_MT_TOUCH_MAJOR, SampleNaturalTouchMajor());
             }
             if (mHasPressure) {
-                int prs = 36 + static_cast<int>(RandUnit() * 14.0f);
-                EmitRaw(mUinputFd, EV_ABS, ABS_MT_PRESSURE,
-                        std::clamp(prs, mAbsPressure.minimum, mAbsPressure.maximum));
+                EmitRaw(mUinputFd, EV_ABS, ABS_MT_PRESSURE, SampleNaturalPressure());
             }
             EmitRaw(mUinputFd, EV_SYN, SYN_REPORT, 0);
         } else if (mBackend == BACKEND_EVDEV && mRealFd >= 0) {
             EmitRaw(mRealFd, EV_ABS, ABS_MT_SLOT, mEvdevSlot);
             EmitRaw(mRealFd, EV_ABS, ABS_MT_POSITION_X, px);
             EmitRaw(mRealFd, EV_ABS, ABS_MT_POSITION_Y, py);
+            if (mHasTouchMajor) EmitRaw(mRealFd, EV_ABS, ABS_MT_TOUCH_MAJOR, SampleNaturalTouchMajor());
+            if (mHasPressure)   EmitRaw(mRealFd, EV_ABS, ABS_MT_PRESSURE, SampleNaturalPressure());
             EmitRaw(mRealFd, EV_SYN, SYN_REPORT, 0);
         }
     }
@@ -1534,6 +1538,22 @@ private:
         (void)n;
     }
 
+    int SampleNaturalTouchMajor() {
+        int32_t span = std::max<int32_t>(1, mAbsTouchMajor.maximum - mAbsTouchMajor.minimum);
+        int32_t fallback = mAbsTouchMajor.minimum + std::clamp<int32_t>(span / 5, 4, 28);
+        int32_t center = (mLastPhysMajor > 0) ? mLastPhysMajor : fallback;
+        int32_t delta = static_cast<int32_t>(std::lround((RandUnit() - 0.5f) * 4.0f));
+        return std::clamp(center + delta, mAbsTouchMajor.minimum, mAbsTouchMajor.maximum);
+    }
+
+    int SampleNaturalPressure() {
+        int32_t span = std::max<int32_t>(1, mAbsPressure.maximum - mAbsPressure.minimum);
+        int32_t fallback = mAbsPressure.minimum + std::clamp<int32_t>(span / 3, 12, 54);
+        int32_t center = (mLastPhysPressure > 0) ? mLastPhysPressure : fallback;
+        int32_t delta = static_cast<int32_t>(std::lround((RandUnit() - 0.5f) * 8.0f));
+        return std::clamp(center + delta, mAbsPressure.minimum, mAbsPressure.maximum);
+    }
+
     int mRealFd = -1;
     int mUinputFd = -1;
     uint8_t mBackend = BACKEND_NONE;
@@ -1543,6 +1563,8 @@ private:
     std::string mRealPhys;
     struct input_id mRealId{};
     bool mHasRealId = false;
+    int32_t mLastPhysMajor = -1;
+    int32_t mLastPhysPressure = -1;
 
     struct input_absinfo mAbsX{};
     struct input_absinfo mAbsY{};
