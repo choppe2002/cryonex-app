@@ -1100,8 +1100,8 @@ static float ComputeSmartRecoilDegPerTick(const char* wpnName, float shootInterv
         return 0.0f;
     }
 
-    // 1. Per-weapon base vertical climb in degrees per 20ms tick
-    float baseDeg = 0.145f; // Default 5.56 AR baseline
+    // 1. Per-weapon base vertical climb in degrees per 20ms tick (empirically calibrated to live PUBG v4.7.0)
+    float baseDeg = 0.365f; // Default 5.56 AR baseline (M416 standing ~18 deg/s)
     if (wpnName && wpnName[0] != '\0') {
         std::string w = ToLowerAscii(wpnName);
         // Zero continuous spray pull for bolt-action snipers, shotguns & crossbow
@@ -1113,52 +1113,54 @@ static float ComputeSmartRecoilDegPerTick(const char* wpnName, float shootInterv
             w.find("crossbow") != std::string::npos) {
             return 0.0f;
         }
-        if (w.find("mk14") != std::string::npos) baseDeg = 0.270f;
-        else if (w.find("m762") != std::string::npos || w.find("beryl") != std::string::npos) baseDeg = 0.245f;
-        else if (w.find("groza") != std::string::npos) baseDeg = 0.225f;
-        else if (w.find("akm") != std::string::npos) baseDeg = 0.215f;
-        else if (w.find("mg3") != std::string::npos) baseDeg = 0.210f;
-        else if (w.find("ace32") != std::string::npos || w.find("honey") != std::string::npos) baseDeg = 0.195f;
-        else if (w.find("slr") != std::string::npos || w.find("sks") != std::string::npos) baseDeg = 0.185f;
-        else if (w.find("mk47") != std::string::npos || w.find("mutant") != std::string::npos) baseDeg = 0.175f;
-        else if (w.find("famas") != std::string::npos) baseDeg = 0.170f;
-        else if (w.find("m249") != std::string::npos || w.find("dp28") != std::string::npos || w.find("dp-28") != std::string::npos) baseDeg = 0.160f;
-        else if (w.find("m416") != std::string::npos) baseDeg = 0.150f;
+        if (w.find("mk14") != std::string::npos) baseDeg = 0.560f;
+        else if (w.find("m762") != std::string::npos || w.find("beryl") != std::string::npos) baseDeg = 0.520f;
+        else if (w.find("groza") != std::string::npos) baseDeg = 0.485f;
+        else if (w.find("akm") != std::string::npos) baseDeg = 0.470f;
+        else if (w.find("mg3") != std::string::npos) baseDeg = 0.460f;
+        else if (w.find("ace32") != std::string::npos || w.find("honey") != std::string::npos) baseDeg = 0.430f;
+        else if (w.find("slr") != std::string::npos || w.find("sks") != std::string::npos) baseDeg = 0.415f;
+        else if (w.find("mk47") != std::string::npos || w.find("mutant") != std::string::npos) baseDeg = 0.400f;
+        else if (w.find("famas") != std::string::npos) baseDeg = 0.390f;
+        else if (w.find("m249") != std::string::npos || w.find("dp28") != std::string::npos || w.find("dp-28") != std::string::npos) baseDeg = 0.380f;
+        else if (w.find("m416") != std::string::npos) baseDeg = 0.365f;
         else if (w.find("scar") != std::string::npos || w.find("aug") != std::string::npos ||
                  w.find("qbz") != std::string::npos || w.find("g36") != std::string::npos ||
-                 w.find("m16") != std::string::npos) baseDeg = 0.142f;
+                 w.find("m16") != std::string::npos) baseDeg = 0.345f;
         else if (w.find("tommy") != std::string::npos || w.find("thompson") != std::string::npos ||
-                 w.find("p90") != std::string::npos) baseDeg = 0.120f;
+                 w.find("p90") != std::string::npos) baseDeg = 0.285f;
         else if (w.find("vector") != std::string::npos || w.find("uzi") != std::string::npos ||
                  w.find("mini14") != std::string::npos || w.find("qbu") != std::string::npos ||
-                 w.find("mk12") != std::string::npos) baseDeg = 0.105f;
+                 w.find("mk12") != std::string::npos) baseDeg = 0.245f;
         else if (w.find("ump") != std::string::npos || w.find("bizon") != std::string::npos ||
                  w.find("pp-19") != std::string::npos || w.find("mp5") != std::string::npos ||
-                 w.find("vss") != std::string::npos) baseDeg = 0.088f;
+                 w.find("vss") != std::string::npos) baseDeg = 0.205f;
     }
 
-    // 2. Live attachment factor (compensator + vertical/half grip + stock)
-    float attMult = (accVRecoilFactor >= 0.45f && accVRecoilFactor <= 1.25f) ? accVRecoilFactor : 1.0f;
+    // 2. Live attachment factor (compensator + vertical/half grip + stock), bounded so heavy kits stay crisp
+    float attMult = (accVRecoilFactor >= 0.45f && accVRecoilFactor <= 1.25f)
+        ? std::clamp(accVRecoilFactor, 0.65f, 1.15f)
+        : 1.0f;
 
     // 3. Stance / vehicle factor
     float stanceMult = 1.0f;
     if (inVehicle) {
         stanceMult = 1.18f;
     } else if (localPose == 2) { // Prone
-        stanceMult = 0.58f;
+        stanceMult = 0.55f;
     } else if (localPose == 1) { // Crouch
-        stanceMult = 0.78f;
+        stanceMult = 0.76f;
     }
 
     // 4. Scope bracket factor (hipfire needs gentler pull; 3x/4x/6x need stronger vertical pin)
     int scopeIdx = TouchAim::ClassifyScopeBracket(povFov, isAds);
     static constexpr float kScopeMult[7] = {
-        0.62f, // 0: Hipfire
+        0.60f, // 0: Hipfire
         0.95f, // 1: Red Dot / Holo / Iron
         1.02f, // 2: 2x
         1.08f, // 3: 3x
         1.14f, // 4: 4x
-        1.18f, // 5: 6x
+        1.20f, // 5: 6x
         1.12f  // 6: 8x / 15x
     };
     float scopeMult = kScopeMult[std::clamp(scopeIdx, 0, 6)];
@@ -1167,16 +1169,16 @@ static float ComputeSmartRecoilDegPerTick(const char* wpnName, float shootInterv
     float distMult = 1.0f;
     if (enemyDistM > 0.5f) {
         if (enemyDistM < 25.0f) {
-            distMult = 0.80f + (enemyDistM / 25.0f) * 0.20f; // 0.80 .. 1.00
+            distMult = 0.78f + (enemyDistM / 25.0f) * 0.22f; // 0.78 .. 1.00
         } else if (enemyDistM > 80.0f) {
-            distMult = 1.0f + std::clamp((enemyDistM - 80.0f) / 170.0f, 0.0f, 1.0f) * 0.22f; // 1.00 .. 1.22
+            distMult = 1.0f + std::clamp((enemyDistM - 80.0f) / 170.0f, 0.0f, 1.0f) * 0.24f; // 1.00 .. 1.24
         }
     }
 
-    // 6. User trim slider: 0 ("Auto") = 1.00x, +1..+30 = +4.5% per step
-    float trimMult = 1.0f + userSlider * 0.045f;
+    // 6. User trim slider: 0 ("Auto") = 1.00x, +1..+30 = +4.0% per step
+    float trimMult = 1.0f + userSlider * 0.040f;
 
-    return std::clamp(baseDeg * attMult * stanceMult * scopeMult * distMult * trimMult, 0.0f, 0.75f);
+    return std::clamp(baseDeg * attMult * stanceMult * scopeMult * distMult * trimMult, 0.0f, 1.15f);
 }
 
 static bool IsBoxEmpty(pid_t pid, uintptr_t boxAddr) {

@@ -549,17 +549,18 @@ public:
         float rawYawDeg  = std::atan2(errX, projScale) * kRad2Deg;
         float rawDownDeg = std::atan2(errY, projScale) * kRad2Deg; // > 0 when target is below crosshair (recoil kicked UP)
 
-        // Oscillation / orbiting detector: if sign flips rapidly on X or Y, immediately damp learned gain
+        // Oscillation / orbiting detector: if sign flips rapidly on X or Y, immediately damp learned gain.
+        // Never count Y sign flips while firing (vertical recoil kick across target is NOT gain instability!).
         if (mHasPrevErr) {
             mOscWindowTicks++;
             if (errX * mPrevErrX < 0.0f && std::fabs(errX - mPrevErrX) > 3.5f) mOscFlipCountX++;
-            if (errY * mPrevErrY < 0.0f && std::fabs(errY - mPrevErrY) > 3.5f) mOscFlipCountY++;
+            if (!isFiring && errY * mPrevErrY < 0.0f && std::fabs(errY - mPrevErrY) > 3.5f) mOscFlipCountY++;
             if (mOscWindowTicks >= 7) {
                 if (mOscFlipCountX >= 2) {
                     mScopePxPerDegX[scopeIdx] = std::max(priorPxPerDegX * 0.20f, mScopePxPerDegX[scopeIdx] * 0.74f);
                 }
-                if (mOscFlipCountY >= 2) {
-                    mScopePxPerDegY[scopeIdx] = std::max(priorPxPerDegY * 0.20f, mScopePxPerDegY[scopeIdx] * 0.74f);
+                if (!isFiring && mOscFlipCountY >= 2) {
+                    mScopePxPerDegY[scopeIdx] = std::max(priorPxPerDegY * 0.25f, mScopePxPerDegY[scopeIdx] * 0.74f);
                 }
                 mOscFlipCountX = 0;
                 mOscFlipCountY = 0;
@@ -579,29 +580,31 @@ public:
         if (errDownDeg * rawDownDeg < 0.0f) errDownDeg = 0.0f;
 
         float pxPerDegX = mScopePxPerDegX[scopeIdx];
-        float pxPerDegY = mScopePxPerDegY[scopeIdx];
+        float pxPerDegY = isFiring
+            ? std::max(mScopePxPerDegY[scopeIdx], priorPxPerDegY * 0.72f)
+            : mScopePxPerDegY[scopeIdx];
 
-        // Smart Recoil Control: weapon + attachments + stance + scope + enemy distance + live spray integral
-        float baseRecoilDeg = std::clamp(smartBaseRecoilDeg, 0.0f, 0.85f);
+        // Smart Recoil Control: weapon + attachments + stance + scope + enemy distance + fast closed-loop spray integral
+        float baseRecoilDeg = std::clamp(smartBaseRecoilDeg, 0.0f, 1.15f);
         bool allowAutoRecoil = isFiring && (baseRecoilDeg > 0.001f);
         if (allowAutoRecoil) {
-            float maxSprayCap = std::clamp(std::max(0.32f, baseRecoilDeg * 2.2f), 0.30f, 0.85f);
-            float alignGateDeg = (scopeIdx >= 4) ? 2.2f : 3.8f;
+            float maxSprayCap = std::clamp(std::max(0.45f, baseRecoilDeg * 1.35f), 0.45f, 0.95f);
+            float alignGateDeg = (scopeIdx >= 4) ? 3.5f : 5.0f;
             if (std::fabs(rawYawDeg) < alignGateDeg) {
-                if (rawDownDeg > 0.04f) {
-                    mSprayIntDegY = std::clamp(mSprayIntDegY + rawDownDeg * 0.075f, 0.0f, maxSprayCap);
-                } else if (rawDownDeg < -0.04f) {
-                    mSprayIntDegY = std::max(0.0f, mSprayIntDegY + rawDownDeg * 0.30f);
+                if (rawDownDeg > 0.03f) {
+                    mSprayIntDegY = std::clamp(mSprayIntDegY + rawDownDeg * 0.16f, 0.0f, maxSprayCap);
+                } else if (rawDownDeg < -0.03f) {
+                    mSprayIntDegY = std::max(0.0f, mSprayIntDegY + rawDownDeg * 0.42f);
                 }
             } else {
-                mSprayIntDegY *= 0.85f;
+                mSprayIntDegY *= 0.88f;
             }
         } else {
             mSprayIntDegY *= 0.25f;
             if (mSprayIntDegY < 0.004f) mSprayIntDegY = 0.0f;
         }
 
-        float totalRecoilDeg = allowAutoRecoil ? (baseRecoilDeg + mSprayIntDegY) : 0.0f;
+        float totalRecoilDeg = allowAutoRecoil ? std::clamp(baseRecoilDeg + mSprayIntDegY, 0.0f, 1.45f) : 0.0f;
 
         float ffYawDeg   = std::clamp(feedYawDegPerTick, -3.0f, 3.0f);
         float ffPitchDeg = std::clamp(feedPitchDegPerTick, -1.5f, 1.5f);
@@ -622,8 +625,8 @@ public:
         float smooth = static_cast<float>(std::clamp<int>(cfg.smoothness, 1, 20));
         float baseGain = (scopeIdx == 0) ? 0.28f : ((scopeIdx >= 4) ? 0.44f : 0.40f);
         float stepFactor = baseGain / (1.0f + (smooth - 1.0f) * 0.24f);
-        float stepFactorY = (allowAutoRecoil && rawDownDeg > 0.05f && std::fabs(rawYawDeg) < 4.0f)
-                ? std::clamp(std::max(stepFactor, 0.28f), 0.07f, 0.46f)
+        float stepFactorY = (allowAutoRecoil && rawDownDeg > 0.04f && std::fabs(rawYawDeg) < 5.0f)
+                ? std::clamp(std::max(stepFactor, 0.38f), 0.12f, 0.55f)
                 : stepFactor;
 
         float modX = 0.96f + RandUnit() * 0.08f;
@@ -654,9 +657,9 @@ public:
         float desiredDx = cmdYawDeg * pxPerDegX + mSubPxAccX;
         float desiredDy = (cmdDownDeg + totalRecoilDeg) * pxPerDegY + mSubPxAccY;
 
-        float maxStepPx = (scopeIdx >= 4) ? (isFiring ? 64.0f : 54.0f)
-                        : (scopeIdx >= 1) ? (isFiring ? 48.0f : 40.0f)
-                                          : (isFiring ? 30.0f : 24.0f);
+        float maxStepPx = (scopeIdx >= 4) ? (isFiring ? 76.0f : 56.0f)
+                        : (scopeIdx >= 1) ? (isFiring ? 58.0f : 42.0f)
+                                          : (isFiring ? 34.0f : 24.0f);
         float stepMag = std::hypot(desiredDx, desiredDy);
         if (stepMag > maxStepPx) {
             float s = maxStepPx / stepMag;
@@ -683,7 +686,7 @@ public:
 
         if (!mVirtDown) {
             float startX = ax + (RandUnit() - 0.5f) * 10.0f;
-            float startY = ay + (isFiring ? (-0.25f * maxRad) : 0.0f) + (RandUnit() - 0.5f) * 8.0f;
+            float startY = ay + (isFiring ? (-0.68f * maxRad) : 0.0f) + (RandUnit() - 0.5f) * 8.0f;
             startX = std::clamp(startX, 36.0f, std::max(37.0f, screenW - 36.0f));
             startY = std::clamp(startY, 36.0f, std::max(37.0f, screenH - 36.0f));
             TouchDownScreen(startX, startY, screenW, screenH, cfg.displayRot);
@@ -701,7 +704,7 @@ public:
             float savedIntY = mSprayIntDegY;
             Release();
             mSprayIntDegY = savedIntY;
-            mReanchorPauseTicks = 1;
+            mReanchorPauseTicks = isFiring ? 0 : 1;
             return;
         }
 

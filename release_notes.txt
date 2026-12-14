@@ -1,4 +1,3 @@
-Fixed 4x/6x/8x/15x scope ESP vanish & frozen aim lock (FOV range 3..165 deg, scoped bone range 380m & zoom box span preservation)
-Fixed hipfire aim circling & scoped aim tracking (per-scope closed-loop gain learning, real camera-velocity damping & sub-pixel accumulator)
-Fixed vehicle velocity lead (live PhysX VehicleMovement velocity, 2-step ballistic intercept, drive-by relative velocity & fresh-bone guard)
-Added Smart Recoil Control scaling automatically by weapon, live attachments, stance, active scope & enemy distance (0 pull on bolt-actions)
+Calibrated Smart Recoil to live 3x/6x spray curves (holds M416/7.62 sprays flat at Auto without climbing)
+Fixed mid-spray vertical gain collapse (oscillation damper no longer slashes Y gain on recoil bounce while firing)
+Maximized continuous downward spray travel (starts drag near top of touch zone + faster re-anchor & 76px/tick 6x cap)
