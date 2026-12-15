@@ -91,7 +91,16 @@ std::atomic<uint64_t> gFrameSeq{0};
 
 // Interned jstring cache (UI thread only during DrawESP) — eliminates thousands of per-second NewStringUTF allocations
 std::unordered_map<std::string, jstring> gStringCache;
-static constexpr size_t MAX_CACHED_JSTRINGS = 256;
+static constexpr size_t MAX_CACHED_JSTRINGS = 512;
+
+void TrimInternedStringCache(JNIEnv* env) {
+    if (gStringCache.size() >= MAX_CACHED_JSTRINGS) {
+        for (auto& kv : gStringCache) {
+            if (kv.second) env->DeleteGlobalRef(kv.second);
+        }
+        gStringCache.clear();
+    }
+}
 
 jstring GetInternedJString(JNIEnv* env, const char* s) {
     if (!s) s = "";
@@ -102,12 +111,6 @@ jstring GetInternedJString(JNIEnv* env, const char* s) {
     if (!local) {
         if (env->ExceptionCheck()) env->ExceptionClear();
         return nullptr;
-    }
-    if (gStringCache.size() >= MAX_CACHED_JSTRINGS) {
-        for (auto& kv : gStringCache) {
-            if (kv.second) env->DeleteGlobalRef(kv.second);
-        }
-        gStringCache.clear();
     }
     jstring glob = static_cast<jstring>(env->NewGlobalRef(local));
     env->DeleteLocalRef(local);
@@ -468,6 +471,7 @@ void EnsureJni(JNIEnv* env, jobject espView) {
 void DrawESP(JNIEnv* env, jobject espView, jobject canvas) {
     if (!IsNativeAuthValid()) return;
     EnsureJni(env, espView);
+    TrimInternedStringCache(env);
     int screenW = gJni.getWidth ? env->CallIntMethod(espView, gJni.getWidth) : 0;
     int screenH = gJni.getHeight ? env->CallIntMethod(espView, gJni.getHeight) : 0;
     if (screenW <= 0 || screenH <= 0) return;

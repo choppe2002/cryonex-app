@@ -1337,7 +1337,11 @@ static void ScannerThread() {
     std::unordered_map<uintptr_t, std::string> classNameCache;
     std::unordered_set<uintptr_t> ignoredActors;
     std::vector<uintptr_t> prevGObj;
-    std::unordered_map<uintptr_t, ClassMeta> gobjTracked;
+    struct TrackedGObj {
+        ClassMeta meta{};
+        uintptr_t cls = 0;
+    };
+    std::unordered_map<uintptr_t, TrackedGObj> gobjTracked;
     std::vector<uint8_t> gobjChunkBuf(2048 * 24);
     std::vector<uintptr_t> levelList;
     std::vector<uintptr_t> tmpLvls;
@@ -1521,8 +1525,9 @@ static void ScannerThread() {
         bool doClassDump = (gEnableDebugLog && scanTick >= 4 && movedFarFromDump);
         scanTick++;
 
-        // Periodically expire ignoredActors (~10s) so UE4 recycled heap addresses NEVER permanently hide newly spawned actors!
-        if ((scanTick % 45) == 0 || ignoredActors.size() > 45000) {
+        // Periodically expire ignoredActors (~30s) so UE4 recycled heap addresses never hide newly spawned actors
+        // without stalling Erangel sub-level scans every few seconds
+        if ((scanTick % 120) == 0 || ignoredActors.size() > 60000) {
             ignoredActors.clear();
         }
 
@@ -1778,8 +1783,9 @@ static void ScannerThread() {
             }
         }
 
-        // 2. Incremental Differential GObjects Scanner (throttled to every 5th cycle ~2.2s to eliminate mmap_lock ping spikes)
-        bool doGObjScan = (scanTick <= 2) || ((scanTick % 5) == 0);
+        // 2. Incremental Differential GObjects Scanner (heavy 270k table diff throttled to every 8th cycle ~1.8s,
+        // while already-tracked GObjects actors are emitted on EVERY cycle so battleground enemies NEVER blink!)
+        bool doGObjScan = (scanTick <= 2) || ((scanTick % 8) == 0);
         if (gNames && doGObjScan) {
             uintptr_t gObjPtr = 0;
             int32_t gObjNum = 0;
@@ -1836,19 +1842,37 @@ static void ScannerThread() {
                                 std::string oNm = GetFName(pid, gNames, objNameIdx);
                                 if (oNm.rfind("Default__", 0) == 0) continue;
                             }
-                            gobjTracked[obj] = it->second;
+                            gobjTracked[obj] = { it->second, cls };
                         }
                     }
                 }
-
-                for (const auto& kv : gobjTracked) {
-                    uintptr_t obj = kv.first;
-                    if (!seenActors.insert(obj).second) continue;
-                    uintptr_t cls = 0;
-                    if (doClassDump) Memory::Read(pid, obj + Offsets::UObjectClass, cls);
-                    processActor(obj, kv.second, cls);
-                }
             }
+        }
+
+        // Emit cached GObjects actors on EVERY scanner cycle (outside doGObjScan throttle) so post-parachute
+        // streamed enemies, vehicles, grenades, and loot are never wiped out between differential GObjects sweeps!
+        for (auto it = gobjTracked.begin(); it != gobjTracked.end(); ) {
+            uintptr_t obj = it->first;
+            const TrackedGObj& entry = it->second;
+            if (!wantItems && (entry.meta.kind == ActorKind::PICKUP ||
+                               entry.meta.kind == ActorKind::BOX ||
+                               entry.meta.kind == ActorKind::BATCH_PICKUP)) {
+                ++it;
+                continue;
+            }
+            if (!wantVehicles && entry.meta.kind == ActorKind::VEHICLE) {
+                ++it;
+                continue;
+            }
+            uintptr_t liveCls = 0;
+            if (!Memory::Read(pid, obj + Offsets::UObjectClass, liveCls) || liveCls != entry.cls) {
+                it = gobjTracked.erase(it);
+                continue;
+            }
+            if (seenActors.insert(obj).second) {
+                processActor(obj, entry.meta, liveCls);
+            }
+            ++it;
         }
 
         if (doClassDump && !dumpCounts.empty()) {
@@ -1900,7 +1924,7 @@ static void ScannerThread() {
             gState.status = gState.activeCam ? Proto::STATUS_OK : Proto::STATUS_VMATRIX_INVALID;
         }
 
-        SleepJitteredUs(450000, 15);
+        SleepJitteredUs(220000, 15);
     }
 }
 
@@ -2773,7 +2797,7 @@ int main(int argc, char** argv) {
             for (const auto& kv : trackMap) {
                 if (!kv.second.seenThisFrame) missedActors.push_back(kv.first);
             }
-            int maxMissFrames = antiFlickerEnabled ? 34 : 6;
+            int maxMissFrames = antiFlickerEnabled ? 90 : 15;
             int maxInvalidStreak = antiFlickerEnabled ? 16 : 5;
             for (uintptr_t actor : missedActors) {
                 auto it = trackMap.find(actor);

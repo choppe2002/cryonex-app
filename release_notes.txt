@@ -1,3 +1,3 @@
-Cryonex v1.9.4: Hardened sticky target lock against 2-enemy aim switching mid-spray (500ms hold window + 160ms switch cooldown)
-Fixed OffsetDumper --pkg priority so built-in verified Global GEngine (0x0FC70A70) is preferred over .data alias (0x0E65A530) and aligned anti-flicker invalidStreak tolerance
-Fixed RootIptablesFirewall.reattachOrRefresh + RootShieldToolkit health check to auto-restore RootDnsProxy (nat:15353), Hosts Sinkhole, and Kernel Firewall status after process restarts
+Cryonex v1.9.5: Fixed post-parachute battleground ESP blinking by emitting cached GObjects tracked actors on every ScannerThread cycle (outside the 270k differential scan throttle) with live UObjectClass validation and Fight Mode skip
+Tightened active ScannerThread cadence (220ms) and raised anti-flicker missFrames tolerance (34 -> 90 ticks) + ignoredActors expiry interval so streamed Erangel sub-level enemies never blink out
+Moved JNI interned jstring cache eviction to frame start (512 cap) so player name GlobalRefs cannot be freed mid-frame before DrawPlayer
