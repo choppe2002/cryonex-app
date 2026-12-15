@@ -230,10 +230,12 @@ public final class RootIptablesFirewall {
     }
 
     private static String buildNatDnsApplySnippet(int uid) {
+        String redir = "iptables -t nat -A " + DNS_CHAIN + " -p udp --dport 53 -j REDIRECT --to-ports "
+                + RootDnsProxy.LISTEN_PORT + " 2>/dev/null || iptables -t nat -A " + DNS_CHAIN
+                + " -p udp --dport 53 -j DNAT --to-destination 127.0.0.1:" + RootDnsProxy.LISTEN_PORT + " 2>/dev/null";
         return buildNatDnsCleanupSnippet()
                 + "iptables -t nat -N " + DNS_CHAIN + " 2>/dev/null || iptables -t nat -F " + DNS_CHAIN + "; "
-                + "iptables -t nat -A " + DNS_CHAIN + " -p udp --dport 53 -j REDIRECT --to-ports "
-                + RootDnsProxy.LISTEN_PORT + " 2>/dev/null && "
+                + "(" + redir + ") && "
                 + "iptables -t nat -I OUTPUT 1 -m owner --uid-owner " + uid + " -j " + DNS_CHAIN
                 + " 2>/dev/null && echo CX_DNS_NAT_OK; ";
     }
@@ -638,11 +640,11 @@ public final class RootIptablesFirewall {
                 try { if (parts.length > 1) v6 = Integer.parseInt(parts[1].trim()); } catch (NumberFormatException ignored) {}
                 try { if (parts.length > 2) nat = Integer.parseInt(parts[2].trim()); } catch (NumberFormatException ignored) {}
                 boolean missingV6 = ipv6ChainSupported && (v6 == 0);
-                boolean missingNat = dnsNatActive && (nat == 0 || !RootDnsProxy.isRunning());
+                boolean missingNat = (dnsNatActive || nat > 0) && (nat == 0 || !RootDnsProxy.isRunning());
                 long nowMs = System.currentTimeMillis();
                 if ((v4 == 0 || missingV6 || missingNat) && (nowMs - lastReapplyMs.get() >= 15000L)
                         && isRunning.get() && watchdogCtx != null && !activePackage.isEmpty()) {
-                    // Android netd flushed IPv4, IPv6, or nat DNS OUTPUT on network handover — re-apply immediately!
+                    // Android netd flushed IPv4, IPv6, or nat DNS OUTPUT, or DNS proxy stopped — re-apply immediately!
                     watchdogReapplies.incrementAndGet();
                     applyInternal(watchdogCtx, activePackage, true);
                 }
@@ -660,7 +662,7 @@ public final class RootIptablesFirewall {
 
     /**
      * Re-attaches to an already-live CRYONEX_FW kernel chain after an OS process restart
-     * without flushing or zeroing live blocked/allowed counters, and refreshes stats.
+     * without flushing or zeroing live blocked/allowed counters, and restores RootDnsProxy if needed.
      */
     public static boolean reattachOrRefresh(Context ctx, String targetPkg) {
         boolean saw = refreshStatsInternal(true);
@@ -670,6 +672,43 @@ public final class RootIptablesFirewall {
                 if (activeUid <= 0 && ctx != null) {
                     activeUid = resolvePackageUid(ctx, targetPkg);
                 }
+            }
+            String probe = runSu(
+                    "V6=$(ip6tables -L " + CHAIN + " -n 2>/dev/null | grep -E -c '^Chain " + CHAIN + "'); "
+                    + "NAT=$(iptables -t nat -L OUTPUT -n 2>/dev/null | grep -c " + DNS_CHAIN + "); "
+                    + "QUIC=$(iptables -L " + CHAIN + " -n 2>/dev/null | grep -E -c 'udp dpt:443'); "
+                    + "IPV6DROP=$(ip6tables -L " + CHAIN + " -n 2>/dev/null | grep -E -c 'DROP'); "
+                    + "HOSTS=$(grep -Fq '" + HOSTS_BEGIN + "' /system/etc/hosts /data/adb/modules/cryonex_hosts/system/etc/hosts /data/adb/modules/hosts/system/etc/hosts 2>/dev/null && echo 1 || echo 0); "
+                    + "echo ${V6:-0}:${NAT:-0}:${QUIC:-0}:${IPV6DROP:-0}:${HOSTS:-0}");
+            String[] p = probe.trim().split(":");
+            int v6 = 0, nat = 0, quic = 0, ipv6Drop = 0, hosts = 0;
+            try { if (p.length > 0) v6 = Integer.parseInt(p[0].trim()); } catch (NumberFormatException ignored) {}
+            try { if (p.length > 1) nat = Integer.parseInt(p[1].trim()); } catch (NumberFormatException ignored) {}
+            try { if (p.length > 2) quic = Integer.parseInt(p[2].trim()); } catch (NumberFormatException ignored) {}
+            try { if (p.length > 3) ipv6Drop = Integer.parseInt(p[3].trim()); } catch (NumberFormatException ignored) {}
+            try { if (p.length > 4) hosts = Integer.parseInt(p[4].trim()); } catch (NumberFormatException ignored) {}
+
+            ipv6ChainSupported = (v6 > 0);
+            dotQuicGuardActive = (quic > 0);
+            ipv6LeakGuardActive = (v6 > 0 && ipv6Drop > 0);
+            hostsSinkholeActive = (hosts > 0);
+
+            if (nat > 0) {
+                if (!RootDnsProxy.isRunning() && ctx != null) {
+                    Context appCtx = ctx.getApplicationContext();
+                    CryonexConfig.load(appCtx);
+                    List<String> doms = ShieldRulesStore.loadBlockedDomains(appCtx);
+                    if (!doms.isEmpty()) {
+                        RootDnsProxy.start(doms, CryonexConfig.shieldBlockIpv6Leak);
+                    }
+                }
+                dnsNatActive = RootDnsProxy.isRunning();
+                if (!dnsNatActive) {
+                    // Never leave CRYONEX_DNS redirecting UID UDP/53 to a closed listener port
+                    runSu(buildNatDnsCleanupSnippet() + "true");
+                }
+            } else {
+                dnsNatActive = false;
             }
             isRunning.set(true);
             if (ctx != null) startWatchdog(ctx);

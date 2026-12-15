@@ -2175,6 +2175,7 @@ int main(int argc, char** argv) {
         bool visualAimEnabled = false;
         uintptr_t stickyActor = 0;
         int stickyMissTicks = 0;
+        int postLossSwitchCooldown = 0;
         int fireGraceTicks = 0;
         int recoilGraceTicks = 0;
         uint32_t lastAppliedCalibAck = 0;
@@ -2310,6 +2311,7 @@ int main(int argc, char** argv) {
                 gHasCamPos.store(false);
                 stickyActor = 0;
                 stickyMissTicks = 0;
+                postLossSwitchCooldown = 0;
                 if (!touchAim.IsCalibrating()) touchAim.Release();
             }
 
@@ -2772,11 +2774,12 @@ int main(int argc, char** argv) {
                 if (!kv.second.seenThisFrame) missedActors.push_back(kv.first);
             }
             int maxMissFrames = antiFlickerEnabled ? 34 : 6;
+            int maxInvalidStreak = antiFlickerEnabled ? 16 : 5;
             for (uintptr_t actor : missedActors) {
                 auto it = trackMap.find(actor);
                 if (it == trackMap.end()) continue;
                 it->second.missFrames++;
-                if (it->second.missFrames > maxMissFrames || it->second.invalidStreak >= 5) {
+                if (it->second.missFrames > maxMissFrames || it->second.invalidStreak >= maxInvalidStreak) {
                     trackMap.erase(it);
                     continue;
                 }
@@ -2792,7 +2795,7 @@ int main(int argc, char** argv) {
                     it = trackMap.erase(it);
                     continue;
                 }
-                if (tr.invalidStreak >= 5) {
+                if (tr.invalidStreak >= maxInvalidStreak) {
                     it = trackMap.erase(it);
                     continue;
                 }
@@ -3364,17 +3367,19 @@ int main(int argc, char** argv) {
             float lockedAimY = screenH * 0.5f;
             bool holdExistingLock = false;
 
+            if (postLossSwitchCooldown > 0) postLossSwitchCooldown--;
             if (visualAimEnabled || touchCfg.enabled != 0) {
                 float cx = screenW * 0.5f;
                 float cy = screenH * 0.5f;
                 float maxFov = std::clamp(touchCfg.fovRadius, 40.0f, 400.0f);
                 float maxFovSq = maxFov * maxFov;
-                float stickyFov = trigOk ? std::max(maxFov * 2.4f, 380.0f) : maxFov;
+                bool activeFightHold = trigOk || ((firingNow || recoilGraceTicks > 0) && stickyActor != 0);
+                float stickyFov = activeFightHold ? std::max(maxFov * 2.6f, 460.0f) : maxFov;
                 float stickyFovSq = stickyFov * stickyFov;
                 float maxDistM = static_cast<float>(std::clamp<int32_t>(touchCfg.maxDist, 50, 450));
 
-                // 1. Strictly hold onto existing sticky target while trigger is active (zero mid-spray jumping!)
-                if (stickyActor != 0 && trigOk) {
+                // 1. Strictly hold onto existing sticky target while fighting (eliminates 2-enemy ping-pong snapping!)
+                if (stickyActor != 0 && activeFightHold) {
                     bool targetTerminated = false;
                     for (uint32_t i = 0; i < pkt.playerCount; ++i) {
                         if (pktActorAddrs[i] != stickyActor) continue;
@@ -3399,26 +3404,31 @@ int main(int argc, char** argv) {
                         if (d2Check <= stickyFovSq) {
                             lockedIdx = static_cast<int>(i);
                             stickyMissTicks = 0;
+                            postLossSwitchCooldown = 0;
                             lockedAimX = hasLeadPt ? pl.leadX : tx;
                             lockedAimY = hasLeadPt ? pl.leadY : ty;
                         }
                         break;
                     }
-                    // If target briefly glitched or stepped past radius while firing, hold lock for 160ms instead of snapping to another enemy!
-                    if (lockedIdx < 0 && !targetTerminated && firingNow && stickyMissTicks < 8) {
+                    // Hold lock for up to ~500ms across ESP/recoil glitches instead of jumping to a second enemy!
+                    if (lockedIdx < 0 && !targetTerminated && (firingNow || recoilGraceTicks > 0 || trigOk) && stickyMissTicks < 25) {
                         stickyMissTicks++;
                         holdExistingLock = true;
                     } else if (lockedIdx < 0) {
+                        if (!targetTerminated && (firingNow || recoilGraceTicks > 0)) {
+                            postLossSwitchCooldown = 8; // 160ms guard against snapping straight to another enemy mid-spray
+                        }
                         stickyActor = 0;
                         stickyMissTicks = 0;
                     }
-                } else if (!trigOk) {
+                } else if (!activeFightHold) {
                     stickyActor = 0;
                     stickyMissTicks = 0;
+                    postLossSwitchCooldown = 0;
                 }
 
-                // 2. Otherwise acquire best target inside FOV (only when not holding a brief mid-spray grace)
-                if (lockedIdx < 0 && !holdExistingLock) {
+                // 2. Otherwise acquire best target inside FOV (only when not holding or cooling down after unexpected lock drop)
+                if (lockedIdx < 0 && !holdExistingLock && postLossSwitchCooldown == 0) {
                     float bestScore = 1e30f;
                     for (uint32_t i = 0; i < pkt.playerCount; ++i) {
                         const auto& pl = pkt.players[i];
@@ -3469,6 +3479,7 @@ int main(int argc, char** argv) {
             } else {
                 stickyActor = 0;
                 stickyMissTicks = 0;
+                postLossSwitchCooldown = 0;
             }
 
             // --- Calibrated Touch Proxy Execution & Closed-Loop Auto-Calibration ---

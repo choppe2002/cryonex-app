@@ -276,6 +276,17 @@ inline int RunDumpOffsets(int requestedGameId, const std::string& requestedPkg, 
     if (!requestedPkg.empty()) {
         pid = Memory::FindPidByPackage(requestedPkg.c_str());
         detectedPkg = requestedPkg;
+        if (requestedGameId >= 0 && requestedGameId < Offsets::GAME_COUNT) {
+            detectedGameId = requestedGameId;
+        } else {
+            for (int i = 0; i < Offsets::GAME_COUNT; ++i) {
+                if (strcmp(Offsets::PROFILES[i].packageName, requestedPkg.c_str()) == 0 ||
+                    (i == Offsets::GAME_TW && requestedPkg == "com.rekoo.pubg")) {
+                    detectedGameId = i;
+                    break;
+                }
+            }
+        }
     } else if (requestedGameId >= 0 && requestedGameId < Offsets::GAME_COUNT) {
         pid = Memory::FindPidByPackage(Offsets::PROFILES[requestedGameId].packageName);
         if (pid > 0) {

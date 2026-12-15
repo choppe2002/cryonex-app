@@ -460,8 +460,10 @@ public final class RootShieldToolkit {
                 "echo ADB=$(settings get global adb_enabled 2>/dev/null || echo unknown); " +
                 "echo PDNS=$(settings get global private_dns_mode 2>/dev/null || echo off); " +
                 "echo IPTVER=$(iptables --version 2>/dev/null | head -n 1); " +
-                "echo IPT=$(iptables -L CRYONEX_FW -n 2>/dev/null | head -n 1 | grep -c CRYONEX_FW); " +
-                "echo IPT6=$(ip6tables -L CRYONEX_FW -n 2>/dev/null | head -n 1 | grep -c CRYONEX_FW); " +
+                "echo IPT=$(iptables -L CRYONEX_FW -n 2>/dev/null | grep -E -c '^Chain CRYONEX_FW'); " +
+                "echo IPT6=$(ip6tables -L CRYONEX_FW -n 2>/dev/null | grep -E -c '^Chain CRYONEX_FW'); " +
+                "echo NATDNS=$(iptables -t nat -L OUTPUT -n 2>/dev/null | grep -E -c 'CRYONEX_DNS'); " +
+                "echo HOSTSSINK=$(grep -Fq '# CRYONEX_SHIELD_BEGIN' /system/etc/hosts /data/adb/modules/cryonex_hosts/system/etc/hosts /data/adb/modules/hosts/system/etc/hosts 2>/dev/null && echo 1 || echo 0); " +
                 "echo XTS=$(iptables -m string --help >/dev/null 2>&1 && echo YES || echo NO); " +
                 "if [ -d /data/adb ]; then " +
                 "  echo TMPSTALE=$(ls -d /data/local/tmp/*.log /data/local/tmp/*.tmp /data/local/tmp/sock64 /data/local/tmp/sock /data/local/tmp/svc_* /data/local/tmp/libcx_shield.so /data/local/tmp/cryonex_shield* /data/local/tmp/cryonex_offsets* /data/local/tmp/cryonex_guest_bak* /data/local/tmp/cryonex_loginid_bak* /data/local/tmp/frida-server* /data/local/tmp/re.frida.server* /data/local/tmp/MobileDumper* /data/local/tmp/module_*.apk /data/local/tmp/eplus-*.apk 2>/dev/null | wc -l); " +
@@ -489,7 +491,7 @@ public final class RootShieldToolkit {
                 "echo ANOTMP=$ANO_CNT; ";
         String raw = runSu(script);
 
-        String selinux = "Unknown", adb = "0", pdns = "off", iptVer = "", ipt = "0", ipt6 = "0", xts = "NO", tmpStale = "0", rootType = "OTHER", hmaRaw = "", dbgProp = "0", wrap = "", ace10012 = "0", anoTmp = "0";
+        String selinux = "Unknown", adb = "0", pdns = "off", iptVer = "", ipt = "0", ipt6 = "0", natDns = "0", hostsSink = "0", xts = "NO", tmpStale = "0", rootType = "OTHER", hmaRaw = "", dbgProp = "0", wrap = "", ace10012 = "0", anoTmp = "0";
         for (String l : raw.split("\n")) {
             if (l.startsWith("SELINUX=")) selinux = l.substring(8).trim();
             else if (l.startsWith("ADB=")) adb = l.substring(4).trim();
@@ -497,6 +499,8 @@ public final class RootShieldToolkit {
             else if (l.startsWith("IPTVER=")) iptVer = l.substring(7).trim();
             else if (l.startsWith("IPT=")) ipt = l.substring(4).trim();
             else if (l.startsWith("IPT6=")) ipt6 = l.substring(5).trim();
+            else if (l.startsWith("NATDNS=")) natDns = l.substring(7).trim();
+            else if (l.startsWith("HOSTSSINK=")) hostsSink = l.substring(10).trim();
             else if (l.startsWith("XTS=")) xts = l.substring(4).trim();
             else if (l.startsWith("TMPSTALE=")) tmpStale = l.substring(9).trim();
             else if (l.startsWith("ROOT_TYPE=")) rootType = l.substring(10).trim();
@@ -538,8 +542,13 @@ public final class RootShieldToolkit {
         } else {
             rows.add(new HealthRow("Package Visibility (HMA)", hmaDisabled ? "DISABLED" : "NOT INSTALLED", 2));
         }
-        boolean iptOk = "1".equals(ipt);
-        boolean ipt6Ok = "1".equals(ipt6);
+        boolean iptOk = false;
+        try { iptOk = Integer.parseInt(ipt.trim()) > 0; } catch (NumberFormatException ignored) {}
+        boolean ipt6Ok = false;
+        try { ipt6Ok = Integer.parseInt(ipt6.trim()) > 0; } catch (NumberFormatException ignored) {}
+        boolean natDnsOk = false;
+        try { natDnsOk = Integer.parseInt(natDns.trim()) > 0; } catch (NumberFormatException ignored) {}
+        boolean hostsOk = RootIptablesFirewall.hostsSinkholeActive || "1".equals(hostsSink);
         String backend = iptVer.toLowerCase(Locale.US).contains("nf_tables") ? "nft" : "legacy";
         rows.add(new HealthRow("Kernel Firewall (" + backend + ")",
                 iptOk ? (ipt6Ok ? "ACTIVE (V4+V6)" : "ACTIVE (V4)") : "STANDBY",
@@ -554,8 +563,8 @@ public final class RootShieldToolkit {
         boolean xtsOk = "YES".equalsIgnoreCase(xts);
         rows.add(new HealthRow("Kernel L6/L7 Filter", xtsOk ? "SUPPORTED" : "FALLBACK", xtsOk ? 1 : 2));
         rows.add(new HealthRow("Hosts Sinkhole",
-                RootIptablesFirewall.hostsSinkholeActive ? "ACTIVE" : "STANDBY",
-                RootIptablesFirewall.hostsSinkholeActive ? 1 : 0));
+                hostsOk ? "ACTIVE" : "STANDBY",
+                hostsOk ? 1 : 0));
         boolean dbgDirty = "1".equals(dbgProp);
         rows.add(new HealthRow("ro.debuggable Property", dbgDirty ? "1 (WARN)" : "0 (SAFE)", dbgDirty ? 2 : 1));
         boolean wrapDirty = !wrap.isEmpty();
@@ -570,10 +579,21 @@ public final class RootShieldToolkit {
         rows.add(new HealthRow("ACE MRPCS Cache (ano_tmp)",
                 anoCount > 0 ? (anoCount + " CACHED (TAP CLEAN)") : "CLEAN",
                 anoCount > 0 ? 2 : 1));
-        boolean dnsProxyActive = RootDnsProxy.isRunning() && RootIptablesFirewall.dnsNatActive;
-        rows.add(new HealthRow("Local DNS Filter (nat:15353)",
-                dnsProxyActive ? ("ACTIVE (" + RootDnsProxy.LISTEN_PORT + ")") : "STANDBY",
-                dnsProxyActive ? 1 : (iptOk ? 2 : 0)));
+        boolean dnsProxyListening = RootDnsProxy.isRunning();
+        boolean dnsProxyActive = dnsProxyListening && (RootIptablesFirewall.dnsNatActive || natDnsOk);
+        String dnsLabel;
+        int dnsState;
+        if (dnsProxyActive) {
+            dnsLabel = "ACTIVE (" + RootDnsProxy.LISTEN_PORT + ")";
+            dnsState = 1;
+        } else if (natDnsOk) {
+            dnsLabel = "NAT ONLY (RE-ARM)";
+            dnsState = 2;
+        } else {
+            dnsLabel = "STANDBY";
+            dnsState = iptOk ? 2 : 0;
+        }
+        rows.add(new HealthRow("Local DNS Filter (nat:15353)", dnsLabel, dnsState));
         rows.add(new HealthRow("Capture Privacy (FLAG_SECURE)",
                 CryonexConfig.hideFromCapture ? "ON" : "OFF",
                 CryonexConfig.hideFromCapture ? 1 : 2));
