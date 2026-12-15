@@ -275,6 +275,8 @@ int ConnectUnixDaemon() {
     tv.tv_sec = 5;
     tv.tv_usec = 0;
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    int rcvBuf = 262144;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvBuf, sizeof(rcvBuf));
 
     std::string sockName;
     {
@@ -299,6 +301,7 @@ int ConnectUnixDaemon() {
 }
 
 void ReceiverLoop() {
+    nice(-1);
     int emptyHold = 0;
 
     while (gRunning.load()) {
@@ -353,7 +356,7 @@ void ReceiverLoop() {
             }
 
             const bool holdEnabled = gSettings.antiFlickerHold.load();
-            const int maxHold = holdEnabled ? 30 : 0;
+            const int maxHold = holdEnabled ? 36 : 0;
 
             std::lock_guard<std::mutex> lk(gFrameMutex);
             Proto::FramePacket& cur = gFrames[gReadIdx];

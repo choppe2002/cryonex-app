@@ -78,9 +78,11 @@ namespace Offsets {
     inline constexpr uintptr_t PC_STExtraBaseCharacter = 0x29F8; // ASTExtraPlayerController::STExtraBaseCharacter
 
     // APlayerCameraManager (verified from GObjects-Dump-WithProperties.txt)
-    inline constexpr uintptr_t CameraPCOwner        = 0x04B0; // APlayerCameraManager::PCOwner
-    inline constexpr uintptr_t CameraCacheTimeStamp = 0x0520; // FCameraCacheEntry::TimeStamp (float)
-    inline constexpr uintptr_t CameraCachePOV       = 0x0530; // FCameraCacheEntry::POV (FMinimalViewInfo)
+    inline constexpr uintptr_t CameraPCOwner            = 0x04B0; // APlayerCameraManager::PCOwner
+    inline constexpr uintptr_t CameraCacheTimeStamp     = 0x0520; // FCameraCacheEntry::TimeStamp (float)
+    inline constexpr uintptr_t CameraCachePOV           = 0x0530; // FCameraCacheEntry::POV (FMinimalViewInfo)
+    inline constexpr uintptr_t LastFrameCameraCacheTS   = 0x0AE0; // APlayerCameraManager::LastFrameCameraCache.TimeStamp
+    inline constexpr uintptr_t LastFrameCameraCachePOV  = 0x0AF0; // APlayerCameraManager::LastFrameCameraCache.POV
 
     // AActor / USceneComponent / UPrimitiveComponent / ACharacter (verified from dump)
     inline constexpr uintptr_t ActorHidden             = 0x00E8; // AActor::bHidden (bit 0)

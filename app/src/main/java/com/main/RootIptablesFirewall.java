@@ -59,6 +59,21 @@ public final class RootIptablesFirewall {
             {"150.109.22.214", "3031"},
             {"150.109.250.19", "8088"}
     };
+    // Dedicated ACE/crash-only hosts safe for raw L3 IP fallback resolution without colliding with shared Tencent/GCloud game VIPs
+    private static final String[] ACE_IP_FALLBACK_DOMAINS = {
+            "asia.csoversea.mbgame.anticheatexpert.com",
+            "asia.cschannel.anticheatexpert.com",
+            "nj.cschannel.anticheatexpert.com",
+            "anticheatcloud.tencent.com",
+            "down.anticheatexpert.com",
+            "acs.anticheatexpert.com",
+            "api.anticheatexpert.com",
+            "data.anticheatexpert.com",
+            "reportcomplaintpubgm.iegcom.com",
+            "cloud.gsdk.proximabeta.com",
+            "android.bugly.qq.com",
+            "crashsight.wetest.net"
+    };
 
     public static final AtomicBoolean isRunning = new AtomicBoolean(false);
     public static final AtomicLong blockedPackets = new AtomicLong(0);
@@ -334,10 +349,10 @@ public final class RootIptablesFirewall {
         }
 
         // Layer 6 (TLS SNI on TCP/443) & Layer 7 (HTTP Host on TCP/80 + wire-format DNS QNAME on UDP/TCP 53)
-        // When RootDnsProxy (nat:15353) is active, it already handles all 128+ UDP/53 domain blocks via NXDOMAIN,
-        // so keep kernel xt_string capped to high-priority endpoints to avoid per-packet netfilter overhead.
+        // When RootDnsProxy (nat:15353) is active, it handles all 128+ UDP/53 domains with instant NXDOMAIN,
+        // so cap kernel xt_string Boyer-Moore scans to top 12 ACE-critical hosts to eliminate per-packet game jitter.
         if (blockedDomains != null && !blockedDomains.isEmpty()) {
-            int maxDomains = Math.min(blockedDomains.size(), dnsProxyReady ? 32 : 64);
+            int maxDomains = Math.min(blockedDomains.size(), dnsProxyReady ? 12 : 36);
             for (int i = 0; i < maxDomains; i++) {
                 String dom = sanitizeShellToken(blockedDomains.get(i));
                 if (dom.isEmpty() || dom.length() < 4) continue;
@@ -465,12 +480,15 @@ public final class RootIptablesFirewall {
         // Start local Root DNS filter proxy (127.0.0.1:15353) so UDP/53 blocks work even without xt_string or bindhosts
         boolean dnsProxyReady = RootDnsProxy.start(blockedDomains, blockIpv6Leak);
 
-        // Resolve blocked telemetry domains to live IPs on fresh apply; reuse cache on watchdog handover recovery
+        // Resolve ONLY dedicated ACE/crash-only domains to raw L3 IPs (never resolve all 128 cloud/qq/igamecj domains
+        // into unscoped IP DROPs, which collide with shared Tencent Cloud gameplay VIPs and bloat CRYONEX_FW!).
+        // All 128+ domains remain blocked cleanly at L7 via RootDnsProxy (NXDOMAIN) + hosts sinkhole.
         List<String> resolvedDomIps;
         if (preserveCounters && !cachedResolvedDomIps.isEmpty()) {
             resolvedDomIps = cachedResolvedDomIps;
         } else {
-            resolvedDomIps = ShieldRulesStore.resolveDomainsToIps(blockedDomains);
+            List<String> ipFallbackDoms = java.util.Arrays.asList(ACE_IP_FALLBACK_DOMAINS);
+            resolvedDomIps = ShieldRulesStore.resolveDomainsToIps(ipFallbackDoms);
             cachedResolvedDomIps = resolvedDomIps;
         }
         Set<String> allBlockedIps = new LinkedHashSet<>(userBlockedIps);
@@ -560,7 +578,7 @@ public final class RootIptablesFirewall {
     private static void triggerImmediateWatchdogCheck() {
         long now = System.currentTimeMillis();
         long prev = lastReapplyMs.get();
-        if (now - prev < 2000L) return;
+        if (now - prev < 8000L) return;
         final Context ctx = watchdogCtx;
         final String pkg = activePackage;
         if (!isRunning.get() || ctx == null || pkg == null || pkg.isEmpty()) return;
@@ -627,7 +645,7 @@ public final class RootIptablesFirewall {
         if (!watchdogRunning.compareAndSet(false, true)) return;
         Thread t = new Thread(() -> {
             while (watchdogRunning.get() && isRunning.get()) {
-                try { Thread.sleep(12000L); } catch (InterruptedException ignored) { break; }
+                try { Thread.sleep(30000L); } catch (InterruptedException ignored) { break; }
                 if (!watchdogRunning.get() || !isRunning.get()) break;
                 String check = runSu(
                         "V4=$(iptables -L OUTPUT -n 2>/dev/null | grep -c " + CHAIN + "); "
@@ -642,7 +660,7 @@ public final class RootIptablesFirewall {
                 boolean missingV6 = ipv6ChainSupported && (v6 == 0);
                 boolean missingNat = (dnsNatActive || nat > 0) && (nat == 0 || !RootDnsProxy.isRunning());
                 long nowMs = System.currentTimeMillis();
-                if ((v4 == 0 || missingV6 || missingNat) && (nowMs - lastReapplyMs.get() >= 15000L)
+                if ((v4 == 0 || missingV6 || missingNat) && (nowMs - lastReapplyMs.get() >= 30000L)
                         && isRunning.get() && watchdogCtx != null && !activePackage.isEmpty()) {
                     // Android netd flushed IPv4, IPv6, or nat DNS OUTPUT, or DNS proxy stopped — re-apply immediately!
                     watchdogReapplies.incrementAndGet();

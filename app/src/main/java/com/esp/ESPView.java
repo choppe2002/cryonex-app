@@ -7,6 +7,7 @@ import android.graphics.Color;
 import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PorterDuff;
 import android.graphics.RectF;
 import android.os.SystemClock;
 import android.view.Choreographer;
@@ -125,7 +126,7 @@ public class ESPView extends View {
             if (!running) return;
             long nowMs = SystemClock.uptimeMillis();
             int fps = CryonexConfig.targetFps;
-            long minIntervalMs = (fps <= 35) ? 26L : (fps <= 65 ? 8L : 0L);
+            long minIntervalMs = (fps <= 35) ? 24L : (fps <= 65 ? 6L : 0L);
             long curSeq = com.main.Overlay.safeGetFrameSeq();
             boolean dirty = (curSeq != lastDrawnSeq) || (nowMs - lastDrawTimeMs >= 250L) || (activeCalibState != 0);
             if (dirty && (nowMs - lastDrawTimeMs >= minIntervalMs)) {
@@ -527,6 +528,8 @@ public class ESPView extends View {
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
+        // Clean transparent buffer clear matching Omega ESPView — eliminates partial-damage translucent overlay blink on HW canvas
+        canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR);
         long now = SystemClock.uptimeMillis();
         if (now - mFpsTime > 1000L) {
             mFpsTime = now;

@@ -1,4 +1,3 @@
-• Fixed walking/sprinting players falsely showing VEHICLE • VIS (now only shown when actually inside a vehicle)
-• Cleaned up top PLY / BOT HUD by removing the TM counter
-• Fixed ESP signal-light flickering across scanner sweeps, GObjects reads & 60Hz VSync
-• Bundled the Cryonex Engine daemon directly inside the APK (instant offline start, no Sync Engine download needed)
+• Fixed ESP box & line flickering/blinking with atomic double-read camera sampling, 2-frame behind/dead anti-blink guards, and Omega-style clean transparent Canvas clearing
+• Fixed v1.9.3+ Shield performance & 4G+ lag regression: stopped raw IP-dropping shared cloud VIPs, cut kernel xt_string load by 85%, added fast cached RootDnsProxy, and unpinned 60Hz ESP daemon from LITTLE cores
+• Kept full ACE/telemetry L3-L7 Shield protection, pose fix, and APK-bundled engine intact

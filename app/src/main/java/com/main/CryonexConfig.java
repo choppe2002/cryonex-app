@@ -142,8 +142,8 @@ public final class CryonexConfig {
     public static volatile boolean trustedOverlay = true;
     public static volatile boolean virtualSpaceAutoLaunch = true;
     public static volatile int shieldProfile = SHIELD_PROFILE_BALANCED;
-    public static volatile boolean shieldBlockDotQuic = true;
-    public static volatile boolean shieldBlockIpv6Leak = true;
+    public static volatile boolean shieldBlockDotQuic = false;
+    public static volatile boolean shieldBlockIpv6Leak = false;
     public static volatile boolean shieldAutoArm = true;
     public static volatile boolean shieldAutoCleanOnStop = true;
     public static volatile int remoteShieldRulesVersion = 0;
@@ -327,17 +327,18 @@ public final class CryonexConfig {
         if (shieldProfile < SHIELD_PROFILE_BALANCED || shieldProfile > SHIELD_PROFILE_CUSTOM) {
             shieldProfile = SHIELD_PROFILE_BALANCED;
         }
-        if (!p.getBoolean("shieldHardenedMigratedV192", false)) {
-            shieldBlockDotQuic = true;
-            shieldBlockIpv6Leak = true;
+        if (!p.getBoolean("shieldBalancedNetV1910", false)) {
+            boolean strict = (shieldProfile == SHIELD_PROFILE_STRICT);
+            shieldBlockDotQuic = strict;
+            shieldBlockIpv6Leak = strict;
             p.edit()
-                    .putBoolean("shieldBlockDotQuic", true)
-                    .putBoolean("shieldBlockIpv6Leak", true)
-                    .putBoolean("shieldHardenedMigratedV192", true)
+                    .putBoolean("shieldBlockDotQuic", strict)
+                    .putBoolean("shieldBlockIpv6Leak", strict)
+                    .putBoolean("shieldBalancedNetV1910", true)
                     .apply();
         } else {
-            shieldBlockDotQuic = p.getBoolean("shieldBlockDotQuic", true);
-            shieldBlockIpv6Leak = p.getBoolean("shieldBlockIpv6Leak", true);
+            shieldBlockDotQuic = p.getBoolean("shieldBlockDotQuic", shieldProfile == SHIELD_PROFILE_STRICT);
+            shieldBlockIpv6Leak = p.getBoolean("shieldBlockIpv6Leak", shieldProfile == SHIELD_PROFILE_STRICT);
         }
         shieldAutoArm = p.getBoolean("shieldAutoArm", true);
         shieldAutoCleanOnStop = p.getBoolean("shieldAutoCleanOnStop", true);
@@ -584,8 +585,8 @@ public final class CryonexConfig {
         }
         shieldProfile = profile;
         if (profile == SHIELD_PROFILE_BALANCED) {
-            shieldBlockDotQuic = true;
-            shieldBlockIpv6Leak = true;
+            shieldBlockDotQuic = false;
+            shieldBlockIpv6Leak = false;
         } else if (profile == SHIELD_PROFILE_STRICT) {
             shieldBlockDotQuic = true;
             shieldBlockIpv6Leak = true;

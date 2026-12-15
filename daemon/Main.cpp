@@ -587,10 +587,10 @@ static bool ReadPlayerWorldPosEx(pid_t pid, uintptr_t actor, float halfH, Player
         }
     }
 
-    // Prefer rendered Mesh world center whenever Mesh is aligned with RootComponent (<= 2.2m)
+    // Prefer rendered Mesh world center whenever Mesh is aligned with RootComponent (<= 2.8m)
     // so boxes stay grounded tightly to the visible character model; drop stale sky meshCtw when diverged!
     if (out.hasRootPos && out.hasMeshPos) {
-        if (DistMeters(out.rootPos, out.meshPos) <= 2.2f) {
+        if (DistMeters(out.rootPos, out.meshPos) <= 2.8f) {
             out.pos = out.meshPos;
             return true;
         }
@@ -1420,7 +1420,16 @@ static const char* KindTag(ActorKind k) {
 }
 
 static void ScannerThread() {
-    nice(15);
+    nice(12);
+    // Keep heavy background ULevel/GObjects scanner pinned to LITTLE efficiency cores (0..3)
+    // so BIG/Prime cores stay free for PUBG UEGameThread/RHIThread while main 60Hz loop stays unstarved.
+    long nCpus = sysconf(_SC_NPROCESSORS_CONF);
+    if (nCpus >= 8) {
+        cpu_set_t mask;
+        CPU_ZERO(&mask);
+        for (int c = 0; c < 4; ++c) CPU_SET(c, &mask);
+        sched_setaffinity(0, sizeof(mask), &mask);
+    }
     std::unordered_map<uintptr_t, ClassMeta> classCache;
     std::unordered_map<uintptr_t, std::string> classNameCache;
     std::unordered_set<uintptr_t> ignoredActors;
@@ -1859,13 +1868,12 @@ static void ScannerThread() {
 
                     auto it = classCache.find(cls);
                     if (it == classCache.end()) {
+                        if (!gNames) continue; // Never poison classCache with IGNORE before GNames resolves
                         ClassMeta meta = ClassifyClassWithSuper(pid, gNames, cls);
                         it = classCache.emplace(cls, meta).first;
-                        if (gNames) {
-                            int32_t cIdx = 0;
-                            if (Memory::Read(pid, cls + Offsets::UObjectName, cIdx)) {
-                                classNameCache.emplace(cls, GetFName(pid, gNames, cIdx));
-                            }
+                        int32_t cIdx = 0;
+                        if (Memory::Read(pid, cls + Offsets::UObjectName, cIdx)) {
+                            classNameCache.emplace(cls, GetFName(pid, gNames, cIdx));
                         }
                     }
                     processActor(obj, it->second, cls);
@@ -2047,16 +2055,9 @@ int main(int argc, char** argv) {
         }
     }
 
-    nice(5);
-    // On 8-core big.LITTLE SoCs, pin daemon & background scanner to LITTLE efficiency cores (0..3)
-    // so BIG/Prime cores (4..7) stay 100% dedicated to the game's UEGameThread & RHIThread.
-    long nCpus = sysconf(_SC_NPROCESSORS_CONF);
-    if (nCpus >= 8) {
-        cpu_set_t mask;
-        CPU_ZERO(&mask);
-        for (int c = 0; c < 4; ++c) CPU_SET(c, &mask);
-        sched_setaffinity(0, sizeof(mask), &mask);
-    }
+    // Keep main 60Hz projection/socket thread responsive (never starved by background su/iptables/Android jobs on LITTLE cores).
+    // Heavy ScannerThread pins itself to LITTLE cores (0..3) at nice(12).
+    nice(-2);
     signal(SIGPIPE, SIG_IGN);
     signal(SIGTERM, HandleSignal);
     signal(SIGINT, HandleSignal);
@@ -2202,6 +2203,8 @@ int main(int argc, char** argv) {
         hsTv.tv_sec = 0;
         hsTv.tv_usec = 0;
         setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &hsTv, sizeof(hsTv));
+        int sndBuf = 262144;
+        setsockopt(client, SOL_SOCKET, SO_SNDBUF, &sndBuf, sizeof(sndBuf));
         gClientConnected.store(true);
 
         constexpr int kVelHistCap = 10;
@@ -2241,6 +2244,9 @@ int main(int argc, char** argv) {
             int16_t ammo = -1;
             int missFrames = 0;
             int invalidStreak = 0;
+            int deadStreak = 0;
+            int behindStreak = 0;
+            bool wasOnScreen = false;
             bool seenThisFrame = false;
             // Bot spawn grounding state machine (eliminates floating boxes/lines over trees & sky)
             bool hasLanded = false;
@@ -2284,6 +2290,8 @@ int main(int argc, char** argv) {
         std::vector<Proto::WorldObject> candVehicles;
         std::vector<Proto::WorldObject> candItems;
         MinimalViewInfo lastValidPov{};
+        MinimalViewInfo pendingPovOutlier{};
+        bool hasPendingPovOutlier = false;
         int povFailStreak = 0;
         int32_t localTeamID = -1;
         bool hasLocalTeam = false;
@@ -2446,6 +2454,7 @@ int main(int argc, char** argv) {
                 candVehicles.clear();
                 candItems.clear();
                 povFailStreak = 99;
+                hasPendingPovOutlier = false;
                 gHasCamPos.store(false);
                 stickyActor = 0;
                 prevAimActor = 0;
@@ -2472,37 +2481,63 @@ int main(int argc, char** argv) {
                 continue;
             }
 
-            // Single-syscall POV seqlock read (0x0520..0x0558 = 56 bytes in one process_vm_readv)
-            // + trailing timestamp check: eliminates torn-POV camera blinks & cuts camera syscalls 3x.
+            // Lock-free bit-identical double-read POV sampler (0x0520..0x0558 = 56 bytes read twice back-to-back)
+            // + LastFrameCameraCache (0x0AE0) immutable fallback:
+            // Eliminates UE4 non-atomic POV-before-TimeStamp torn reads that caused 1-frame all-ESP blinks!
+            auto parseCamBlock = [](const uint8_t buf[0x38], MinimalViewInfo& out) -> bool {
+                MinimalViewInfo cur{};
+                memcpy(&cur, buf + (Offsets::CameraCachePOV - Offsets::CameraCacheTimeStamp), sizeof(MinimalViewInfo));
+                if (!IsValidWorldPos(cur.location) || !IsFiniteVec3(cur.rotation) ||
+                    !std::isfinite(cur.fov) || cur.fov < 3.0f || cur.fov > 165.0f) {
+                    return false;
+                }
+                cur.rotation.x = NormalizeDeg180(cur.rotation.x);
+                cur.rotation.y = NormalizeDeg180(cur.rotation.y);
+                cur.rotation.z = NormalizeDeg180(cur.rotation.z);
+                if (std::fabs(cur.rotation.x) > 95.0f) return false;
+                out = cur;
+                return true;
+            };
+
             auto readValidPov = [&](MinimalViewInfo& outPov) -> bool {
                 MinimalViewInfo lastCur{};
                 bool hasLastCur = false;
+                uint8_t bufA[0x38]{}, bufB[0x38]{};
                 for (int retry = 0; retry < 6; ++retry) {
-                    uint8_t camBuf[0x38]{};
-                    if (!ReadBytes(pid, activeCam + Offsets::CameraCacheTimeStamp, camBuf, sizeof(camBuf))) {
+                    if (!ReadBytes(pid, activeCam + Offsets::CameraCacheTimeStamp, bufA, sizeof(bufA))) {
                         return false;
                     }
-                    float tsBefore = 0.0f, tsAfter = 0.0f;
+                    if (!ReadBytes(pid, activeCam + Offsets::CameraCacheTimeStamp, bufB, sizeof(bufB))) {
+                        return false;
+                    }
                     MinimalViewInfo cur{};
-                    memcpy(&tsBefore, camBuf, sizeof(float));
-                    memcpy(&cur, camBuf + (Offsets::CameraCachePOV - Offsets::CameraCacheTimeStamp), sizeof(MinimalViewInfo));
-                    bool okTs2 = Memory::Read(pid, activeCam + Offsets::CameraCacheTimeStamp, tsAfter);
-                    if (!IsValidWorldPos(cur.location) || !IsFiniteVec3(cur.rotation) ||
-                        !std::isfinite(cur.fov) || cur.fov < 3.0f || cur.fov > 165.0f) continue;
-                    cur.rotation.x = NormalizeDeg180(cur.rotation.x);
-                    cur.rotation.y = NormalizeDeg180(cur.rotation.y);
-                    cur.rotation.z = NormalizeDeg180(cur.rotation.z);
-                    if (std::fabs(cur.rotation.x) > 95.0f) continue;
+                    if (!parseCamBlock(bufB, cur)) continue;
                     lastCur = cur;
                     hasLastCur = true;
-                    if (!okTs2 || std::fabs(tsBefore - tsAfter) <= 0.0001f) {
+                    // Bit-for-bit identical consecutive reads guarantee UE4 was not mid-write on Location/Rotation/FOV
+                    if (memcmp(bufA, bufB, sizeof(bufA)) == 0) {
                         outPov = cur;
                         return true;
                     }
                 }
+                // Fallback 1: Immutable LastFrameCameraCache (0x0AE0) is already finished for the previous frame
+                if (Offsets::LastFrameCameraCacheTS != 0) {
+                    uint8_t prevA[0x38]{}, prevB[0x38]{};
+                    if (ReadBytes(pid, activeCam + Offsets::LastFrameCameraCacheTS, prevA, sizeof(prevA)) &&
+                        ReadBytes(pid, activeCam + Offsets::LastFrameCameraCacheTS, prevB, sizeof(prevB)) &&
+                        memcmp(prevA, prevB, sizeof(prevA)) == 0) {
+                        MinimalViewInfo prevCur{};
+                        if (parseCamBlock(prevB, prevCur)) {
+                            outPov = prevCur;
+                            return true;
+                        }
+                    }
+                }
+                // Fallback 2: Validated sample coherent with previous camera frame
                 if (hasLastCur) {
                     bool coherentWithPrev = (lastValidPov.fov < 3.0f) || (povFailStreak >= 2) ||
-                        (AngleDeltaDeg(lastCur.rotation.x, lastValidPov.rotation.x) < 35.0f &&
+                        (DistMeters(lastCur.location, lastValidPov.location) < 80.0f &&
+                         AngleDeltaDeg(lastCur.rotation.x, lastValidPov.rotation.x) < 35.0f &&
                          AngleDeltaDeg(lastCur.rotation.y, lastValidPov.rotation.y) < 40.0f);
                     if (coherentWithPrev) {
                         outPov = lastCur;
@@ -2512,13 +2547,27 @@ int main(int argc, char** argv) {
                 return false;
             };
 
+            auto isPovSingleFrameOutlier = [](const MinimalViewInfo& cur, const MinimalViewInfo& ref) -> bool {
+                if (ref.fov < 3.0f) return false;
+                float jumpM = DistMeters(cur.location, ref.location);
+                float dPitch = AngleDeltaDeg(cur.rotation.x, ref.rotation.x);
+                float dYaw = AngleDeltaDeg(cur.rotation.y, ref.rotation.y);
+                return (jumpM > 150.0f) || (dPitch > 65.0f) || (dYaw > 110.0f);
+            };
+
             MinimalViewInfo pov{};
             bool okPov = readValidPov(pov);
-            if (okPov && povFailStreak == 0 && lastValidPov.fov >= 3.0f) {
-                float dPitch = AngleDeltaDeg(pov.rotation.x, lastValidPov.rotation.x);
-                if (dPitch > 110.0f) {
-                    okPov = false;
+            if (okPov && povFailStreak == 0 && isPovSingleFrameOutlier(pov, lastValidPov)) {
+                if (hasPendingPovOutlier && !isPovSingleFrameOutlier(pov, pendingPovOutlier)) {
+                    // 2nd consecutive frame confirms genuine camera cut (spectate/respawn/fast flick)
+                    hasPendingPovOutlier = false;
+                } else {
+                    pendingPovOutlier = pov;
+                    hasPendingPovOutlier = true;
+                    okPov = false; // Hold lastValidPov for 1 frame to absorb torn camera glitches
                 }
+            } else if (okPov) {
+                hasPendingPovOutlier = false;
             }
             if (!okPov) {
                 int maxHold = antiFlickerEnabled ? 30 : 6;
@@ -2709,14 +2758,22 @@ int main(int argc, char** argv) {
                     trackMap.erase(actor);
                     return false;
                 }
-                uint8_t dead = 0;
-                if (Memory::Read(pid, actor + Offsets::bDead, dead) && ((dead & 1) != 0)) {
-                    trackMap.erase(actor);
-                    return false;
-                }
-
                 auto existing = trackMap.find(actor);
                 bool isNew = (existing == trackMap.end());
+                uint8_t dead = 0;
+                if (Memory::Read(pid, actor + Offsets::bDead, dead) && ((dead & 1) != 0)) {
+                    if (isNew) return false;
+                    // Require 2 consecutive dead reads (~32ms) so a 1-frame transient read never blinks out a live enemy
+                    existing->second.deadStreak++;
+                    if (existing->second.deadStreak >= 2) {
+                        trackMap.erase(existing);
+                        return false;
+                    }
+                    if (fromScanner) existing->second.seenThisFrame = true;
+                    return false;
+                } else if (!isNew) {
+                    existing->second.deadStreak = 0;
+                }
                 float prevHalfH = isNew ? 88.0f : existing->second.halfH;
 
                 int32_t team = isNew ? -1 : existing->second.team;
@@ -3008,9 +3065,9 @@ int main(int argc, char** argv) {
                 ++it;
             }
 
-            // Refresh POV with seqlock right before screen projection so ALL players, boxes, lines & bones share one basis
+            // Refresh POV with atomic double-read right before screen projection so ALL boxes, lines & bones share one basis
             MinimalViewInfo freshPov{};
-            if (readValidPov(freshPov) && AngleDeltaDeg(freshPov.rotation.x, pov.rotation.x) <= 110.0f) {
+            if (readValidPov(freshPov) && !isPovSingleFrameOutlier(freshPov, pov)) {
                 pov = freshPov;
                 lastValidPov = pov;
             }
@@ -3059,15 +3116,28 @@ int main(int argc, char** argv) {
                 bool okFoot = ProjectWithBasis(footPos, pov, basis, footScr, footDepth);
 
                 // Only mark behind-camera if BOTH head and center are genuinely behind the camera!
-                // Prevents close-range boxes from falsely flickering into 360-alert edge badges.
-                bool isBehind = headBehind && (!okCenter || centerBehind);
+                // Plus 1-frame hysteresis when an enemy was just on-screen so a single camera jitter never blinks Box+Line into a 360 badge.
+                bool rawBehind = headBehind && (!okCenter || centerBehind);
+                bool isBehind = rawBehind;
+                if (rawBehind) {
+                    if (tr.behindStreak < 10) tr.behindStreak++;
+                    if (tr.wasOnScreen && tr.hasPrevScreen && tr.behindStreak < 2) {
+                        isBehind = false;
+                    }
+                } else {
+                    tr.behindStreak = 0;
+                }
 
                 float boxX = headScr.x;
                 float boxY = headScr.y;
                 float boxH = 24.0f;
 
                 if (!isBehind) {
-                    if (!headBehind && okFoot && (footScr.y - headScr.y) > 4.0f) {
+                    if (rawBehind && tr.hasPrevScreen) {
+                        boxX = tr.prevScrX;
+                        boxY = tr.prevScrY;
+                        boxH = tr.prevScrH;
+                    } else if (!headBehind && okFoot && (footScr.y - headScr.y) > 4.0f) {
                         boxH = footScr.y - headScr.y;
                         boxX = headScr.x;
                         boxY = headScr.y;
@@ -3228,9 +3298,10 @@ int main(int argc, char** argv) {
                             if (std::fabs(bCx - boxX) < boxH * 0.55f &&
                                 std::fabs(bTop - boxY) < boxH * 0.55f &&
                                 std::fabs(bH - boxH) < boxH * 0.45f) {
-                                boxX = bCx;
-                                boxY = bTop;
-                                boxH = bH;
+                                // Smooth blend (65% skeleton / 35% capsule) prevents binary height snaps when feet transiently occlude
+                                boxX = boxX * 0.35f + bCx * 0.65f;
+                                boxY = boxY * 0.35f + bTop * 0.65f;
+                                boxH = boxH * 0.35f + bH * 0.65f;
                             }
                         }
                     }
@@ -3253,8 +3324,11 @@ int main(int argc, char** argv) {
                     tr.prevScrY = boxY;
                     tr.prevScrH = boxH;
                     tr.hasPrevScreen = true;
+                    tr.wasOnScreen = (boxX >= -screenW * 0.12f && boxX <= screenW * 1.12f &&
+                                      boxY + boxH >= -screenH * 0.12f && boxY <= screenH * 1.12f);
                 } else {
                     tr.hasPrevScreen = false;
+                    tr.wasOnScreen = false;
                 }
 
                 p.x = boxX;

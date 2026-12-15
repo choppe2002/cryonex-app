@@ -8,6 +8,7 @@ import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -30,7 +31,19 @@ public final class RootDnsProxy {
     private static volatile Thread acceptThread = null;
     private static volatile ExecutorService workers = null;
     private static volatile List<String> activeBlockedDomains = Collections.emptyList();
-    private static volatile boolean activeBlockIpv6 = true;
+    private static volatile boolean activeBlockIpv6 = false;
+
+    private static final class CachedDnsEntry {
+        final byte[] response;
+        final long expiresAtMs;
+        CachedDnsEntry(byte[] response, long expiresAtMs) {
+            this.response = response;
+            this.expiresAtMs = expiresAtMs;
+        }
+    }
+    private static final ConcurrentHashMap<String, CachedDnsEntry> POSITIVE_CACHE = new ConcurrentHashMap<>();
+    private static final long CACHE_TTL_MS = 120_000L;
+    private static final int MAX_CACHE_ENTRIES = 512;
 
     private RootDnsProxy() {}
 
@@ -53,10 +66,16 @@ public final class RootDnsProxy {
                 sock.setReuseAddress(true);
                 sock.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), LISTEN_PORT));
                 serverSocket = sock;
-                workers = Executors.newFixedThreadPool(6);
+                workers = Executors.newFixedThreadPool(4, r -> {
+                    Thread wt = new Thread(r, "cx-dns-w");
+                    wt.setDaemon(true);
+                    wt.setPriority(Thread.MIN_PRIORITY);
+                    return wt;
+                });
                 RUNNING.set(true);
                 Thread t = new Thread(() -> runLoop(sock), "cx-dns-proxy");
                 t.setDaemon(true);
+                t.setPriority(Thread.MIN_PRIORITY);
                 acceptThread = t;
                 t.start();
                 return true;
@@ -86,6 +105,7 @@ public final class RootDnsProxy {
         ExecutorService pool = workers;
         workers = null;
         if (pool != null) pool.shutdownNow();
+        POSITIVE_CACHE.clear();
     }
 
     private static void runLoop(DatagramSocket sock) {
@@ -112,6 +132,7 @@ public final class RootDnsProxy {
     private static void handleQuery(DatagramSocket sock, SocketAddress clientAddr, byte[] query, int len) {
         try {
             String qname = ShieldRulesStore.extractDnsQueryName(query, 0, len);
+            int qtype = extractDnsQtype(query, 0, len);
             if (qname != null) {
                 if (ShieldRulesStore.isDomainBlocked(activeBlockedDomains, qname)) {
                     RootIptablesFirewall.recordDnsBlocked(qname);
@@ -119,9 +140,18 @@ public final class RootDnsProxy {
                     sock.send(new DatagramPacket(resp, resp.length, clientAddr));
                     return;
                 }
-                if (activeBlockIpv6 && extractDnsQtype(query, 0, len) == 28) {
+                if (activeBlockIpv6 && qtype == 28) {
                     byte[] resp = buildMinimalDnsResponse(query, len, (byte) 0x80); // Empty NOERROR for AAAA
                     sock.send(new DatagramPacket(resp, resp.length, clientAddr));
+                    return;
+                }
+                String cacheKey = qname + "#" + qtype;
+                CachedDnsEntry hit = POSITIVE_CACHE.get(cacheKey);
+                if (hit != null && System.currentTimeMillis() < hit.expiresAtMs && hit.response.length >= 12) {
+                    byte[] cloned = hit.response.clone();
+                    cloned[0] = query[0];
+                    cloned[1] = query[1];
+                    sock.send(new DatagramPacket(cloned, cloned.length, clientAddr));
                     return;
                 }
             }
@@ -133,6 +163,11 @@ public final class RootDnsProxy {
             if (upstreamResp != null) {
                 if (qname != null) {
                     cacheAnswerIps(upstreamResp, upstreamResp.length, qname);
+                    if (POSITIVE_CACHE.size() >= MAX_CACHE_ENTRIES) {
+                        POSITIVE_CACHE.clear();
+                    }
+                    POSITIVE_CACHE.put(qname + "#" + qtype,
+                            new CachedDnsEntry(upstreamResp, System.currentTimeMillis() + CACHE_TTL_MS));
                 }
                 sock.send(new DatagramPacket(upstreamResp, upstreamResp.length, clientAddr));
             } else {
@@ -155,7 +190,7 @@ public final class RootDnsProxy {
 
     private static byte[] forwardUpstream(byte[] query, int len, String dnsIp) {
         try (DatagramSocket up = new DatagramSocket()) {
-            up.setSoTimeout(1600);
+            up.setSoTimeout(650);
             DatagramPacket outPkt = new DatagramPacket(query, len, InetAddress.getByName(dnsIp), 53);
             up.send(outPkt);
             byte[] respBuf = new byte[1500];
