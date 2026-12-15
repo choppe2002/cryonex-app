@@ -1,3 +1,3 @@
-Cryonex v1.9.6: Fixed sky ghost enemies (bIsInObjectPool, bAIDropToGround, CharacterHide, bActorIsBeingDestroyed & near-plane clip), ESP line/box flickering (strict POV seqlock, skeleton/capsule stability & 60Hz VSync pacing)
-Fixed Velocity Lead using authoritative CharacterMovement::Velocity (0x0518->0x018C), physical speed caps, 100m zeroing bullet drop & lead hysteresis
-Fixed TouchAim spinouts/whipping (latency-aligned t-2 gain learning capped at 0.35x..1.85x, opposite-direction brake, distinct-slot re-anchor separation & OnTargetChanged reset) and 2-enemy POV aim oscillation (knocks debounced 3 ticks, 240ms trigger grace & 5-tick rival hysteresis)
+Cryonex v1.9.7: Restored full ESP visibility by removing unverified 0x01DC/0x3B0C/0x3B30/0x1DC0 bitfield rejections and adding coherent POV seqlock fallback
+Fixed BOT vs PLY classification: Training Ground ModelTarget dummies (instance + superclass chain) and classic bots (direct AUAECharacter::PlayerUID 0x0998 check even when PlayerState is null) now count cleanly under BOT while real players stay under PLY
+Cleaned up ESP nameplates: bots display only "BOT", real players display only their name + team number badge (no extra prefixes)

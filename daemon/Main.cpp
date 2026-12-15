@@ -450,24 +450,6 @@ static bool ReadVehicleVelocity(pid_t pid, uintptr_t curVeh, Vec3& outVel) {
     return false;
 }
 
-static bool IsActorInactiveOrPooled(pid_t pid, uintptr_t actor) {
-    if (!Memory::IsValidPtr(actor)) return true;
-    uint8_t destroyedByte = 0;
-    if (Memory::Read(pid, actor + Offsets::ActorDestroyedByte, destroyedByte) && ((destroyedByte & 0x08u) != 0)) {
-        return true;
-    }
-    uint8_t inPool = 0;
-    if (Memory::Read(pid, actor + Offsets::bIsInObjectPool, inPool) && inPool == 1) {
-        return true;
-    }
-    uint8_t charHide[3]{};
-    if (ReadBytes(pid, actor + Offsets::CharacterHide, charHide, sizeof(charHide)) &&
-        charHide[0] == 1 && (charHide[1] == 1 || charHide[2] == 1)) {
-        return true;
-    }
-    return false;
-}
-
 static bool ReadOnFootVelocity(pid_t pid, uintptr_t actor, uintptr_t root, Vec3& outVel) {
     outVel = {0.0f, 0.0f, 0.0f};
     auto acceptFootVel = [&](const Vec3& v) -> bool {
@@ -692,6 +674,17 @@ static bool HasNonEmptyFString(pid_t pid, uintptr_t fstrAddr) {
     return true;
 }
 
+static bool HasValidUidFString(pid_t pid, uintptr_t fstrAddr) {
+    if (!fstrAddr) return false;
+    uintptr_t dataPtr = 0;
+    int32_t count = 0;
+    if (!Memory::Read(pid, fstrAddr, dataPtr) || !Memory::IsValidPtr(dataPtr)) return false;
+    if (!Memory::Read(pid, fstrAddr + sizeof(uintptr_t), count) || count < 5 || count > 256) return false;
+    uint16_t firstChar = 0;
+    if (!Memory::Read(pid, dataPtr, firstChar) || firstChar == 0) return false;
+    return true;
+}
+
 static bool IsBotActorVerified(pid_t pid, uintptr_t actor, uintptr_t gNames, bool nameLoaded) {
     // 1. Direct AUAECharacter AI bools: bIsAI (0x0A50), bIsMLAI (0x0A51), bIsAIWithPet (0x0A52)
     uint8_t aiFlags[3]{};
@@ -699,18 +692,32 @@ static bool IsBotActorVerified(pid_t pid, uintptr_t actor, uintptr_t gNames, boo
         if (aiFlags[0] == 1 || aiFlags[1] == 1 || aiFlags[2] == 1) return true;
     }
 
-    // 2. Class name check (AIPlayer / Training Grounds ModelTarget dummies)
+    // 2. Actor instance name + class & superclass chain check (AIPlayer / Training Grounds ModelTarget dummies)
     if (gNames) {
-        uintptr_t cls = 0;
-        int32_t clsNameIdx = 0;
-        if (Memory::Read(pid, actor + Offsets::UObjectClass, cls) && Memory::IsValidPtr(cls) &&
-            Memory::Read(pid, cls + Offsets::UObjectName, clsNameIdx)) {
-            std::string clsLow = ToLowerAscii(GetFName(pid, gNames, clsNameIdx));
-            if (clsLow.find("aiplayer") != std::string::npos ||
-                clsLow.find("pawn_ai") != std::string::npos ||
-                IsTrainingTargetClass(clsLow)) {
+        int32_t objNameIdx = 0;
+        if (Memory::Read(pid, actor + Offsets::UObjectName, objNameIdx)) {
+            std::string objLow = ToLowerAscii(GetFName(pid, gNames, objNameIdx));
+            if (objLow.find("aiplayer") != std::string::npos ||
+                objLow.find("pawn_ai") != std::string::npos ||
+                IsTrainingTargetClass(objLow)) {
                 return true;
             }
+        }
+        uintptr_t curCls = 0;
+        Memory::Read(pid, actor + Offsets::UObjectClass, curCls);
+        for (int hop = 0; hop < 4 && Memory::IsValidPtr(curCls); ++hop) {
+            int32_t clsNameIdx = 0;
+            if (Memory::Read(pid, curCls + Offsets::UObjectName, clsNameIdx)) {
+                std::string clsLow = ToLowerAscii(GetFName(pid, gNames, clsNameIdx));
+                if (clsLow.find("aiplayer") != std::string::npos ||
+                    clsLow.find("pawn_ai") != std::string::npos ||
+                    IsTrainingTargetClass(clsLow)) {
+                    return true;
+                }
+            }
+            uintptr_t superCls = 0;
+            if (!Memory::Read(pid, curCls + Offsets::UStructSuperStruct, superCls) || superCls == curCls) break;
+            curCls = superCls;
         }
     }
 
@@ -734,17 +741,22 @@ static bool IsBotActorVerified(pid_t pid, uintptr_t actor, uintptr_t gNames, boo
         if (HasNonEmptyFString(pid, ps + Offsets::PS_MLAIStringUID)) {
             return true;
         }
-        // Once identity has replicated (nameLoaded), real humans always have a valid UID, PlayerUID, or OpenID;
-        // classic bots & training dummies have UID == 0 and empty UID/OpenID strings.
-        if (nameLoaded) {
+    }
+
+    // 4. Direct character PlayerUID (0x0998) + PlayerState UID/OpenID check (runs even when ps == nullptr!)
+    // Once PlayerName has replicated, real human players carry a valid >=4-char UID while bots have empty UID.
+    if (nameLoaded) {
+        bool hasHumanUid = HasValidUidFString(pid, actor + Offsets::CharPlayerUID);
+        if (!hasHumanUid && Memory::IsValidPtr(ps)) {
             uint64_t realUid = 0;
-            bool hasUidNum = Memory::Read(pid, ps + Offsets::PS_UID, realUid) && (realUid >= 100000ULL);
-            if (!hasUidNum &&
-                !HasNonEmptyFString(pid, ps + Offsets::PS_PlayerUID) &&
-                !HasNonEmptyFString(pid, actor + Offsets::CharPlayerUID) &&
-                !HasNonEmptyFString(pid, ps + Offsets::PS_OpenID)) {
-                return true;
+            if ((Memory::Read(pid, ps + Offsets::PS_UID, realUid) && realUid >= 100000ULL) ||
+                HasValidUidFString(pid, ps + Offsets::PS_PlayerUID) ||
+                HasValidUidFString(pid, ps + Offsets::PS_OpenID)) {
+                hasHumanUid = true;
             }
+        }
+        if (!hasHumanUid) {
+            return true;
         }
     }
     return false;
@@ -1686,8 +1698,7 @@ static void ScannerThread() {
                 case ActorKind::PLAYER: {
                     uint8_t dead = 0;
                     float maxHp = 0.0f;
-                    if (!IsActorInactiveOrPooled(pid, obj) &&
-                        Memory::Read(pid, obj + Offsets::bDead, dead) && ((dead & 1) == 0) &&
+                    if (Memory::Read(pid, obj + Offsets::bDead, dead) && ((dead & 1) == 0) &&
                         Memory::Read(pid, obj + Offsets::HealthMax, maxHp) &&
                         std::isfinite(maxHp) && maxHp >= 50.0f && maxHp <= 100000.0f) {
                         freshPlayers.push_back(obj);
@@ -2421,8 +2432,10 @@ int main(int argc, char** argv) {
                 continue;
             }
 
-            // Strict seqlock double-checked POV read: NEVER emits a torn mid-write CameraCachePOV!
+            // Seqlock double-checked POV read: prefers clean tsBefore==tsAfter, falls back to validated non-jumping sample
             auto readValidPov = [&](MinimalViewInfo& outPov) -> bool {
+                MinimalViewInfo lastCur{};
+                bool hasLastCur = false;
                 for (int retry = 0; retry < 6; ++retry) {
                     float tsBefore = 0.0f, tsAfter = 0.0f;
                     MinimalViewInfo cur{};
@@ -2435,8 +2448,19 @@ int main(int argc, char** argv) {
                     cur.rotation.y = NormalizeDeg180(cur.rotation.y);
                     cur.rotation.z = NormalizeDeg180(cur.rotation.z);
                     if (std::fabs(cur.rotation.x) > 95.0f) continue;
+                    lastCur = cur;
+                    hasLastCur = true;
                     if (!okTs1 || !okTs2 || std::fabs(tsBefore - tsAfter) <= 0.0001f) {
                         outPov = cur;
+                        return true;
+                    }
+                }
+                if (hasLastCur) {
+                    bool coherentWithPrev = (lastValidPov.fov < 3.0f) || (povFailStreak >= 2) ||
+                        (AngleDeltaDeg(lastCur.rotation.x, lastValidPov.rotation.x) < 30.0f &&
+                         AngleDeltaDeg(lastCur.rotation.y, lastValidPov.rotation.y) < 35.0f);
+                    if (coherentWithPrev) {
+                        outPov = lastCur;
                         return true;
                     }
                 }
@@ -2640,10 +2664,6 @@ int main(int argc, char** argv) {
                     trackMap.erase(actor);
                     return false;
                 }
-                if (IsActorInactiveOrPooled(pid, actor)) {
-                    trackMap.erase(actor);
-                    return false;
-                }
                 uint8_t dead = 0;
                 if (Memory::Read(pid, actor + Offsets::bDead, dead) && ((dead & 1) != 0)) {
                     trackMap.erase(actor);
@@ -2696,22 +2716,14 @@ int main(int argc, char** argv) {
                     curIsBot = IsBotActorVerified(pid, actor, gNames, nameReady) ? 1 : 0;
                 }
 
-                uint8_t aiDropToGround = 0;
-                bool isAiSkyDropping = (Memory::Read(pid, actor + Offsets::bAIDropToGround, aiDropToGround) && aiDropToGround == 1);
-
                 auto& tr = trackMap[actor];
                 tr.invalidStreak = 0;
                 tr.isBot = curIsBot;
                 tr.team = team;
 
-                // --- LIVE-VERIFIED SKY-SPAWN & BOT GROUNDING GUARD ---
-                // Suppresses pooled/sky-staged AI bots (bAIDropToGround==1, actively falling, root/mesh diverged,
-                // or unrendered bots parked >65m in the sky above camera) so ghost enemies NEVER float in the sky!
-                if (isAiSkyDropping) {
-                    tr.hasLanded = false;
-                    tr.groundedStreak = 0;
-                    tr.suppressed = true;
-                } else if (curIsBot != 0 && !sample.inVehicle) {
+                // --- PHYSICS-BASED SKY-SPAWN & BOT GROUNDING GUARD (Live-verified velocity & Root/Mesh sync only) ---
+                // Suppresses freshly sky-dropping bots or unrendered bots >65m above camera without fragile unverified bitfields.
+                if (curIsBot != 0 && !sample.inVehicle) {
                     bool highSkyUnrendered = ((sample.pos.z - pov.location.z) > 6500.0f) && !sample.isVisible;
                     if (highSkyUnrendered) {
                         tr.hasLanded = false;

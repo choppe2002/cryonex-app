@@ -669,19 +669,19 @@ public class ESPView extends View {
         if (CryonexConfig.showPlayerName) {
             boolean inVeh = (currentDrawPlayer != null && currentDrawPlayer.pose == 3);
             sb.setLength(0);
-            if (isKnocked) sb.append("[KNK] ");
-            else if (inVeh) sb.append("[VEH] ");
-            if (isBot) sb.append("[BOT] ");
-            if (name != null && !name.isEmpty()) sb.append(name);
-            else if (!isBot) sb.append("Enemy");
+            if (isBot) {
+                sb.append("BOT");
+            } else if (name != null && !name.isEmpty()) {
+                sb.append(name);
+            }
 
             String topLabel = sb.toString();
             textPaint.setTextAlign(Paint.Align.LEFT);
             textPaint.setTextSize(textSize * 0.88f);
-            float tw = textPaint.measureText(topLabel);
+            float tw = topLabel.isEmpty() ? 0f : textPaint.measureText(topLabel);
             float nameY = (CryonexConfig.showHealth && CryonexConfig.hpBarTop) ? (top - 16f) : (top - 8f);
 
-            // Optional Squad/Team color badge pill left of name
+            // Optional Squad/Team color badge pill left of player name
             float badgeW = 0f;
             String teamTxt = null;
             if (CryonexConfig.showTeamBadge && team > 0 && !isBot) {
@@ -690,30 +690,35 @@ public class ESPView extends View {
                 badgeW = hudTextPaint.measureText(teamTxt) + 12f;
             }
 
-            float totalLabelW = tw + (badgeW > 0f ? badgeW + 6f : 0f) + (highlightVis ? 12f : 0f);
-            float startX = x - totalLabelW * 0.5f;
+            if (!topLabel.isEmpty() || teamTxt != null) {
+                float gapAfterBadge = (badgeW > 0f && !topLabel.isEmpty()) ? 6f : 0f;
+                float totalLabelW = tw + badgeW + gapAfterBadge + (highlightVis ? 12f : 0f);
+                float startX = x - totalLabelW * 0.5f;
 
-            if (teamTxt != null) {
-                int tCol = TEAM_COLORS[Math.abs(team) % TEAM_COLORS.length];
-                pillRect.set(startX, nameY - textSize * 0.78f, startX + badgeW, nameY + 3f);
-                healthPaint.setColor((tCol & 0x00FFFFFF) | 0xCC000000);
-                canvas.drawRoundRect(pillRect, 5f, 5f, healthPaint);
-                hudTextPaint.setColor(0xFF080A10);
-                canvas.drawText(teamTxt, startX + 6f, nameY - 1f, hudTextPaint);
-                startX += badgeW + 6f;
+                if (teamTxt != null) {
+                    int tCol = TEAM_COLORS[Math.abs(team) % TEAM_COLORS.length];
+                    pillRect.set(startX, nameY - textSize * 0.78f, startX + badgeW, nameY + 3f);
+                    healthPaint.setColor((tCol & 0x00FFFFFF) | 0xCC000000);
+                    canvas.drawRoundRect(pillRect, 5f, 5f, healthPaint);
+                    hudTextPaint.setColor(0xFF080A10);
+                    canvas.drawText(teamTxt, startX + 6f, nameY - 1f, hudTextPaint);
+                    startX += badgeW + gapAfterBadge;
+                }
+
+                if (highlightVis) {
+                    healthPaint.setColor(COL_LOS_DOT);
+                    canvas.drawCircle(startX + 4f, nameY - textSize * 0.30f, 4.2f, healthPaint);
+                    startX += 12f;
+                }
+
+                if (!topLabel.isEmpty()) {
+                    textPaint.setColor(isKnocked ? CryonexConfig.colorAlert
+                            : (isBot ? CryonexConfig.colorBot
+                            : (inVeh ? CryonexConfig.colorVehicle
+                            : (highlightVis ? CryonexConfig.colorVisible : CryonexConfig.colorText))));
+                    drawCrispText(canvas, topLabel, startX, nameY, textPaint);
+                }
             }
-
-            if (highlightVis) {
-                healthPaint.setColor(COL_LOS_DOT);
-                canvas.drawCircle(startX + 4f, nameY - textSize * 0.30f, 4.2f, healthPaint);
-                startX += 12f;
-            }
-
-            textPaint.setColor(isKnocked ? CryonexConfig.colorAlert
-                    : (isBot ? CryonexConfig.colorBot
-                    : (inVeh ? CryonexConfig.colorVehicle
-                    : (highlightVis ? CryonexConfig.colorVisible : CryonexConfig.colorText))));
-            drawCrispText(canvas, topLabel, startX, nameY, textPaint);
         }
 
         if (CryonexConfig.showDistance && dist > 0f) {
