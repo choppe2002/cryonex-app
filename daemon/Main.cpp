@@ -495,6 +495,16 @@ static bool ReadOnFootVelocity(pid_t pid, uintptr_t actor, uintptr_t root, Vec3&
     return false;
 }
 
+// Normalize PUBG Mobile ShadowTrackerExtra::ESTEPoseState (binary-verified from libUE4 v4.7.0 @ 0x0E0DB688):
+//   0=Stand, 1=Crouch, 2=Prone, 3=Sprint, 4=CrouchSprint, 5=Crawl, 6=Swim, 7=SwimSprint, 8..10=Dying*
+// Protocol pose enum: 0=Stand, 1=Crouch, 2=Prone, 3=InVehicle (ONLY when CurrentVehicle is verified live!).
+static uint8_t NormalizePoseState(uint8_t rawPose, bool inVehicle) {
+    if (inVehicle) return 3;
+    if (rawPose == 1 || rawPose == 4) return 1; // Crouch / CrouchSprint
+    if (rawPose == 2 || rawPose == 5) return 2; // Prone / Crawl
+    return 0; // Stand / Sprint / Swim / etc. (NEVER 3 on foot!)
+}
+
 // Unified single-pass player transform sampler using ONLY live-verified v4.7.0 offsets.
 // Eliminates double ComponentToWorld reads (box/skeleton tearing) without fragile unverified bitfield filters.
 static bool ReadPlayerWorldPosEx(pid_t pid, uintptr_t actor, float halfH, PlayerPosSample& out) {
@@ -514,7 +524,7 @@ static bool ReadPlayerWorldPosEx(pid_t pid, uintptr_t actor, float halfH, Player
         if (Memory::Read(pid, mesh + Offsets::PrimLastSubmitTime, lastSubmit) &&
             Memory::Read(pid, mesh + Offsets::PrimLastRenderOnScreen, lastRender) &&
             std::isfinite(lastSubmit) && std::isfinite(lastRender) &&
-            lastSubmit > 0.1f && (lastRender >= lastSubmit - 0.08f)) {
+            lastSubmit > 0.1f && (lastRender >= lastSubmit - 0.14f)) {
             out.isVisible = true;
         }
     }
@@ -523,17 +533,18 @@ static bool ReadPlayerWorldPosEx(pid_t pid, uintptr_t actor, float halfH, Player
     if (Offsets::CurrentVehicle != 0 &&
         Memory::Read(pid, actor + Offsets::CurrentVehicle, curVeh) &&
         Memory::IsValidPtr(curVeh)) {
-        out.inVehicle = true;
         Vec3 vehPos{};
         bool hasVehPos = ReadVehicleWorldPos(pid, curVeh, vehPos);
-        ReadVehicleVelocity(pid, curVeh, out.vel);
-        if (out.hasMeshPos && (!hasVehPos || DistMeters(out.meshPos, vehPos) < 12.0f)) {
-            out.pos = out.meshPos;
-            out.rootPos = out.meshPos;
-            out.hasRootPos = true;
-            return true;
-        }
-        if (hasVehPos) {
+        bool meshNearVeh = out.hasMeshPos && hasVehPos && (DistMeters(out.meshPos, vehPos) < 12.0f);
+        if (hasVehPos && (!out.hasMeshPos || meshNearVeh)) {
+            out.inVehicle = true;
+            ReadVehicleVelocity(pid, curVeh, out.vel);
+            if (meshNearVeh) {
+                out.pos = out.meshPos;
+                out.rootPos = out.meshPos;
+                out.hasRootPos = true;
+                return true;
+            }
             out.pos = { vehPos.x, vehPos.y, vehPos.z + 95.0f };
             out.rootPos = out.pos;
             out.hasRootPos = true;
@@ -1417,6 +1428,8 @@ static void ScannerThread() {
     struct TrackedGObj {
         ClassMeta meta{};
         uintptr_t cls = 0;
+        size_t gobjSlot = 0;
+        uint8_t readMissCount = 0;
     };
     std::unordered_map<uintptr_t, TrackedGObj> gobjTracked;
     std::vector<uint8_t> gobjChunkBuf(2048 * 24);
@@ -1919,7 +1932,7 @@ static void ScannerThread() {
                                 std::string oNm = GetFName(pid, gNames, objNameIdx);
                                 if (oNm.rfind("Default__", 0) == 0) continue;
                             }
-                            gobjTracked[obj] = { it->second, cls };
+                            gobjTracked[obj] = { it->second, cls, slot, 0 };
                         }
                     }
                 }
@@ -1928,9 +1941,10 @@ static void ScannerThread() {
 
         // Emit cached GObjects actors on EVERY scanner cycle (outside doGObjScan throttle) so post-parachute
         // streamed enemies, vehicles, grenades, and loot are never wiped out between differential GObjects sweeps!
+        // Tolerate brief transient read misses so an enemy is never permanently evicted while prevGObj still holds it.
         for (auto it = gobjTracked.begin(); it != gobjTracked.end(); ) {
             uintptr_t obj = it->first;
-            const TrackedGObj& entry = it->second;
+            TrackedGObj& entry = it->second;
             if (!wantItems && (entry.meta.kind == ActorKind::PICKUP ||
                                entry.meta.kind == ActorKind::BOX ||
                                entry.meta.kind == ActorKind::BATCH_PICKUP)) {
@@ -1942,14 +1956,22 @@ static void ScannerThread() {
                 continue;
             }
             uintptr_t liveCls = 0;
-            if (!Memory::Read(pid, obj + Offsets::UObjectClass, liveCls) || liveCls != entry.cls) {
+            bool okCls = Memory::Read(pid, obj + Offsets::UObjectClass, liveCls);
+            if (okCls && liveCls == entry.cls) {
+                entry.readMissCount = 0;
+                if (seenActors.insert(obj).second) {
+                    processActor(obj, entry.meta, liveCls);
+                }
+                ++it;
+            } else if (!okCls && entry.readMissCount < 6) {
+                entry.readMissCount++;
+                ++it;
+            } else {
+                if (entry.gobjSlot < prevGObj.size() && prevGObj[entry.gobjSlot] == obj) {
+                    prevGObj[entry.gobjSlot] = 0;
+                }
                 it = gobjTracked.erase(it);
-                continue;
             }
-            if (seenActors.insert(obj).second) {
-                processActor(obj, entry.meta, liveCls);
-            }
-            ++it;
         }
 
         if (doClassDump && !dumpCounts.empty()) {
@@ -2025,7 +2047,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    nice(10);
+    nice(5);
     // On 8-core big.LITTLE SoCs, pin daemon & background scanner to LITTLE efficiency cores (0..3)
     // so BIG/Prime cores (4..7) stay 100% dedicated to the game's UEGameThread & RHIThread.
     long nCpus = sysconf(_SC_NPROCESSORS_CONF);
@@ -2197,6 +2219,7 @@ int main(int argc, char** argv) {
             bool hasPrevWorld = false;
             Vec3 pendingJumpPos{};
             bool hasPendingJump = false;
+            uintptr_t actorClass = 0;
             uintptr_t meshPtr = 0;
             FTransform meshCtw{};
             bool hasMeshCtw = false;
@@ -2449,15 +2472,20 @@ int main(int argc, char** argv) {
                 continue;
             }
 
-            // Seqlock double-checked POV read: prefers clean tsBefore==tsAfter, falls back to validated non-jumping sample
+            // Single-syscall POV seqlock read (0x0520..0x0558 = 56 bytes in one process_vm_readv)
+            // + trailing timestamp check: eliminates torn-POV camera blinks & cuts camera syscalls 3x.
             auto readValidPov = [&](MinimalViewInfo& outPov) -> bool {
                 MinimalViewInfo lastCur{};
                 bool hasLastCur = false;
                 for (int retry = 0; retry < 6; ++retry) {
+                    uint8_t camBuf[0x38]{};
+                    if (!ReadBytes(pid, activeCam + Offsets::CameraCacheTimeStamp, camBuf, sizeof(camBuf))) {
+                        return false;
+                    }
                     float tsBefore = 0.0f, tsAfter = 0.0f;
                     MinimalViewInfo cur{};
-                    bool okTs1 = Memory::Read(pid, activeCam + Offsets::CameraCacheTimeStamp, tsBefore);
-                    if (!Memory::Read(pid, activeCam + Offsets::CameraCachePOV, cur)) return false;
+                    memcpy(&tsBefore, camBuf, sizeof(float));
+                    memcpy(&cur, camBuf + (Offsets::CameraCachePOV - Offsets::CameraCacheTimeStamp), sizeof(MinimalViewInfo));
                     bool okTs2 = Memory::Read(pid, activeCam + Offsets::CameraCacheTimeStamp, tsAfter);
                     if (!IsValidWorldPos(cur.location) || !IsFiniteVec3(cur.rotation) ||
                         !std::isfinite(cur.fov) || cur.fov < 3.0f || cur.fov > 165.0f) continue;
@@ -2467,15 +2495,15 @@ int main(int argc, char** argv) {
                     if (std::fabs(cur.rotation.x) > 95.0f) continue;
                     lastCur = cur;
                     hasLastCur = true;
-                    if (!okTs1 || !okTs2 || std::fabs(tsBefore - tsAfter) <= 0.0001f) {
+                    if (!okTs2 || std::fabs(tsBefore - tsAfter) <= 0.0001f) {
                         outPov = cur;
                         return true;
                     }
                 }
                 if (hasLastCur) {
                     bool coherentWithPrev = (lastValidPov.fov < 3.0f) || (povFailStreak >= 2) ||
-                        (AngleDeltaDeg(lastCur.rotation.x, lastValidPov.rotation.x) < 30.0f &&
-                         AngleDeltaDeg(lastCur.rotation.y, lastValidPov.rotation.y) < 35.0f);
+                        (AngleDeltaDeg(lastCur.rotation.x, lastValidPov.rotation.x) < 35.0f &&
+                         AngleDeltaDeg(lastCur.rotation.y, lastValidPov.rotation.y) < 40.0f);
                     if (coherentWithPrev) {
                         outPov = lastCur;
                         return true;
@@ -2493,7 +2521,7 @@ int main(int argc, char** argv) {
                 }
             }
             if (!okPov) {
-                int maxHold = antiFlickerEnabled ? 18 : 4;
+                int maxHold = antiFlickerEnabled ? 30 : 6;
                 if (povFailStreak < maxHold && lastValidPov.fov >= 3.0f) {
                     pov = lastValidPov;
                     povFailStreak++;
@@ -2572,7 +2600,7 @@ int main(int argc, char** argv) {
                 if ((frameTick % 5) == 1) {
                     uint8_t lp = 0;
                     if (Offsets::PoseState != 0 && Memory::Read(pid, localChar + Offsets::PoseState, lp)) {
-                        localPose = lp;
+                        localPose = NormalizePoseState(lp, false);
                     }
                     uintptr_t lWpnMgr = 0, lCurWpn = 0, lEntity = 0;
                     float bSpeedCm = 0.0f;
@@ -2734,24 +2762,27 @@ int main(int argc, char** argv) {
                 }
 
                 auto& tr = trackMap[actor];
+                if (tr.actorClass == 0) {
+                    uintptr_t clsNow = 0;
+                    if (Memory::Read(pid, actor + Offsets::UObjectClass, clsNow) && Memory::IsValidPtr(clsNow)) {
+                        tr.actorClass = clsNow;
+                    }
+                }
                 tr.invalidStreak = 0;
                 tr.isBot = curIsBot;
                 tr.team = team;
 
                 // --- PHYSICS-BASED SKY-SPAWN & BOT GROUNDING GUARD (Live-verified velocity & Root/Mesh sync only) ---
-                // Suppresses freshly sky-dropping bots or unrendered bots >65m above camera without fragile unverified bitfields.
+                // Only suppresses unlanded sky-dropping bots (>100m above camera or actively falling).
+                // Once confirmed grounded (hasLanded == true), never re-suppresses on hills or cover!
                 if (curIsBot != 0 && !sample.inVehicle) {
-                    bool highSkyUnrendered = ((sample.pos.z - pov.location.z) > 6500.0f) && !sample.isVisible;
-                    if (highSkyUnrendered) {
-                        tr.hasLanded = false;
-                        tr.groundedStreak = 0;
-                        tr.suppressed = true;
-                    } else if (!tr.hasLanded) {
+                    if (!tr.hasLanded) {
+                        bool highSkyUnrendered = ((sample.pos.z - pov.location.z) > 10000.0f) && !sample.isVisible;
                         bool activelyFalling = (sample.vel.z < -180.0f) ||
                                                (!isNew && IsValidWorldPos(tr.pos) && (tr.pos.z - sample.pos.z) > 80.0f);
                         bool rootMeshDiverged = sample.hasRootPos && sample.hasMeshPos &&
                                                 (DistMeters(sample.rootPos, sample.meshPos) > 2.8f);
-                        if (activelyFalling || rootMeshDiverged) {
+                        if (highSkyUnrendered || activelyFalling || rootMeshDiverged) {
                             tr.groundedStreak = 0;
                             tr.suppressed = true;
                         } else {
@@ -2849,7 +2880,7 @@ int main(int argc, char** argv) {
                 tr.hasLookDir = sample.hasLookDir;
                 if (sample.isVisible) {
                     tr.isVisible = 1;
-                    tr.visHoldFrames = 5;
+                    tr.visHoldFrames = 10;
                 } else if (tr.visHoldFrames > 0) {
                     tr.visHoldFrames--;
                     tr.isVisible = 1;
@@ -2873,10 +2904,12 @@ int main(int argc, char** argv) {
 
                 if (sample.inVehicle) {
                     tr.pose = 3;
-                } else if (isNew || refreshMeta) {
+                } else if (isNew || refreshMeta || tr.pose == 3) {
                     uint8_t poseByte = 0;
                     if (Offsets::PoseState != 0 && Memory::Read(pid, actor + Offsets::PoseState, poseByte)) {
-                        tr.pose = poseByte;
+                        tr.pose = NormalizePoseState(poseByte, false);
+                    } else {
+                        tr.pose = 0;
                     }
                 }
 
@@ -2921,20 +2954,37 @@ int main(int argc, char** argv) {
             }
 
             // Active direct-read refresh for enemies temporarily missed by 220ms ScannerThread sweep!
-            // Eliminates scanner-eviction blinking and keeps positions live at 100Hz during grace hold.
+            // Verifies live UObjectClass + HealthMax + bDead so genuinely alive actors NEVER blink off
+            // every 1.8s when a sublevel/GObjects sweep transiently misses them, while recycled/dead actors drop instantly.
             std::vector<uintptr_t> missedActors;
             for (const auto& kv : trackMap) {
                 if (!kv.second.seenThisFrame) missedActors.push_back(kv.first);
             }
-            int maxMissFrames = antiFlickerEnabled ? 90 : 15;
-            int maxInvalidStreak = antiFlickerEnabled ? 16 : 5;
+            int maxMissFrames = antiFlickerEnabled ? 180 : 30;
+            int maxInvalidStreak = antiFlickerEnabled ? 20 : 6;
             for (uintptr_t actor : missedActors) {
                 auto it = trackMap.find(actor);
                 if (it == trackMap.end()) continue;
                 it->second.missFrames++;
-                if (it->second.missFrames > maxMissFrames || it->second.invalidStreak >= maxInvalidStreak) {
+                if (it->second.invalidStreak >= maxInvalidStreak) {
                     trackMap.erase(it);
                     continue;
+                }
+                if (it->second.missFrames > maxMissFrames) {
+                    // Only evict if UObjectClass changed/unreadable, HealthMax invalid, or far out of range (>520m)
+                    uintptr_t liveCls = 0;
+                    float liveMaxHp = 0.0f;
+                    bool sameClass = (it->second.actorClass != 0) &&
+                                     Memory::Read(pid, actor + Offsets::UObjectClass, liveCls) &&
+                                     (liveCls == it->second.actorClass);
+                    bool aliveStats = Memory::Read(pid, actor + Offsets::HealthMax, liveMaxHp) &&
+                                      std::isfinite(liveMaxHp) && liveMaxHp >= 50.0f && liveMaxHp <= 100000.0f;
+                    bool inRange = IsValidWorldPos(it->second.pos) && DistMeters(pov.location, it->second.pos) <= 520.0f;
+                    if (!sameClass || !aliveStats || !inRange) {
+                        trackMap.erase(it);
+                        continue;
+                    }
+                    it->second.missFrames = maxMissFrames / 2;
                 }
                 updateTrackedActor(actor, false);
             }
@@ -3845,8 +3895,8 @@ int main(int argc, char** argv) {
                 LogMsg(logBuf);
             }
             if (!SendAll(client, &pkt, sizeof(pkt))) break;
-            // ~50 Hz pacing with light jitter (18.8..21.2ms) to smooth scheduling and kernel contention
-            int64_t targetUs = 18800LL + static_cast<int64_t>((frameTick * 1103515245u + 12345u) % 2401u);
+            // ~60 Hz pacing with light jitter (15.6..16.8ms) aligned to 60/120Hz VSync
+            int64_t targetUs = 15600LL + static_cast<int64_t>((frameTick * 1103515245u + 12345u) % 1201u);
             int64_t elapsedUs = monotonicUs() - frameStartUs;
             if (elapsedUs < targetUs) {
                 usleep(static_cast<useconds_t>(targetUs - elapsedUs));

@@ -87,6 +87,7 @@ Proto::TouchTelemetry gTouchTel{};
 
 std::mutex gLifecycleMutex;
 std::mutex gSockNameMutex;
+std::mutex gSendMutex;
 std::string gSocketName{Proto::UNIX_SOCKET_NAME};
 std::atomic<uint64_t> gFrameSeq{0};
 
@@ -230,6 +231,7 @@ void SendClientRequest(int fd, int screenW, int screenH) {
     req.touch.recoilComp    = std::clamp(gSettings.touchRecoilComp.load(), 0.0f, 30.0f);
     req.touch.deadzonePx    = std::clamp(gSettings.touchDeadzone.load(), 0.0f, 15.0f);
 
+    std::lock_guard<std::mutex> slk(gSendMutex);
     (void)send(fd, &req, sizeof(req), MSG_NOSIGNAL | MSG_DONTWAIT);
 }
 
@@ -270,7 +272,7 @@ int ConnectUnixDaemon() {
     if (fd < 0) return -1;
 
     struct timeval tv{};
-    tv.tv_sec = 2;
+    tv.tv_sec = 5;
     tv.tv_usec = 0;
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
@@ -351,7 +353,7 @@ void ReceiverLoop() {
             }
 
             const bool holdEnabled = gSettings.antiFlickerHold.load();
-            const int maxHold = holdEnabled ? 24 : 0;
+            const int maxHold = holdEnabled ? 30 : 0;
 
             std::lock_guard<std::mutex> lk(gFrameMutex);
             Proto::FramePacket& cur = gFrames[gReadIdx];

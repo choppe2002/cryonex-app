@@ -1137,7 +1137,6 @@ public class FloatLogo extends Service {
         });
         addToggle(tabs[0], "Player Name", CryonexConfig.showPlayerName, c -> { CryonexConfig.showPlayerName = c; save(); });
         addToggle(tabs[0], "Squad / Team ID Badge", CryonexConfig.showTeamBadge, c -> { CryonexConfig.showTeamBadge = c; save(); });
-        addToggle(tabs[0], "Show Teams Count (HUD)", CryonexConfig.showTeamsCount, c -> { CryonexConfig.showTeamsCount = c; save(); });
         addToggle(tabs[0], "Enemy Weapon & Clip Ammo", CryonexConfig.showEnemyWeapon, c -> { CryonexConfig.showEnemyWeapon = c; save(); });
         addToggle(tabs[0], "Enemy Pose & VIS Status", CryonexConfig.showEnemyStatus, c -> { CryonexConfig.showEnemyStatus = c; save(); });
         addToggle(tabs[0], "Visibility Colors (LOS)", CryonexConfig.showVisibleHighlight, c -> { CryonexConfig.showVisibleHighlight = c; save(); });
@@ -2261,15 +2260,9 @@ public class FloatLogo extends Service {
             AppUpdater.showOverlayBanner(this, "Offset sync already running...", AppUpdater.BANNER_INFO);
             return;
         }
-        String defaultBin = LoaderActivity.getDaemonNameForAbi();
-        String savedPath = getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
-                .getString("daemonPath", MainActivity.daemonPath);
-        File bin = (savedPath != null && !savedPath.isEmpty()) ? new File(savedPath) : new File(getFilesDir(), defaultBin);
-        if (!bin.exists() || bin.length() < 1024) {
-            bin = new File(getFilesDir(), defaultBin);
-        }
-        if (!bin.exists() || bin.length() < 1024) {
-            AppUpdater.showOverlayBanner(this, "Cryonex Engine not synced — tap SYNC ENGINE in Cryonex app.", AppUpdater.BANNER_ERROR);
+        File bin = LoaderActivity.resolveBundledDaemon(this);
+        if (bin == null || !bin.exists() || bin.length() < 1024) {
+            AppUpdater.showOverlayBanner(this, "Bundled Cryonex Engine missing — reinstall Cryonex APK.", AppUpdater.BANNER_ERROR);
             return;
         }
         final String binPath = bin.getAbsolutePath();

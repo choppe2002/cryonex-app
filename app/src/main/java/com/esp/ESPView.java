@@ -125,7 +125,7 @@ public class ESPView extends View {
             if (!running) return;
             long nowMs = SystemClock.uptimeMillis();
             int fps = CryonexConfig.targetFps;
-            long minIntervalMs = (fps <= 35) ? 26L : (fps <= 65 ? 10L : 0L);
+            long minIntervalMs = (fps <= 35) ? 26L : (fps <= 65 ? 8L : 0L);
             long curSeq = com.main.Overlay.safeGetFrameSeq();
             boolean dirty = (curSeq != lastDrawnSeq) || (nowMs - lastDrawTimeMs >= 250L) || (activeCalibState != 0);
             if (dirty && (nowMs - lastDrawTimeMs >= minIntervalMs)) {
@@ -168,9 +168,7 @@ public class ESPView extends View {
     private float nearestGrenadeDist = 999f;
     private String nearestGrenadeLabel = "FRAG";
 
-    // Unique enemy squad/team counter & Aiming-At-You alert state (same-frame synced)
-    private final int[] uniqueTeamIds = new int[MAX_RADAR_DOTS];
-    private int uniqueTeamCount = 0;
+    // Aiming-At-You alert & HUD frame state (same-frame synced)
     private int aimingAtMeCount = 0;
     private float nearestAimingDist = 999f;
     private boolean hasHudFrame = false;
@@ -283,19 +281,10 @@ public class ESPView extends View {
         rightAlertCnt = 0;
         hasDangerGrenade = false;
         nearestGrenadeDist = 999f;
-        uniqueTeamCount = 0;
         aimingAtMeCount = 0;
         nearestAimingDist = 999f;
         hasHudFrame = false;
         itemsDrawnThisFrame = 0;
-    }
-
-    private void recordEnemyTeam(int team, boolean isBot) {
-        if (isBot || team <= 0 || uniqueTeamCount >= uniqueTeamIds.length) return;
-        for (int i = 0; i < uniqueTeamCount; i++) {
-            if (uniqueTeamIds[i] == team) return;
-        }
-        uniqueTeamIds[uniqueTeamCount++] = team;
     }
 
     private void scheduleNextFrame() {
@@ -573,11 +562,7 @@ public class ESPView extends View {
         if (hasHudFrame && CryonexConfig.showHudTop) {
             String leftTxt;
             if (hudStatus == 0) {
-                if (CryonexConfig.showTeamsCount && uniqueTeamCount > 0) {
-                    leftTxt = "PLY " + hudRealPlayers + " • " + uniqueTeamCount + " TM";
-                } else {
-                    leftTxt = "PLY " + hudRealPlayers;
-                }
+                leftTxt = "PLY " + hudRealPlayers;
             } else if (hudStatus == 1) {
                 leftTxt = "SCAN OFFSETS FIRST";
             } else if (hudStatus == 2) {
@@ -1173,7 +1158,6 @@ public class ESPView extends View {
                            int weaponAmmo, boolean isVisible, float leadX, float leadY,
                            float radarX, float radarY) {
         addRadarPoint(radarX, radarY, isBot, isVisible);
-        recordEnemyTeam(team, isBot);
         boolean daemonLocked = (boneMask & 0x8000) != 0;
         boolean aimingAtMe   = (boneMask & 0x10000) != 0;
         if (aimingAtMe && dist <= CryonexConfig.maxDistance) {

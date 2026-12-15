@@ -1,3 +1,4 @@
-Cryonex v1.9.8: Added Floating Aim Quick Icon (⊕ Crosshair = paused / ✕ Kathiraya = active) with Aiming-tab enable/disable toggle, Aim Visible Only (LOS) lock, and effortless manual camera override when not firing vs hard strict lock while firing
-Added Image-matched ESP upgrades: Bone Joint Dots, HP Number on Bar, Top/Side Health Bar Style, Show Teams Count on HUD, Enemy Pose & VIS status pill (e.g. VEHICLE • VIS / STAND • VIS), and Aiming At You alert
-Removed Web/LAN 2D Radar from floating menu and locked Anti-Flicker Frame Hold & Micro-Jitter Smoothing permanently ON (removed from Perf tab)
+• Fixed walking/sprinting players falsely showing VEHICLE • VIS (now only shown when actually inside a vehicle)
+• Cleaned up top PLY / BOT HUD by removing the TM counter
+• Fixed ESP signal-light flickering across scanner sweeps, GObjects reads & 60Hz VSync
+• Bundled the Cryonex Engine daemon directly inside the APK (instant offline start, no Sync Engine download needed)

@@ -93,13 +93,12 @@ public class MainActivity extends AppCompatActivity {
     private TextView txtAccountPlan;
     private TextView txtAccountRemaining;
     private Button btnStart;
-    private Button btnUpdateDaemon;
     private boolean syncingShieldSwitch = false;
     private boolean guestResetInFlight = false;
     private AnimatorSet mainLogoPulseAnim = null;
 
     private String getExpectedDaemonBuildStamp() {
-        return BuildConfig.RELEASE_TAG + "_b" + BuildConfig.VERSION_CODE;
+        return "bundled_b" + BuildConfig.VERSION_CODE;
     }
 
     private boolean enforceAuthOrRedirect() {
@@ -181,7 +180,6 @@ public class MainActivity extends AppCompatActivity {
         btnCleanLogs = findViewById(R.id.btnCleanLogs);
         btnStart = findViewById(R.id.btnStart);
         Button btnStop = findViewById(R.id.btnStop);
-        btnUpdateDaemon = findViewById(R.id.btnUpdateDaemon);
         Button btnCheckUpdate = findViewById(R.id.btnCheckUpdate);
         Button btnTelegram = findViewById(R.id.btnTelegram);
         btnCheckUpdate.setText("CHECK FOR UPDATES (v" + BuildConfig.VERSION_NAME + ")");
@@ -201,19 +199,20 @@ public class MainActivity extends AppCompatActivity {
         });
 
         SharedPreferences prefs = getSharedPreferences("cryonex_prefs", MODE_PRIVATE);
-        if (daemonPath == null || daemonPath.isEmpty()) {
-            daemonPath = prefs.getString("daemonPath", "");
-        }
-        String daemonSrc = prefs.getString("daemonSource", "Not Synced");
-        String cachedVer = prefs.getString("daemonVersion", "");
-        if (!getExpectedDaemonBuildStamp().equals(cachedVer) || daemonPath == null || daemonPath.isEmpty() || !new File(daemonPath).exists()) {
-            daemonSrc = "Not Synced";
-        } else if (daemonSrc.startsWith("Remote")) {
-            daemonSrc = "Remote (" + BuildConfig.RELEASE_TAG + ")";
+        File bundledDaemon = LoaderActivity.resolveBundledDaemon(this);
+        boolean daemonReady = (bundledDaemon != null && bundledDaemon.exists() && bundledDaemon.length() > 1024);
+        String daemonSrc = daemonReady ? ("Bundled (v" + BuildConfig.VERSION_NAME + ")") : "Missing";
+        if (daemonReady) {
+            daemonPath = bundledDaemon.getAbsolutePath();
+            prefs.edit()
+                    .putString("daemonPath", daemonPath)
+                    .putString("daemonVersion", getExpectedDaemonBuildStamp())
+                    .putString("daemonSource", daemonSrc)
+                    .apply();
         }
         txtDaemon.setText(daemonSrc);
         txtDaemon.setTextColor(ContextCompat.getColor(this,
-                "Not Synced".equals(daemonSrc) ? R.color.cx_err : R.color.cx_ok));
+                daemonReady ? R.color.cx_ok : R.color.cx_err));
 
         CryonexConfig.execMode = CryonexConfig.MODE_ROOT;
         selectedGame = CryonexConfig.gameVersion;
@@ -311,7 +310,6 @@ public class MainActivity extends AppCompatActivity {
             AppUpdater.showBanner(this, "All Cryonex services stopped, shield OFF & logs cleaned", AppUpdater.BANNER_INFO);
         });
 
-        btnUpdateDaemon.setOnClickListener(v -> downloadDaemonFromServer());
         btnCheckUpdate.setOnClickListener(v -> AppUpdater.checkForUpdate(this, false));
 
         btnTelegram.setOnClickListener(v -> {
@@ -572,18 +570,6 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private String resolveDaemonAssetName() {
-        String primaryAbi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0)
-                ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
-        if ("x86_64".equals(primaryAbi)) {
-            return selected64 ? "sock_x86_64" : "sock_x86";
-        }
-        if ("x86".equals(primaryAbi)) {
-            return "sock_x86";
-        }
-        return selected64 ? "sock64" : "sock";
-    }
-
     private void launchCryonex() {
         if (!enforceAuthOrRedirect()) return;
 
@@ -623,18 +609,17 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
 
-        SharedPreferences prefs = getSharedPreferences("cryonex_prefs", MODE_PRIVATE);
-        String assetName = resolveDaemonAssetName();
-        String cachedVer = prefs.getString("daemonVersion", "");
-        File daemonFile = new File(getFilesDir(), assetName);
-        if (!getExpectedDaemonBuildStamp().equals(cachedVer) || !daemonFile.exists() || daemonFile.length() < 1024) {
-            AppUpdater.showBanner(this, "Cryonex Engine not synced. Tap SYNC ENGINE first.", AppUpdater.BANNER_ERROR);
+        File daemonFile = LoaderActivity.resolveBundledDaemon(this);
+        if (daemonFile == null || !daemonFile.exists() || daemonFile.length() < 1024) {
+            AppUpdater.showBanner(this, "Bundled Cryonex Engine missing. Reinstall Cryonex APK.", AppUpdater.BANNER_ERROR);
             return;
         }
-        //noinspection ResultOfMethodCallIgnored
-        daemonFile.setExecutable(true, false);
-
         daemonPath = daemonFile.getAbsolutePath();
+        getSharedPreferences("cryonex_prefs", MODE_PRIVATE).edit()
+                .putString("daemonPath", daemonPath)
+                .putString("daemonVersion", getExpectedDaemonBuildStamp())
+                .putString("daemonSource", "Bundled (v" + BuildConfig.VERSION_NAME + ")")
+                .apply();
         if (!hasRoot) {
             showRootDialog();
             return;
@@ -1343,51 +1328,6 @@ public class MainActivity extends AppCompatActivity {
         }
         refreshRootStatus(showPopupIfDenied);
         refreshUnifiedShieldCard();
-    }
-
-    private void downloadDaemonFromServer() {
-        String assetName = resolveDaemonAssetName();
-        String tag = BuildConfig.RELEASE_TAG;
-        String buildStamp = getExpectedDaemonBuildStamp();
-        String url = SplashActivity.safeDaemonBaseUrl() + assetName;
-        btnUpdateDaemon.setEnabled(false);
-        btnUpdateDaemon.setText("SYNCING...");
-        txtDaemon.setText("Syncing " + tag + "...");
-        txtDaemon.setTextColor(ContextCompat.getColor(this, R.color.cx_accent));
-
-        new Thread(() -> {
-            try {
-                File f = ArchiveExtractor.downloadExecutable(this, url, assetName,
-                        (pct, dl, total) -> runOnUiThread(() -> {
-                            if (pct >= 0) btnUpdateDaemon.setText(pct + "%");
-                        }));
-                daemonPath = f.getAbsolutePath();
-                getSharedPreferences("cryonex_prefs", MODE_PRIVATE).edit()
-                        .putString("daemonPath", daemonPath)
-                        .putString("daemonVersion", buildStamp)
-                        .putString("daemonSource", "Remote (" + tag + ")")
-                        .apply();
-                runOnUiThread(() -> {
-                    btnUpdateDaemon.setEnabled(true);
-                    btnUpdateDaemon.setText("SYNC ENGINE");
-                    txtDaemon.setText("Remote (" + tag + ")");
-                    txtDaemon.setTextColor(ContextCompat.getColor(this, R.color.cx_ok));
-                    AppUpdater.showBanner(this, "Cryonex Engine synced!", AppUpdater.BANNER_SUCCESS);
-                });
-            } catch (Exception e) {
-                String rawErr = e.getMessage() != null ? e.getMessage() : "Network error";
-                String hint = rawErr.contains("404")
-                        ? "Engine update unavailable right now. Try again later."
-                        : "Engine sync failed. Check internet and retry.";
-                runOnUiThread(() -> {
-                    btnUpdateDaemon.setEnabled(true);
-                    btnUpdateDaemon.setText("SYNC ENGINE");
-                    txtDaemon.setText("Not Synced");
-                    txtDaemon.setTextColor(ContextCompat.getColor(this, R.color.cx_err));
-                    AppUpdater.showBanner(this, hint, AppUpdater.BANNER_ERROR);
-                });
-            }
-        }).start();
     }
 
     private void refreshRootStatus(boolean showPopupIfDenied) {

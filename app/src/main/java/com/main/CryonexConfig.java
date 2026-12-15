@@ -75,7 +75,7 @@ public final class CryonexConfig {
     public static volatile boolean showDistance = true;
     public static volatile boolean showPlayerName = true;
     public static volatile boolean showTeamBadge = true;
-    public static volatile boolean showTeamsCount = true;
+    public static volatile boolean showTeamsCount = false;
     public static volatile boolean showEnemyWeapon = true;
     public static volatile boolean showEnemyStatus = true;
     public static volatile boolean showAimingAtYou = true;
@@ -258,7 +258,7 @@ public final class CryonexConfig {
         showDistance = p.getBoolean("showDistance", true);
         showPlayerName = p.getBoolean("showPlayerName", true);
         showTeamBadge = p.getBoolean("showTeamBadge", true);
-        showTeamsCount = p.getBoolean("showTeamsCount", true);
+        showTeamsCount = false;
         showEnemyWeapon = p.getBoolean("showEnemyWeapon", true);
         showEnemyStatus = p.getBoolean("showEnemyStatus", true);
         showAimingAtYou = p.getBoolean("showAimingAtYou", true);
@@ -699,7 +699,7 @@ public final class CryonexConfig {
             showDistance = o.optBoolean("showDistance", showDistance);
             showPlayerName = o.optBoolean("showPlayerName", showPlayerName);
             showTeamBadge = o.optBoolean("showTeamBadge", showTeamBadge);
-            showTeamsCount = o.optBoolean("showTeamsCount", showTeamsCount);
+            showTeamsCount = false;
             showEnemyWeapon = o.optBoolean("showEnemyWeapon", showEnemyWeapon);
             showEnemyStatus = o.optBoolean("showEnemyStatus", showEnemyStatus);
             showAimingAtYou = o.optBoolean("showAimingAtYou", showAimingAtYou);

@@ -3,8 +3,10 @@ package com.main;
 import android.animation.AnimatorSet;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.Typeface;
@@ -33,6 +35,10 @@ import com.cryonex.app.BuildConfig;
 import com.cryonex.app.R;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 public class LoaderActivity extends AppCompatActivity {
     private TextView statusText;
@@ -46,12 +52,83 @@ public class LoaderActivity extends AppCompatActivity {
     }
 
     public static String getDaemonNameForAbi() {
-        String primaryAbi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0)
-                ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
-        if ("arm64-v8a".equals(primaryAbi)) return "sock64";
-        if ("x86_64".equals(primaryAbi)) return "sock_x86_64";
-        if ("x86".equals(primaryAbi)) return "sock_x86";
-        return "sock";
+        return "libsock.so";
+    }
+
+    /**
+     * Resolves the APK-bundled Cryonex daemon (`libsock.so`).
+     * 1) Fast path: `applicationInfo.nativeLibraryDir/libsock.so` (extracted on install with useLegacyPackaging=true).
+     * 2) Fallback: extracts `lib/<abi>/libsock.so` from the installed APK zip into `filesDir/sock`.
+     */
+    public static File resolveBundledDaemon(Context ctx) {
+        if (ctx == null) return null;
+        ApplicationInfo ai = ctx.getApplicationInfo();
+        if (ai != null && ai.nativeLibraryDir != null) {
+            File nativeLib = new File(ai.nativeLibraryDir, "libsock.so");
+            if (nativeLib.exists() && nativeLib.length() > 1024) {
+                return nativeLib;
+            }
+        }
+        File outFile = new File(ctx.getFilesDir(), "sock");
+        SharedPreferences prefs = ctx.getSharedPreferences("cryonex_prefs", Context.MODE_PRIVATE);
+        String expectedStamp = "bundled_b" + BuildConfig.VERSION_CODE;
+        if (expectedStamp.equals(prefs.getString("daemonVersion", ""))
+                && outFile.exists() && outFile.length() > 1024) {
+            //noinspection ResultOfMethodCallIgnored
+            outFile.setExecutable(true, false);
+            return outFile;
+        }
+        if (ai == null || ai.sourceDir == null) return null;
+        String[] abis = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0)
+                ? Build.SUPPORTED_ABIS : new String[]{"arm64-v8a", "armeabi-v7a", "x86_64", "x86"};
+        File tmpFile = new File(ctx.getFilesDir(), "sock.tmp");
+        try (ZipFile zf = new ZipFile(ai.sourceDir)) {
+            ZipEntry entry = null;
+            for (String abi : abis) {
+                entry = zf.getEntry("lib/" + abi + "/libsock.so");
+                if (entry != null) break;
+            }
+            if (entry == null) return null;
+            byte[] magic = new byte[4];
+            int magicGot = 0;
+            try (InputStream in = zf.getInputStream(entry);
+                 FileOutputStream fos = new FileOutputStream(tmpFile)) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    if (magicGot < 4) {
+                        int copy = Math.min(4 - magicGot, n);
+                        System.arraycopy(buf, 0, magic, magicGot, copy);
+                        magicGot += copy;
+                    }
+                    fos.write(buf, 0, n);
+                }
+            }
+            if (magicGot < 4 || magic[0] != 0x7F || magic[1] != 'E' || magic[2] != 'L' || magic[3] != 'F') {
+                //noinspection ResultOfMethodCallIgnored
+                tmpFile.delete();
+                return null;
+            }
+            if (outFile.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                outFile.delete();
+            }
+            if (!tmpFile.renameTo(outFile)) {
+                //noinspection ResultOfMethodCallIgnored
+                tmpFile.delete();
+                return null;
+            }
+            //noinspection ResultOfMethodCallIgnored
+            outFile.setExecutable(true, false);
+            prefs.edit().putString("daemonVersion", expectedStamp).apply();
+            return outFile;
+        } catch (Throwable ignored) {
+            if (tmpFile.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tmpFile.delete();
+            }
+            return null;
+        }
     }
 
     private Drawable buildAuroraProgressDrawable() {
@@ -187,49 +264,34 @@ public class LoaderActivity extends AppCompatActivity {
     }
 
     private void prepareDaemonAndLaunch() {
-        String assetName = getDaemonNameForAbi();
-        String tag = BuildConfig.RELEASE_TAG;
-        String buildStamp = tag + "_b" + BuildConfig.VERSION_CODE;
-        String baseUrl = SplashActivity.safeDaemonBaseUrl();
-        String remoteUrl = baseUrl + assetName;
-        String sourceTag = "Not Synced";
-
+        String buildStamp = "bundled_b" + BuildConfig.VERSION_CODE;
         SharedPreferences prefs = getSharedPreferences("cryonex_prefs", MODE_PRIVATE);
-        File localFile = new File(getFilesDir(), assetName);
-        boolean ready = false;
 
-        try {
-            setStatus("Downloading Cryonex Engine...");
-            File downloaded = ArchiveExtractor.downloadExecutable(this, remoteUrl, assetName,
-                    (pct, dl, total) -> ui.post(() -> {
-                        if (cancelled || isFinishing() || isDestroyed()) return;
-                        if (pct >= 0) {
-                            progressBar.setIndeterminate(false);
-                            progressBar.setProgress(pct);
-                            statusText.setText("Downloading Cryonex Engine (" + pct + "%)...");
-                        }
-                    }));
-            MainActivity.daemonPath = downloaded.getAbsolutePath();
-            sourceTag = "Remote (" + tag + ")";
-            ready = true;
-            prefs.edit().putString("daemonVersion", buildStamp).apply();
-        } catch (Exception ignored) {}
+        setStatus("Preparing Bundled Engine...");
+        File bundled = resolveBundledDaemon(this);
+        boolean ready = (bundled != null && bundled.exists() && bundled.length() > 1024);
+        String sourceTag = ready ? ("Bundled (v" + BuildConfig.VERSION_NAME + ")") : "Missing";
+        if (ready) {
+            MainActivity.daemonPath = bundled.getAbsolutePath();
+        }
 
-        String cachedVer = prefs.getString("daemonVersion", "");
-        if (!ready && buildStamp.equals(cachedVer) && localFile.exists() && localFile.length() > 1024) {
-            //noinspection ResultOfMethodCallIgnored
-            localFile.setExecutable(true, false);
-            MainActivity.daemonPath = localFile.getAbsolutePath();
-            sourceTag = "Remote (" + tag + ")";
-            ready = true;
+        // Remove any legacy remotely-downloaded daemon files left over from older versions
+        String[] legacyNames = { "sock64", "sock_x86_64", "sock_x86" };
+        for (String legacy : legacyNames) {
+            File lf = new File(getFilesDir(), legacy);
+            if (lf.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                lf.delete();
+            }
         }
 
         prefs.edit()
                 .putString("daemonPath", ready ? MainActivity.daemonPath : "")
-                .putString("daemonSource", ready ? sourceTag : "Not Synced")
+                .putString("daemonVersion", ready ? buildStamp : "")
+                .putString("daemonSource", sourceTag)
                 .apply();
 
-        final String finalMsg = ready ? "Engine ready" : "Tap Sync Engine after login";
+        final String finalMsg = ready ? "Engine ready (Bundled)" : "Engine binary missing";
         ui.postDelayed(() -> {
             if (cancelled || isFinishing() || isDestroyed()) return;
             progressBar.setIndeterminate(false);
@@ -237,6 +299,6 @@ public class LoaderActivity extends AppCompatActivity {
             statusText.setText(finalMsg);
             startActivity(new Intent(LoaderActivity.this, LoginActivity.class));
             finish();
-        }, 300);
+        }, 250);
     }
 }

@@ -300,10 +300,12 @@ public class Overlay extends Service {
             final int h = Math.min(dm.widthPixels, dm.heightPixels);
 
             SharedPreferences prefs = getSharedPreferences("cryonex_prefs", MODE_PRIVATE);
-            String defaultBin = LoaderActivity.getDaemonNameForAbi();
-            String savedPath = prefs.getString("daemonPath", MainActivity.daemonPath);
+            File bundledBin = LoaderActivity.resolveBundledDaemon(this);
+            String savedPath = (bundledBin != null && bundledBin.exists())
+                    ? bundledBin.getAbsolutePath()
+                    : prefs.getString("daemonPath", MainActivity.daemonPath);
             if (savedPath == null || savedPath.isEmpty() || !new File(savedPath).exists()) {
-                savedPath = new File(getFilesDir(), defaultBin).getAbsolutePath();
+                savedPath = new File(getApplicationInfo().nativeLibraryDir, "libsock.so").getAbsolutePath();
             }
             final String daemonPath = savedPath;
             final String sessionSock = randomHex(14);
@@ -351,10 +353,10 @@ public class Overlay extends Service {
                            .append(shellQuote(pidFilePath)).append(") 2>/dev/null; rm -f ")
                            .append(shellQuote(pidFilePath)).append(" 2>/dev/null; fi; ");
                     // Kill masked daemon instances via /proc/<pid>/exe target (works even after argv scrubbing)
-                    killCmd.append("for p in /proc/[0-9]*; do e=$(readlink \"$p/exe\" 2>/dev/null); case \"$e\" in *svc_*|*sock64*|*sock_x86*|*com.cryonex.app/files/*) kill -9 \"${p#/proc/}\" 2>/dev/null;; esac; done; ");
+                    killCmd.append("for p in /proc/[0-9]*; do e=$(readlink \"$p/exe\" 2>/dev/null); case \"$e\" in *svc_*|*libsock*|*sock64*|*sock_x86*|*com.cryonex.app/files/*) kill -9 \"${p#/proc/}\" 2>/dev/null;; esac; done; ");
                     killCmd.append("pkill -9 -f 'kworker.*game' 2>/dev/null; ");
                     killCmd.append("pkill -9 -f ").append(shellQuote(svcPrefix)).append(" 2>/dev/null; ");
-                    killCmd.append("pkill -9 -f sock64 2>/dev/null; killall -9 sock64 sock_x86_64 libsock64.so 2>/dev/null; ");
+                    killCmd.append("pkill -9 -f sock64 2>/dev/null; killall -9 sock64 sock_x86_64 libsock.so libsock64.so 2>/dev/null; ");
                     killCmd.append("rm -f ").append(shellQuote(filesDirPath)).append("/svc_* 2>/dev/null; ");
                     if (prevActiveBin != null && !prevActiveBin.isEmpty()) {
                         String prevName = new File(prevActiveBin).getName();
@@ -437,10 +439,10 @@ public class Overlay extends Service {
                 cmd.append("if [ -f ").append(shellQuote(pidFilePath)).append(" ]; then kill -9 $(cat ")
                    .append(shellQuote(pidFilePath)).append(") 2>/dev/null; rm -f ")
                    .append(shellQuote(pidFilePath)).append(" 2>/dev/null; fi; ");
-                cmd.append("for p in /proc/[0-9]*; do e=$(readlink \"$p/exe\" 2>/dev/null); case \"$e\" in *svc_*|*sock64*|*sock_x86*|*com.cryonex.app/files/*) kill -9 \"${p#/proc/}\" 2>/dev/null;; esac; done; ");
+                cmd.append("for p in /proc/[0-9]*; do e=$(readlink \"$p/exe\" 2>/dev/null); case \"$e\" in *svc_*|*libsock*|*sock64*|*sock_x86*|*com.cryonex.app/files/*) kill -9 \"${p#/proc/}\" 2>/dev/null;; esac; done; ");
                 cmd.append("pkill -9 -f 'kworker.*game' 2>/dev/null; ");
                 cmd.append("pkill -9 -f ").append(shellQuote(svcPrefix)).append(" 2>/dev/null; ");
-                cmd.append("pkill -9 -f sock64 2>/dev/null; killall -9 sock64 sock_x86_64 libsock64.so 2>/dev/null; ");
+                cmd.append("pkill -9 -f sock64 2>/dev/null; killall -9 sock64 sock_x86_64 libsock.so libsock64.so 2>/dev/null; ");
                 cmd.append("rm -f ").append(shellQuote(filesDirPath)).append("/svc_* 2>/dev/null; ");
                 if (activeBin != null && !activeBin.isEmpty()) {
                     String bn = new File(activeBin).getName();
