@@ -183,6 +183,12 @@ namespace Proto {
     enum AimExtraBits : uint8_t {
         AIM_OPT_SKIP_SMOKE        = 1u << 0,
         AIM_OPT_PER_WEAPON_RECOIL = 1u << 1,
+        AIM_OPT_VISIBLE_ONLY      = 1u << 2,
+    };
+
+    enum VisStatusBits : uint8_t {
+        VIS_BIT_LOS           = 1u << 0,
+        VIS_BIT_AIMING_AT_YOU = 1u << 1,
     };
 
     enum LootExtraBits : uint8_t {

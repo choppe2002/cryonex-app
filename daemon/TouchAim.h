@@ -436,14 +436,31 @@ public:
         return 6;                                // 8x / 15x Scope
     }
 
+    void UpdateScreenMetrics(float screenW, float screenH, uint8_t displayRot) {
+        if (screenW >= 64.0f && screenH >= 64.0f) {
+            mLastScreenW.store(screenW, std::memory_order_relaxed);
+            mLastScreenH.store(screenH, std::memory_order_relaxed);
+            mLastDisplayRot.store(displayRot, std::memory_order_relaxed);
+        }
+    }
+
+    bool IsUserOverridingCamera() const {
+        int64_t lastMove = mLastPhysLookMoveUs.load(std::memory_order_relaxed);
+        if (lastMove <= 0) return false;
+        return (MonotonicNowUs() - lastMove) < 180000LL;
+    }
+
     // Closed-loop per-scope adaptive PD tracking with real camera-delta damping (zero hipfire orbiting),
     // online sensitivity learning per scope (Hipfire..8x), sub-pixel accumulator & smart weapon/scope/distance recoil.
+    // When hardLock == false (not firing), gently tracks and immediately yields to physical thumb camera swipes!
     void AimStep(float targetX, float targetY, float cx, float cy,
                  float screenW, float screenH, float povFov, float projScale,
                  const Proto::TouchAimConfig& cfg, bool isFiring,
                  float feedYawDegPerTick = 0.0f, float feedPitchDegPerTick = 0.0f,
                  float smartBaseRecoilDeg = 0.0f, float camPitchDeg = 0.0f,
-                 float camYawDeg = 0.0f, bool isAds = false, bool targetInVehicle = false) {
+                 float camYawDeg = 0.0f, bool isAds = false, bool targetInVehicle = false,
+                 bool hardLock = true) {
+        UpdateScreenMetrics(screenW, screenH, cfg.displayRot);
         if (IsCalibrating()) return;
         if (!EnsureInit(screenW, screenH)) return;
         if (mWarmupTicks > 0) {
@@ -451,6 +468,21 @@ public:
             return;
         }
         if (screenW < 64.0f || screenH < 64.0f || projScale < 50.0f) return;
+
+        // When NOT firing (!hardLock), yield effortlessly to physical thumb look swipes so user can switch targets freely!
+        if (!hardLock && IsUserOverridingCamera()) {
+            mHasPrevErr = false;
+            mInFlightYawDeg = 0.0f;
+            mInFlightPitchDeg = 0.0f;
+            mSubPxAccX = 0.0f;
+            mSubPxAccY = 0.0f;
+            mSentHistHead = 0;
+            mSentHistCount = 0;
+            if (mVirtDown) {
+                Release();
+            }
+            return;
+        }
 
         int scopeIdx = ClassifyScopeBracket(povFov, isAds);
         bool scopeChanged = (mPrevScopeIdx >= 0 && scopeIdx != mPrevScopeIdx) ||
@@ -677,9 +709,12 @@ public:
             return;
         }
 
-        // Critically-damped proportional gain: gentle & rock-steady on hipfire (zero circling), crisp on scopes
+        // Critically-damped proportional gain: softer & manually overridable when not firing, crisp hard lock while firing
         float smooth = static_cast<float>(std::clamp<int>(cfg.smoothness, 1, 20));
         float baseGain = (scopeIdx == 0) ? 0.28f : ((scopeIdx >= 4) ? 0.44f : 0.40f);
+        if (!hardLock) {
+            baseGain *= 0.62f;
+        }
         float stepFactor = baseGain / (1.0f + (smooth - 1.0f) * 0.24f);
         float stepFactorY = (allowAutoRecoil && rawDownDeg > 0.04f && std::fabs(rawYawDeg) < 5.0f)
                 ? std::clamp(std::max(stepFactor, 0.38f), 0.12f, 0.55f)
@@ -715,9 +750,9 @@ public:
         float desiredDx = cmdYawDeg * pxPerDegX + mSubPxAccX;
         float desiredDy = (cmdDownDeg + totalRecoilDeg) * pxPerDegY + mSubPxAccY;
 
-        float maxStepPx = (scopeIdx >= 4) ? (isFiring ? 58.0f : 44.0f)
-                        : (scopeIdx >= 1) ? (isFiring ? 46.0f : 34.0f)
-                                          : (isFiring ? 28.0f : 20.0f);
+        float maxStepPx = (scopeIdx >= 4) ? (isFiring ? 58.0f : (hardLock ? 44.0f : 26.0f))
+                        : (scopeIdx >= 1) ? (isFiring ? 46.0f : (hardLock ? 34.0f : 22.0f))
+                                          : (isFiring ? 28.0f : (hardLock ? 20.0f : 15.0f));
         float stepMag = std::hypot(desiredDx, desiredDy);
         if (stepMag > maxStepPx) {
             float s = maxStepPx / stepMag;
@@ -1184,10 +1219,53 @@ private:
         }
     }
 
+    static int64_t MonotonicNowUs() {
+        struct timespec ts{};
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        return static_cast<int64_t>(ts.tv_sec) * 1000000LL + (ts.tv_nsec / 1000LL);
+    }
+
+    void NotePhysicalSlotPos(int pSlot, int32_t rawX, int32_t rawY, bool hasX, bool hasY) {
+        if (pSlot < 0 || pSlot >= kMaxSlots) return;
+        int32_t nx = hasX ? rawX : mPhysLastX[pSlot];
+        int32_t ny = hasY ? rawY : mPhysLastY[pSlot];
+        if (mPhysPosValid[pSlot]) {
+            int32_t dx = std::abs(nx - mPhysLastX[pSlot]);
+            int32_t dy = std::abs(ny - mPhysLastY[pSlot]);
+            if (dx + dy >= 6) {
+                float spanX = static_cast<float>(std::max(1, mPanelMaxX - mPanelMinX));
+                float spanY = static_cast<float>(std::max(1, mPanelMaxY - mPanelMinY));
+                float pu = std::clamp(static_cast<float>(nx - mPanelMinX) / spanX, 0.0f, 1.0f);
+                float pv = std::clamp(static_cast<float>(ny - mPanelMinY) / spanY, 0.0f, 1.0f);
+                int rot = ResolveAutoRotation(mLastDisplayRot.load(std::memory_order_relaxed),
+                                              mLastScreenW.load(std::memory_order_relaxed),
+                                              mLastScreenH.load(std::memory_order_relaxed));
+                float scrU = pu;
+                if (rot == 1)      scrU = pv;
+                else if (rot == 2) scrU = 1.0f - pu;
+                else if (rot == 3) scrU = 1.0f - pv;
+                // Ignore left movement joystick (< 35% of screen width); right-side drag = manual camera look!
+                if (scrU >= 0.35f) {
+                    mLastPhysLookMoveUs.store(MonotonicNowUs(), std::memory_order_relaxed);
+                }
+            }
+        }
+        mPhysLastX[pSlot] = nx;
+        mPhysLastY[pSlot] = ny;
+        mPhysPosValid[pSlot] = true;
+    }
+
+    void ClearPhysicalSlotPos(int pSlot) {
+        if (pSlot >= 0 && pSlot < kMaxSlots) {
+            mPhysPosValid[pSlot] = false;
+        }
+    }
+
     void ResetPhysicalSlots() {
         std::lock_guard<std::mutex> lk(mEmitMtx);
         bool changed = false;
         for (int p = 0; p < kMaxSlots; ++p) {
+            ClearPhysicalSlotPos(p);
             int outS = mPhysToOutSlot[p];
             if (outS >= 0 && outS < kMaxSlots && mOutSlotOwner[outS] == OWNER_PHYS) {
                 EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, outS);
@@ -1256,6 +1334,7 @@ private:
                         EmitRaw(mUinputFd, EV_ABS, ABS_MT_TRACKING_ID, -1);
                         mOutSlotOwner[outS] = OWNER_NONE;
                         mPhysToOutSlot[pSlot] = -1;
+                        ClearPhysicalSlotPos(pSlot);
                         emittedAny = true;
                     }
                     continue;
@@ -1280,6 +1359,11 @@ private:
                     (ev.code == ABS_MT_TOUCH_MAJOR && mHasTouchMajor) ||
                     (ev.code == ABS_MT_WIDTH_MAJOR && mHasWidthMajor) ||
                     (ev.code == ABS_MT_PRESSURE && mHasPressure)) {
+                    if (ev.code == ABS_MT_POSITION_X) {
+                        NotePhysicalSlotPos(pSlot, ev.value, 0, true, false);
+                    } else if (ev.code == ABS_MT_POSITION_Y) {
+                        NotePhysicalSlotPos(pSlot, 0, ev.value, false, true);
+                    }
                     if (ev.code == ABS_MT_TOUCH_MAJOR && ev.value > 0) {
                         mLastPhysMajor = ev.value;
                     } else if (ev.code == ABS_MT_PRESSURE && ev.value > 0) {
@@ -1666,6 +1750,13 @@ private:
     std::thread mProxyThread;
     uint8_t mOutSlotOwner[kMaxSlots]{};
     int32_t mPhysToOutSlot[kMaxSlots]{ -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+    int32_t mPhysLastX[kMaxSlots]{};
+    int32_t mPhysLastY[kMaxSlots]{};
+    bool    mPhysPosValid[kMaxSlots]{};
+    std::atomic<int64_t> mLastPhysLookMoveUs{0};
+    std::atomic<float>   mLastScreenW{2400.0f};
+    std::atomic<float>   mLastScreenH{1080.0f};
+    std::atomic<uint8_t> mLastDisplayRot{255};
     int32_t mCurPhysSlot = 0;
     int32_t mLastEmittedSlot = -1;
     int32_t mActiveVirtSlot = -1;

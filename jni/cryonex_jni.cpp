@@ -61,6 +61,7 @@ struct EspSettings {
     std::atomic<bool> aimIgnoreKnocked{true};
     std::atomic<bool> aimSkipSmoke{true};
     std::atomic<bool> perWeaponRecoil{true};
+    std::atomic<bool> aimVisibleOnly{true};
     std::atomic<bool> hideOpenedCrates{false};
     std::atomic<bool> hideLowLevelLoot{false};
     std::atomic<bool> webRadarEnabled{false};
@@ -210,10 +211,11 @@ void SendClientRequest(int fd, int screenW, int screenH) {
     uint8_t af = 0;
     if (gSettings.aimSkipSmoke.load())    af |= Proto::AIM_OPT_SKIP_SMOKE;
     if (gSettings.perWeaponRecoil.load()) af |= Proto::AIM_OPT_PER_WEAPON_RECOIL;
+    if (gSettings.aimVisibleOnly.load())  af |= Proto::AIM_OPT_VISIBLE_ONLY;
     uint8_t lf = 0;
     if (gSettings.hideOpenedCrates.load()) lf |= Proto::LOOT_OPT_HIDE_OPENED_CRATES;
     if (gSettings.hideLowLevelLoot.load()) lf |= Proto::LOOT_OPT_HIDE_LOW_LEVEL;
-    if (gSettings.webRadarEnabled.load())  lf |= Proto::LOOT_OPT_WEB_RADAR;
+    // Web/LAN 2D Radar removed from UI (always off)
     req.touch.aimFlags      = af;
     req.touch.lootFlags     = lf;
     req.touch.pad           = 0;
@@ -630,7 +632,10 @@ void DrawESP(JNIEnv* env, jobject espView, jobject canvas) {
                 env->SetFloatArrayRegion(jBoneX, 0, Proto::BONE_COUNT, p.boneX);
                 env->SetFloatArrayRegion(jBoneY, 0, Proto::BONE_COUNT, p.boneY);
             }
-            uint16_t packedMask = static_cast<uint16_t>(rawBones | (p.boneMask & Proto::BONE_MASK_LOCKED));
+            bool plVis = ((p.isVisible & Proto::VIS_BIT_LOS) != 0);
+            bool plAimAtMe = ((p.isVisible & Proto::VIS_BIT_AIMING_AT_YOU) != 0);
+            jint packedMask = static_cast<jint>(rawBones | (p.boneMask & Proto::BONE_MASK_LOCKED)) |
+                              (plAimAtMe ? 0x10000 : 0);
             SanitizeString(p.name, sizeof(p.name), safeBuf1, sizeof(safeBuf1), "");
             SanitizeString(p.weapon, sizeof(p.weapon), safeBuf2, sizeof(safeBuf2), "");
             jstring jName = GetInternedJString(env, safeBuf1);
@@ -645,9 +650,9 @@ void DrawESP(JNIEnv* env, jobject espView, jobject canvas) {
                     static_cast<jint>(p.pose),
                     jName, jWpn,
                     jBoneX, jBoneY,
-                    static_cast<jint>(packedMask),
+                    packedMask,
                     static_cast<jint>(p.weaponAmmo),
-                    p.isVisible ? JNI_TRUE : JNI_FALSE,
+                    plVis ? JNI_TRUE : JNI_FALSE,
                     std::isfinite(p.leadX) ? p.leadX : 0.0f,
                     std::isfinite(p.leadY) ? p.leadY : 0.0f,
                     rx, ry);
@@ -761,13 +766,14 @@ Java_com_main_FloatLogo_SettingValue(JNIEnv*, jclass, jint code, jboolean value)
         case 12: gSettings.espFovCircle.store(v); NotifySettingsChanged(); break;
         case 13: gSettings.espAlert360.store(v); break;
         case 14: gSettings.fightMode.store(v); NotifySettingsChanged(); break;
-        case 15: gSettings.antiFlickerHold.store(v); NotifySettingsChanged(); break;
-        case 16: gSettings.smoothTracking.store(v); NotifySettingsChanged(); break;
+        case 15: gSettings.antiFlickerHold.store(true); NotifySettingsChanged(); break;
+        case 16: gSettings.smoothTracking.store(true); NotifySettingsChanged(); break;
         case 17: gSettings.aimSkipSmoke.store(v); NotifySettingsChanged(); break;
         case 18: gSettings.perWeaponRecoil.store(v); NotifySettingsChanged(); break;
         case 19: gSettings.hideOpenedCrates.store(v); NotifySettingsChanged(); break;
         case 20: gSettings.hideLowLevelLoot.store(v); NotifySettingsChanged(); break;
-        case 21: gSettings.webRadarEnabled.store(v); NotifySettingsChanged(); break;
+        case 21: gSettings.webRadarEnabled.store(false); NotifySettingsChanged(); break;
+        case 22: gSettings.aimVisibleOnly.store(v); NotifySettingsChanged(); break;
         default: break;
     }
 }

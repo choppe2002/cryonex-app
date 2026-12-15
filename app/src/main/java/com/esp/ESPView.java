@@ -65,6 +65,7 @@ public class ESPView extends View {
         boolean isBot;
         boolean isKnocked;
         boolean isVisible;
+        boolean aimingAtMe;
         float leadX, leadY;
         String name = "";
         final float[] boneX = new float[BONE_COUNT];
@@ -166,6 +167,16 @@ public class ESPView extends View {
     private boolean hasDangerGrenade = false;
     private float nearestGrenadeDist = 999f;
     private String nearestGrenadeLabel = "FRAG";
+
+    // Unique enemy squad/team counter & Aiming-At-You alert state (same-frame synced)
+    private final int[] uniqueTeamIds = new int[MAX_RADAR_DOTS];
+    private int uniqueTeamCount = 0;
+    private int aimingAtMeCount = 0;
+    private float nearestAimingDist = 999f;
+    private boolean hasHudFrame = false;
+    private int hudStatus = -1;
+    private int hudRealPlayers = 0;
+    private int hudBots = 0;
 
     // Target acquisition & smooth reticle tracking state
     private boolean hasFovTarget = false;
@@ -272,7 +283,19 @@ public class ESPView extends View {
         rightAlertCnt = 0;
         hasDangerGrenade = false;
         nearestGrenadeDist = 999f;
+        uniqueTeamCount = 0;
+        aimingAtMeCount = 0;
+        nearestAimingDist = 999f;
+        hasHudFrame = false;
         itemsDrawnThisFrame = 0;
+    }
+
+    private void recordEnemyTeam(int team, boolean isBot) {
+        if (isBot || team <= 0 || uniqueTeamCount >= uniqueTeamIds.length) return;
+        for (int i = 0; i < uniqueTeamCount; i++) {
+            if (uniqueTeamIds[i] == team) return;
+        }
+        uniqueTeamIds[uniqueTeamCount++] = team;
     }
 
     private void scheduleNextFrame() {
@@ -489,6 +512,29 @@ public class ESPView extends View {
         canvas.drawText(msg, px + 15f, topY + 23f, hudTextPaint);
     }
 
+    private void drawAimingAtYouBanner(Canvas canvas, float cx, float topY) {
+        if (aimingAtMeCount <= 0 || !CryonexConfig.showAimingAtYou) return;
+        boolean pulse = ((SystemClock.uptimeMillis() / 240L) % 2L) == 0L;
+        sb.setLength(0);
+        sb.append("⚠ AIMING AT YOU");
+        if (aimingAtMeCount > 1) {
+            sb.append(" (x").append(aimingAtMeCount).append(')');
+        }
+        sb.append(" • ").append(Math.round(nearestAimingDist)).append("m");
+        String msg = sb.toString();
+        hudTextPaint.setTextSize(17.5f);
+        float tw = hudTextPaint.measureText(msg);
+        float pw = tw + 28f;
+        float ph = 31f;
+        float px = cx - pw * 0.5f;
+        pillRect.set(px, topY, px + pw, topY + ph);
+        healthPaint.setColor(pulse ? COL_DANGER_RED : COL_DANGER_BG);
+        canvas.drawRoundRect(pillRect, 9f, 9f, healthPaint);
+        canvas.drawRoundRect(pillRect, 9f, 9f, hudBorderPaint);
+        hudTextPaint.setColor(Color.WHITE);
+        canvas.drawText(msg, px + 14f, topY + 21f, hudTextPaint);
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
@@ -509,6 +555,7 @@ public class ESPView extends View {
             return;
         }
         float cx = w * 0.5f;
+        float cy = h * 0.5f;
         float hudTopY = Math.max(20f, h * 0.048f);
 
         Display disp = getDisplay();
@@ -523,8 +570,41 @@ public class ESPView extends View {
         try {
             com.main.Overlay.DrawOn(this, canvas);
         } catch (Throwable ignored) {}
+        if (hasHudFrame && CryonexConfig.showHudTop) {
+            String leftTxt;
+            if (hudStatus == 0) {
+                if (CryonexConfig.showTeamsCount && uniqueTeamCount > 0) {
+                    leftTxt = "PLY " + hudRealPlayers + " • " + uniqueTeamCount + " TM";
+                } else {
+                    leftTxt = "PLY " + hudRealPlayers;
+                }
+            } else if (hudStatus == 1) {
+                leftTxt = "SCAN OFFSETS FIRST";
+            } else if (hudStatus == 2) {
+                leftTxt = "WAITING " + CryonexConfig.getGameLabel(CryonexConfig.gameVersion).toUpperCase();
+            } else if (hudStatus == 3) {
+                leftTxt = "LOADING UE4";
+            } else if (hudStatus == 4) {
+                leftTxt = "SYNCING CAM";
+            } else if (hudStatus == 5) {
+                leftTxt = "NO MEM PERM";
+            } else if (hudStatus == 6) {
+                leftTxt = "AUTH REQUIRED";
+            } else {
+                leftTxt = "CONNECTING";
+            }
+            drawSplitTopHud(canvas, cx, hudTopY, leftTxt, "BOT " + hudBots);
+        }
+        if (hasHudFrame) {
+            drawFooterAndCrosshair(canvas, w, h, cx, cy);
+        }
         drawMiniRadar(canvas, w, h);
-        drawGrenadeDangerBanner(canvas, cx, hudTopY + 50f);
+        float bannerY = hudTopY + 50f;
+        if (hasDangerGrenade && CryonexConfig.showGrenadeBanner) {
+            drawGrenadeDangerBanner(canvas, cx, bannerY);
+            bannerY += 40f;
+        }
+        drawAimingAtYouBanner(canvas, cx, bannerY);
         drawFovTargetOverlay(canvas);
         drawTouchZoneOverlay(canvas, w, h);
         scheduleNextFrame();
@@ -616,6 +696,19 @@ public class ESPView extends View {
                     }
                 }
                 if (n > 0) canvas.drawLines(lineBatch, 0, n, skelPaint);
+                // Crisp bone joint dots (matching Image 2 skeleton joint markers)
+                if (CryonexConfig.showBoneJoints) {
+                    float dotR = Math.max(2.2f, 3.2f * distFactor);
+                    int jointCol = highlightVis ? CryonexConfig.colorVisible : CryonexConfig.colorSkeleton;
+                    for (int bi = 1; bi < BONE_COUNT; bi++) {
+                        if ((mask & (1 << bi)) == 0) continue;
+                        if (!isValidJoint(bx[bi], by[bi], vw, vh, jMinX, jMinY, jMaxX, jMaxY)) continue;
+                        healthPaint.setColor(0xCC060910);
+                        canvas.drawCircle(bx[bi], by[bi], dotR + 1.0f, healthPaint);
+                        healthPaint.setColor(jointCol);
+                        canvas.drawCircle(bx[bi], by[bi], dotR, healthPaint);
+                    }
+                }
             } else {
                 float headY = top + h * 0.11f;
                 float neckY = top + h * 0.20f;
@@ -650,19 +743,39 @@ public class ESPView extends View {
 
         if (CryonexConfig.showHealth && !(isBot && CryonexConfig.ignoreBotHealth)) {
             float hpRatio = Math.max(0f, Math.min(1f, health / 100f));
-            healthPaint.setColor(hpRatio > 0.5f ? CryonexConfig.colorBot
-                    : (hpRatio > 0.25f ? COL_HP_MID : CryonexConfig.colorAlert));
+            int hpInt = Math.max(0, Math.min(100, Math.round(health)));
+            int hpCol = hpRatio > 0.5f ? CryonexConfig.colorBot
+                    : (hpRatio > 0.25f ? COL_HP_MID : CryonexConfig.colorAlert);
+            healthPaint.setColor(hpCol);
             if (CryonexConfig.hpBarTop) {
                 float barH = 6f;
                 float barBot = top - 6f;
                 float barTop = barBot - barH;
                 canvas.drawRect(left, barTop, right, barBot, healthBgPaint);
                 canvas.drawRect(left, barTop, left + (boxW * hpRatio), barBot, healthPaint);
+                if (CryonexConfig.showHpNumber) {
+                    textPaint.setTextAlign(Paint.Align.LEFT);
+                    textPaint.setTextSize(Math.max(12f, textSize * 0.68f));
+                    textPaint.setColor(hpCol);
+                    sb.setLength(0);
+                    sb.append(hpInt);
+                    drawCrispText(canvas, sb, 0, sb.length(), right + 4f, barBot, textPaint);
+                }
             } else {
                 float barLeft = left - 10f;
                 float barRight = left - 4f;
                 canvas.drawRect(barLeft, top, barRight, bottom, healthBgPaint);
                 canvas.drawRect(barLeft, bottom - (h * hpRatio), barRight, bottom, healthPaint);
+                if (CryonexConfig.showHpNumber) {
+                    textPaint.setTextAlign(Paint.Align.LEFT);
+                    textPaint.setTextSize(Math.max(12.5f, textSize * 0.72f));
+                    textPaint.setColor(hpCol);
+                    sb.setLength(0);
+                    sb.append(hpInt);
+                    int hLen = sb.length();
+                    float hw = textPaint.measureText(sb, 0, hLen);
+                    drawCrispText(canvas, sb, 0, hLen, barLeft - hw - 3f, top + textSize * 0.65f, textPaint);
+                }
             }
         }
 
@@ -721,6 +834,7 @@ public class ESPView extends View {
             }
         }
 
+        float footerBottomY = bottom;
         if (CryonexConfig.showDistance && dist > 0f) {
             textPaint.setTextAlign(Paint.Align.LEFT);
             textPaint.setColor(CryonexConfig.colorText);
@@ -737,12 +851,54 @@ public class ESPView extends View {
             sb.append(Math.round(dist)).append('m');
             int dLen = sb.length();
             float tw = textPaint.measureText(sb, 0, dLen);
-            drawCrispText(canvas, sb, 0, dLen, x - tw * 0.5f, bottom + textSize + 3f, textPaint);
+            float distY = bottom + textSize + 3f;
+            drawCrispText(canvas, sb, 0, dLen, x - tw * 0.5f, distY, textPaint);
+            footerBottomY = distY + 4f;
+        }
+
+        // Sleek Pose & LOS VIS status pill (e.g. "VEHICLE • VIS", "STAND • VIS", "CROUCH • VIS") matching Image 2
+        if (CryonexConfig.showEnemyStatus && currentDrawPlayer != null) {
+            String poseTag;
+            if (isKnocked) poseTag = "KNOCKED";
+            else if (currentDrawPlayer.pose == 3) poseTag = "VEHICLE";
+            else if (currentDrawPlayer.pose == 2) poseTag = "PRONE";
+            else if (currentDrawPlayer.pose == 1) poseTag = "CROUCH";
+            else poseTag = "STAND";
+
+            boolean aimingMe = CryonexConfig.showAimingAtYou && currentDrawPlayer.aimingAtMe;
+            float pillTextSz = Math.max(12.5f, textSize * 0.72f);
+            hudTextPaint.setTextSize(pillTextSz);
+            String prefixTxt = aimingMe ? "AIMING" : poseTag;
+            String visSuffix = isVisible ? " • VIS" : "";
+            float wPrefix = hudTextPaint.measureText(prefixTxt);
+            float wVis = visSuffix.isEmpty() ? 0f : hudTextPaint.measureText(visSuffix);
+            float pillW = wPrefix + wVis + 16f;
+            float pillH = pillTextSz + 9f;
+            float px = x - pillW * 0.5f;
+            float py = footerBottomY + 4f;
+
+            pillRect.set(px, py, px + pillW, py + pillH);
+            healthPaint.setColor(aimingMe ? COL_DANGER_BG : 0xCC0D111C);
+            canvas.drawRoundRect(pillRect, 6f, 6f, healthPaint);
+            hudBorderPaint.setColor(aimingMe ? COL_DANGER_RED : (isVisible ? COL_LOS_DOT : COL_HUD_BORDER));
+            canvas.drawRoundRect(pillRect, 6f, 6f, hudBorderPaint);
+            hudBorderPaint.setColor(COL_HUD_BORDER);
+
+            float textY = py + pillH - 5f;
+            hudTextPaint.setColor(aimingMe ? Color.WHITE : COL_HUD_SUBTEXT);
+            canvas.drawText(prefixTxt, px + 8f, textY, hudTextPaint);
+            if (!visSuffix.isEmpty()) {
+                hudTextPaint.setColor(COL_LOS_DOT);
+                canvas.drawText(visSuffix, px + 8f + wPrefix, textY, hudTextPaint);
+            }
         }
     }
 
     // --- Visual Aiming / Target Acquisition & Smooth Tracking Overlay ---
     private boolean isAimTriggerSatisfied() {
+        if (CryonexConfig.touchAimEnabled && CryonexConfig.aimQuickIconEnabled && !CryonexConfig.aimQuickIconArmed) {
+            return false;
+        }
         int trig = CryonexConfig.aimTriggerMode;
         if (trig == 0) return true; // Always
         boolean firing = (currentFrameFlags & FLAG_LOCAL_FIRING) != 0;
@@ -760,6 +916,7 @@ public class ESPView extends View {
         if (!daemonLocked) {
             if (hasDaemonLockedTarget) return; // Authoritative daemon sticky lock takes strict precedence
             if (dist > CryonexConfig.aimMaxDist) return;
+            if (CryonexConfig.aimVisibleOnly && !isVisible) return;
             if (CryonexConfig.aimIgnoreKnocked && isKnocked) return;
             if (CryonexConfig.aimIgnoreBots && isBot) return;
         }
@@ -924,7 +1081,11 @@ public class ESPView extends View {
             int bIdx = Math.max(0, Math.min(BONE_LABELS.length - 1, CryonexConfig.aimTargetBone));
             sb.setLength(0);
             if (!triggerActive) {
-                sb.append("AIM STANDBY • ").append(BONE_LABELS[bIdx]);
+                if (CryonexConfig.touchAimEnabled && CryonexConfig.aimQuickIconEnabled && !CryonexConfig.aimQuickIconArmed) {
+                    sb.append("AIM PAUSED • TAP ⊕");
+                } else {
+                    sb.append("AIM STANDBY • ").append(BONE_LABELS[bIdx]);
+                }
             } else {
                 float deltaPx = (float) Math.hypot(goalX - cx, goalY - cy);
                 sb.append("LOCK: ").append(bestTargetName)
@@ -1000,35 +1161,10 @@ public class ESPView extends View {
 
     public void DrawHud(Canvas canvas, int status, int realPlayers, int bots, int frameFlags) {
         currentFrameFlags = frameFlags;
-        float w = getWidth();
-        float h = getHeight();
-        float cx = w * 0.5f;
-        float cy = h * 0.5f;
-        float hudTopY = Math.max(20f, h * 0.048f);
-
-        if (CryonexConfig.showHudTop) {
-            String leftTxt;
-            if (status == 0) {
-                leftTxt = "PLY " + realPlayers;
-            } else if (status == 1) {
-                leftTxt = "SCAN OFFSETS FIRST";
-            } else if (status == 2) {
-                leftTxt = "WAITING " + CryonexConfig.getGameLabel(CryonexConfig.gameVersion).toUpperCase();
-            } else if (status == 3) {
-                leftTxt = "LOADING UE4";
-            } else if (status == 4) {
-                leftTxt = "SYNCING CAM";
-            } else if (status == 5) {
-                leftTxt = "NO MEM PERM";
-            } else if (status == 6) {
-                leftTxt = "AUTH REQUIRED";
-            } else {
-                leftTxt = "CONNECTING";
-            }
-            drawSplitTopHud(canvas, cx, hudTopY, leftTxt, "BOT " + bots);
-        }
-
-        drawFooterAndCrosshair(canvas, w, h, cx, cy);
+        hasHudFrame = true;
+        hudStatus = status;
+        hudRealPlayers = realPlayers;
+        hudBots = bots;
     }
 
     public void DrawPlayer(Canvas canvas, float x, float y, float h, float health, float dist,
@@ -1037,7 +1173,13 @@ public class ESPView extends View {
                            int weaponAmmo, boolean isVisible, float leadX, float leadY,
                            float radarX, float radarY) {
         addRadarPoint(radarX, radarY, isBot, isVisible);
+        recordEnemyTeam(team, isBot);
         boolean daemonLocked = (boneMask & 0x8000) != 0;
+        boolean aimingAtMe   = (boneMask & 0x10000) != 0;
+        if (aimingAtMe && dist <= CryonexConfig.maxDistance) {
+            aimingAtMeCount++;
+            if (dist < nearestAimingDist) nearestAimingDist = dist;
+        }
         if (!daemonLocked && dist > CryonexConfig.maxDistance) return;
         float w = getWidth();
         float sh = getHeight();
@@ -1055,6 +1197,7 @@ public class ESPView extends View {
         jniTempPlayer.isBot = isBot;
         jniTempPlayer.isKnocked = isKnocked;
         jniTempPlayer.isVisible = isVisible;
+        jniTempPlayer.aimingAtMe = aimingAtMe;
         jniTempPlayer.leadX = leadX;
         jniTempPlayer.leadY = leadY;
         jniTempPlayer.pose = pose;

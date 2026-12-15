@@ -91,6 +91,7 @@ namespace Offsets {
     inline constexpr uintptr_t AttachParent            = 0x0188; // USceneComponent::AttachParent
     inline constexpr uintptr_t MovementVelocity        = 0x018C; // UMovementComponent::Velocity (FVector, cm/s)
     inline constexpr uintptr_t RelativeLocation        = 0x01E4; // USceneComponent::RelativeLocation (FVector)
+    inline constexpr uintptr_t RelativeRotation        = 0x01F0; // USceneComponent::RelativeRotation (FRotator)
     inline constexpr uintptr_t ComponentVelocity       = 0x02C0; // USceneComponent::ComponentVelocity (FVector, cm/s)
     inline constexpr uintptr_t CompToWorldUpdated      = 0x02CC; // USceneComponent::bComponentToWorldUpdated (bit 0)
     inline constexpr uintptr_t SceneCompVisByte        = 0x02DC; // USceneComponent: bit 0 bVisible, bit 1 bHiddenInGame
@@ -105,6 +106,7 @@ namespace Offsets {
 
     // AUAECharacter / ASTExtraCharacter / ASTExtraBaseCharacter (verified from dump)
     inline constexpr uintptr_t PawnPlayerState   = 0x04D0; // APawn::PlayerState (APlayerState*)
+    inline constexpr uintptr_t RemoteViewPitch   = 0x04D8; // APawn::RemoteViewPitch (uint8, compressed 0..255 -> 0..360 deg)
     inline constexpr uintptr_t PlayerName        = 0x0960; // AUAECharacter::PlayerName (FString: TArray<wchar_t>)
     inline constexpr uintptr_t CharPlayerUID     = 0x0998; // AUAECharacter::PlayerUID (FString)
     inline constexpr uintptr_t TeamID            = 0x09A8; // AUAECharacter::TeamID (int32)

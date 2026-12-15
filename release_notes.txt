@@ -1,3 +1,3 @@
-Cryonex v1.9.7: Restored full ESP visibility by removing unverified 0x01DC/0x3B0C/0x3B30/0x1DC0 bitfield rejections and adding coherent POV seqlock fallback
-Fixed BOT vs PLY classification: Training Ground ModelTarget dummies (instance + superclass chain) and classic bots (direct AUAECharacter::PlayerUID 0x0998 check even when PlayerState is null) now count cleanly under BOT while real players stay under PLY
-Cleaned up ESP nameplates: bots display only "BOT", real players display only their name + team number badge (no extra prefixes)
+Cryonex v1.9.8: Added Floating Aim Quick Icon (⊕ Crosshair = paused / ✕ Kathiraya = active) with Aiming-tab enable/disable toggle, Aim Visible Only (LOS) lock, and effortless manual camera override when not firing vs hard strict lock while firing
+Added Image-matched ESP upgrades: Bone Joint Dots, HP Number on Bar, Top/Side Health Bar Style, Show Teams Count on HUD, Enemy Pose & VIS status pill (e.g. VEHICLE • VIS / STAND • VIS), and Aiming At You alert
+Removed Web/LAN 2D Radar from floating menu and locked Anti-Flicker Frame Hold & Micro-Jitter Smoothing permanently ON (removed from Perf tab)

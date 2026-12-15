@@ -188,6 +188,7 @@ public class FloatAimbot extends Service {
             swTouchAim.setOnCheckedChangeListener((b, checked) -> {
                 if (syncingUi) return;
                 CryonexConfig.touchAimEnabled = checked;
+                if (!checked) CryonexConfig.aimQuickIconArmed = false;
                 CryonexConfig.save(this);
                 FloatLogo.syncTouchAimToNative();
                 FloatLogo.syncAimFromConfig();

@@ -10,8 +10,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.res.ColorStateList;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Outline;
+import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -79,6 +81,8 @@ public class FloatLogo extends Service {
     private LinearLayout menuWindow;
     private View touchZoneView;
     private WindowManager.LayoutParams touchZoneParams;
+    private AimQuickIconView aimQuickIconView;
+    private WindowManager.LayoutParams aimQuickIconParams;
     private TextView btnMoveLockZone;
     private final LinearLayout[] tabs = new LinearLayout[8];
     private final TextView[] tabBtns = new TextView[8];
@@ -108,6 +112,8 @@ public class FloatLogo extends Service {
     private Switch swAimEnable;
     private Switch swAimLead;
     private Switch swTouchAim;
+    private Switch swAimQuickIcon;
+    private Switch swAimVisOnly;
     private Switch swTouchZone;
     private Switch swTouchSwapXY;
     private Switch swTouchInvX;
@@ -138,10 +144,161 @@ public class FloatLogo extends Service {
     private boolean calibPolling = false;
     private int calibPollTicks = 0;
 
+    // Custom Canvas Floating Aim Quick-Toggle Icon:
+    // Normal Crosshair (⊕) = Aim Paused | Kathiraya / Cross (✕) = Aim Active
+    private final class AimQuickIconView extends View {
+        private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint glyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        AimQuickIconView(Context ctx) {
+            super(ctx);
+            bgPaint.setStyle(Paint.Style.FILL);
+            ringPaint.setStyle(Paint.Style.STROKE);
+            ringPaint.setStrokeWidth(dp(2));
+            glowPaint.setStyle(Paint.Style.STROKE);
+            glowPaint.setStrokeWidth(dp(4));
+            glowPaint.setStrokeCap(Paint.Cap.ROUND);
+            glyphPaint.setStyle(Paint.Style.STROKE);
+            glyphPaint.setStrokeCap(Paint.Cap.ROUND);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float w = getWidth();
+            float h = getHeight();
+            float cx = w * 0.5f;
+            float cy = h * 0.5f;
+            float r = Math.min(w, h) * 0.5f - dp(3);
+            boolean armed = CryonexConfig.aimQuickIconArmed;
+
+            // Circular Aurora Glass dark background + status border ring
+            bgPaint.setColor(armed ? 0xE8240A12 : 0xDE0E1424);
+            canvas.drawCircle(cx, cy, r, bgPaint);
+
+            ringPaint.setColor(armed ? 0xFFEF4444 : 0xCC38BDF8);
+            canvas.drawCircle(cx, cy, r, ringPaint);
+
+            if (armed) {
+                // Active State: Bold Kathiraya (✕) -> Aim ACTIVE
+                float arm = r * 0.44f;
+                glowPaint.setColor(0x55EF4444);
+                canvas.drawLine(cx - arm, cy - arm, cx + arm, cy + arm, glowPaint);
+                canvas.drawLine(cx + arm, cy - arm, cx - arm, cy + arm, glowPaint);
+
+                glyphPaint.setStrokeWidth(dp(3));
+                glyphPaint.setColor(0xFFFCA5A5);
+                canvas.drawLine(cx - arm, cy - arm, cx + arm, cy + arm, glyphPaint);
+                canvas.drawLine(cx + arm, cy - arm, cx - arm, cy + arm, glyphPaint);
+            } else {
+                // Standby State: Crisp Normal Crosshair (⊕) -> Aim PAUSED
+                float innerR = r * 0.36f;
+                float outerLen = r * 0.62f;
+                float gap = r * 0.16f;
+                glyphPaint.setStrokeWidth(dp(2));
+                glyphPaint.setColor(0xFFE2E8F0);
+                canvas.drawCircle(cx, cy, innerR, glyphPaint);
+                canvas.drawLine(cx - outerLen, cy, cx - gap, cy, glyphPaint);
+                canvas.drawLine(cx + gap, cy, cx + outerLen, cy, glyphPaint);
+                canvas.drawLine(cx, cy - outerLen, cx, cy - gap, glyphPaint);
+                canvas.drawLine(cx, cy + gap, cx, cy + outerLen, glyphPaint);
+
+                bgPaint.setColor(0xFF38BDF8);
+                canvas.drawCircle(cx, cy, dp(2), bgPaint);
+            }
+        }
+    }
+
+    private void updateAimQuickIconVisibility() {
+        if (windowManager == null) return;
+        boolean shouldShow = CryonexConfig.touchAimEnabled && CryonexConfig.aimQuickIconEnabled;
+        if (!shouldShow) {
+            if (aimQuickIconView != null) {
+                try { windowManager.removeView(aimQuickIconView); } catch (Throwable ignored) {}
+                aimQuickIconView = null;
+                aimQuickIconParams = null;
+            }
+            return;
+        }
+        if (aimQuickIconView != null) {
+            aimQuickIconView.invalidate();
+            return;
+        }
+        int sz = dp(52);
+        aimQuickIconView = new AimQuickIconView(this);
+        int layoutType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
+        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
+        if (CryonexConfig.hideFromCapture) {
+            flags |= WindowManager.LayoutParams.FLAG_SECURE;
+        }
+        aimQuickIconParams = new WindowManager.LayoutParams(
+                sz, sz, layoutType, flags, PixelFormat.TRANSLUCENT);
+        aimQuickIconParams.dimAmount = 0f;
+        aimQuickIconParams.setTitle("AimQuickToggle");
+        Overlay.configureLayoutParamsPrivacy(aimQuickIconParams, CryonexConfig.hideFromCapture, CryonexConfig.trustedOverlay);
+        aimQuickIconParams.gravity = Gravity.TOP | Gravity.START;
+        DisplayMetrics dm = new DisplayMetrics();
+        windowManager.getDefaultDisplay().getRealMetrics(dm);
+        int defX = Math.max(dp(18), dm.widthPixels - sz - dp(24));
+        int defY = Math.max(dp(72), dm.heightPixels / 2 - sz / 2);
+        aimQuickIconParams.x = (CryonexConfig.aimQuickIconX >= 0) ? CryonexConfig.aimQuickIconX : defX;
+        aimQuickIconParams.y = (CryonexConfig.aimQuickIconY >= 0) ? CryonexConfig.aimQuickIconY : defY;
+
+        aimQuickIconView.setOnTouchListener(new View.OnTouchListener() {
+            private int initX, initY;
+            private float downX, downY;
+            private boolean dragged;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                switch (event.getAction()) {
+                    case MotionEvent.ACTION_DOWN:
+                        initX = aimQuickIconParams.x;
+                        initY = aimQuickIconParams.y;
+                        downX = event.getRawX();
+                        downY = event.getRawY();
+                        dragged = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        int dx = (int) (event.getRawX() - downX);
+                        int dy = (int) (event.getRawY() - downY);
+                        if (Math.abs(dx) > dp(8) || Math.abs(dy) > dp(8)) dragged = true;
+                        aimQuickIconParams.x = initX + dx;
+                        aimQuickIconParams.y = initY + dy;
+                        if (windowManager != null && aimQuickIconView != null) {
+                            windowManager.updateViewLayout(aimQuickIconView, aimQuickIconParams);
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        if (!dragged) {
+                            CryonexConfig.aimQuickIconArmed = !CryonexConfig.aimQuickIconArmed;
+                            aimQuickIconView.invalidate();
+                            syncTouchAimToNative();
+                        } else {
+                            CryonexConfig.aimQuickIconX = aimQuickIconParams.x;
+                            CryonexConfig.aimQuickIconY = aimQuickIconParams.y;
+                            save();
+                        }
+                        return true;
+                }
+                return false;
+            }
+        });
+        Overlay.safeAddOverlayView(windowManager, aimQuickIconView, aimQuickIconParams);
+    }
+
     public static void syncAimFromConfig() {
         FloatLogo inst = instance;
         if (inst != null && inst.rootLayout != null) {
-            inst.rootLayout.post(inst::applyAimConfigToMenu);
+            inst.rootLayout.post(() -> {
+                inst.applyAimConfigToMenu();
+                inst.updateAimQuickIconVisibility();
+            });
         }
     }
 
@@ -316,6 +473,12 @@ public class FloatLogo extends Service {
             try { windowManager.removeView(touchZoneView); } catch (Throwable ignored) {}
             touchZoneView = null;
         }
+        if (aimQuickIconView != null && windowManager != null) {
+            try { windowManager.removeView(aimQuickIconView); } catch (Throwable ignored) {}
+            aimQuickIconView = null;
+            aimQuickIconParams = null;
+        }
+        CryonexConfig.aimQuickIconArmed = false;
         isTouchZoneMoving = false;
         save();
         syncTouchAimToNative();
@@ -365,6 +528,8 @@ public class FloatLogo extends Service {
             if (swAimEnable != null) swAimEnable.setChecked(CryonexConfig.aimVisualEnabled);
             if (swAimLead != null) swAimLead.setChecked(CryonexConfig.aimShowLead);
             if (swTouchAim != null) swTouchAim.setChecked(CryonexConfig.touchAimEnabled);
+            if (swAimQuickIcon != null) swAimQuickIcon.setChecked(CryonexConfig.aimQuickIconEnabled);
+            if (swAimVisOnly != null) swAimVisOnly.setChecked(CryonexConfig.aimVisibleOnly);
             if (swTouchZone != null) swTouchZone.setChecked(CryonexConfig.touchShowZone);
             if (swTouchSwapXY != null) swTouchSwapXY.setChecked(CryonexConfig.touchSwapXY);
             if (swTouchInvX != null) swTouchInvX.setChecked(CryonexConfig.touchInvertX);
@@ -650,6 +815,7 @@ public class FloatLogo extends Service {
 
             buildUi();
             Overlay.safeAddOverlayView(windowManager, rootLayout, params);
+            updateAimQuickIconVisibility();
             instance = this;
             isRunning = true;
             authHeartbeat.postDelayed(authCheckTask, HEARTBEAT_INTERVAL_MS);
@@ -956,18 +1122,26 @@ public class FloatLogo extends Service {
         contentHost.setOrientation(LinearLayout.VERTICAL);
 
         // --- TAB 0: VISUAL & RADAR ---
-        addHeader(tabs[0], "Player Visuals");
+        addHeader(tabs[0], "Player Info & Visuals");
         addToggle(tabs[0], "ESP Box", CryonexConfig.showBox, c -> { CryonexConfig.showBox = c; save(); });
         addToggle(tabs[0], "Corner Box Style", CryonexConfig.cornerBox, c -> { CryonexConfig.cornerBox = c; save(); });
         addToggle(tabs[0], "Box Fill Tint", CryonexConfig.boxFill, c -> { CryonexConfig.boxFill = c; save(); });
         addToggle(tabs[0], "Bone Skeleton", CryonexConfig.showSkeleton, c -> { CryonexConfig.showSkeleton = c; save(); });
+        addToggle(tabs[0], "Bone Joint Dots", CryonexConfig.showBoneJoints, c -> { CryonexConfig.showBoneJoints = c; save(); });
         addToggle(tabs[0], "Head Circle", CryonexConfig.showHead, c -> { CryonexConfig.showHead = c; save(); });
         addToggle(tabs[0], "Health Bar", CryonexConfig.showHealth, c -> { CryonexConfig.showHealth = c; save(); });
-        addToggle(tabs[0], "Health Bar On Top", CryonexConfig.hpBarTop, c -> { CryonexConfig.hpBarTop = c; save(); });
-        addToggle(tabs[0], "Player Name & Knocked", CryonexConfig.showPlayerName, c -> { CryonexConfig.showPlayerName = c; save(); });
+        addToggle(tabs[0], "HP Number On Bar", CryonexConfig.showHpNumber, c -> { CryonexConfig.showHpNumber = c; save(); });
+        addSegmented(tabs[0], "Health Bar Style", new String[]{"TOP BAR", "SIDE BAR"}, CryonexConfig.hpBarTop ? 0 : 1, idx -> {
+            CryonexConfig.hpBarTop = (idx == 0);
+            save();
+        });
+        addToggle(tabs[0], "Player Name", CryonexConfig.showPlayerName, c -> { CryonexConfig.showPlayerName = c; save(); });
         addToggle(tabs[0], "Squad / Team ID Badge", CryonexConfig.showTeamBadge, c -> { CryonexConfig.showTeamBadge = c; save(); });
+        addToggle(tabs[0], "Show Teams Count (HUD)", CryonexConfig.showTeamsCount, c -> { CryonexConfig.showTeamsCount = c; save(); });
         addToggle(tabs[0], "Enemy Weapon & Clip Ammo", CryonexConfig.showEnemyWeapon, c -> { CryonexConfig.showEnemyWeapon = c; save(); });
-        addToggle(tabs[0], "Visible LOS Highlight", CryonexConfig.showVisibleHighlight, c -> { CryonexConfig.showVisibleHighlight = c; save(); });
+        addToggle(tabs[0], "Enemy Pose & VIS Status", CryonexConfig.showEnemyStatus, c -> { CryonexConfig.showEnemyStatus = c; save(); });
+        addToggle(tabs[0], "Visibility Colors (LOS)", CryonexConfig.showVisibleHighlight, c -> { CryonexConfig.showVisibleHighlight = c; save(); });
+        addToggle(tabs[0], "Aiming At You Alert", CryonexConfig.showAimingAtYou, c -> { CryonexConfig.showAimingAtYou = c; save(); });
         addToggle(tabs[0], "360° Off-Screen Alert", CryonexConfig.showAlert360, c -> {
             CryonexConfig.showAlert360 = c;
             try { SettingValue(13, c); } catch (Throwable ignored) {}
@@ -992,13 +1166,6 @@ public class FloatLogo extends Service {
 
         addHeader(tabs[0], "2D Tactical Mini-Radar");
         addToggle(tabs[0], "Enable 2D Mini-Radar", CryonexConfig.showRadar, c -> { CryonexConfig.showRadar = c; save(); });
-        addToggle(tabs[0], "Web / LAN 2D Radar (:27016)", CryonexConfig.webRadarEnabled, c -> {
-            CryonexConfig.webRadarEnabled = c;
-            try { SettingValue(21, c); } catch (Throwable ignored) {}
-            save();
-            String msg = c ? ("Web Radar ON: http://" + getLocalLanIp() + ":27016/radar") : "Web Radar OFF";
-            AppUpdater.showOverlayBanner(this, msg, AppUpdater.BANNER_INFO);
-        });
         addSlider(tabs[0], "Radar Range", 60, 300, (int) CryonexConfig.radarRange, "m", v -> { CryonexConfig.radarRange = v; save(); });
         addSlider(tabs[0], "Radar Size", 88, 160, CryonexConfig.radarSize, "dp", v -> { CryonexConfig.radarSize = v; save(); });
 
@@ -1013,10 +1180,26 @@ public class FloatLogo extends Service {
         swTouchAim = addToggle(tabs[1], "Enable Touch Aimbot (Root)", CryonexConfig.touchAimEnabled, c -> {
             if (syncingAimUi) return;
             CryonexConfig.touchAimEnabled = c;
+            if (!c) CryonexConfig.aimQuickIconArmed = false;
             save();
+            updateAimQuickIconVisibility();
             syncTouchAimToNative();
             FloatAimbot.syncFromConfig();
             refreshTouchStatusCard(null);
+        });
+        swAimQuickIcon = addToggle(tabs[1], "Floating Aim Quick Icon (⊕ / ✕)", CryonexConfig.aimQuickIconEnabled, c -> {
+            if (syncingAimUi) return;
+            CryonexConfig.aimQuickIconEnabled = c;
+            if (c) CryonexConfig.aimQuickIconArmed = false;
+            save();
+            updateAimQuickIconVisibility();
+            syncTouchAimToNative();
+        });
+        swAimVisOnly = addToggle(tabs[1], "Aim Visible Only (LOS)", CryonexConfig.aimVisibleOnly, c -> {
+            if (syncingAimUi) return;
+            CryonexConfig.aimVisibleOnly = c;
+            try { SettingValue(22, c); } catch (Throwable ignored) {}
+            save();
         });
 
         txtTouchCalibStatus = new TextView(this);
@@ -1322,17 +1505,7 @@ public class FloatLogo extends Service {
         addSlider(tabs[4], "Vehicle Max Distance", 100, 500, (int) CryonexConfig.vehicleMaxDistance, "m", v -> { CryonexConfig.vehicleMaxDistance = v; save(); });
 
         // --- TAB 5: PERFORMANCE & STABILITY ---
-        addHeader(tabs[5], "Anti-Flicker & Frame Pacing");
-        addToggle(tabs[5], "Anti-Flicker Frame Hold", CryonexConfig.antiFlickerHold, c -> {
-            CryonexConfig.antiFlickerHold = c;
-            try { SettingValue(15, c); } catch (Throwable ignored) {}
-            save();
-        });
-        addToggle(tabs[5], "Micro-Jitter Smoothing", CryonexConfig.smoothTracking, c -> {
-            CryonexConfig.smoothTracking = c;
-            try { SettingValue(16, c); } catch (Throwable ignored) {}
-            save();
-        });
+        addHeader(tabs[5], "Frame Pacing");
         int fpsIdx = (CryonexConfig.targetFps <= 35) ? 0 : (CryonexConfig.targetFps <= 65 ? 1 : 2);
         addSegmented(tabs[5], "Overlay Refresh Rate", new String[]{"30 FPS", "60 FPS", "NATIVE"}, fpsIdx, idx -> {
             CryonexConfig.targetFps = (idx == 0) ? 30 : (idx == 1 ? 60 : 120);
@@ -1748,7 +1921,7 @@ public class FloatLogo extends Service {
 
     public static void syncTouchAimToNative() {
         try {
-            SetTouchAimEnabled(CryonexConfig.touchAimEnabled);
+            SetTouchAimEnabled(CryonexConfig.isTouchAimEffectivelyActive());
             SetAimFilters(
                     CryonexConfig.aimIgnoreKnocked,
                     CryonexConfig.aimIgnoreBots,
@@ -1776,13 +1949,14 @@ public class FloatLogo extends Service {
             SettingValue(12, CryonexConfig.aimVisualEnabled);
             SettingValue(13, CryonexConfig.showAlert360);
             SettingValue(14, CryonexConfig.fightMode);
-            SettingValue(15, CryonexConfig.antiFlickerHold);
-            SettingValue(16, CryonexConfig.smoothTracking);
+            SettingValue(15, true);
+            SettingValue(16, true);
             SettingValue(17, CryonexConfig.aimSkipSmoke);
             SettingValue(18, CryonexConfig.perWeaponRecoil);
             SettingValue(19, CryonexConfig.hideOpenedCrates);
             SettingValue(20, CryonexConfig.hideLowLevelLoot);
-            SettingValue(21, CryonexConfig.webRadarEnabled);
+            SettingValue(21, false);
+            SettingValue(22, CryonexConfig.aimVisibleOnly);
             FloatAimbot.AimbotPOV((int) CryonexConfig.aimFovRadius);
             Range((int) CryonexConfig.aimMaxDist);
             Target(CryonexConfig.aimTargetBone);
@@ -1888,6 +2062,10 @@ public class FloatLogo extends Service {
                     hide, CryonexConfig.trustedOverlay);
             if (inst.touchZoneView != null && inst.touchZoneParams != null) {
                 Overlay.rebindWindowWithPrivacy(inst.windowManager, inst.touchZoneView, inst.touchZoneParams,
+                        hide, CryonexConfig.trustedOverlay);
+            }
+            if (inst.aimQuickIconView != null && inst.aimQuickIconParams != null) {
+                Overlay.rebindWindowWithPrivacy(inst.windowManager, inst.aimQuickIconView, inst.aimQuickIconParams,
                         hide, CryonexConfig.trustedOverlay);
             }
         });
@@ -2650,6 +2828,12 @@ public class FloatLogo extends Service {
             try { windowManager.removeView(touchZoneView); } catch (Throwable ignored) {}
             touchZoneView = null;
         }
+        if (aimQuickIconView != null && windowManager != null) {
+            try { windowManager.removeView(aimQuickIconView); } catch (Throwable ignored) {}
+            aimQuickIconView = null;
+            aimQuickIconParams = null;
+        }
+        CryonexConfig.aimQuickIconArmed = false;
         isTouchZoneMoving = false;
         if (FloatAimbot.isRunning) {
             stopService(new Intent(this, FloatAimbot.class));

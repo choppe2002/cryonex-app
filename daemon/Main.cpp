@@ -388,6 +388,9 @@ struct PlayerPosSample {
     Vec3 vel{};           // World velocity (cm/s)
     uintptr_t meshPtr = 0;
     FTransform meshCtw{};
+    float lookYaw = 0.0f;
+    float lookPitch = 0.0f;
+    bool hasLookDir = false;
     bool hasRootPos = false;
     bool hasMeshPos = false;
     bool hasMeshCtw = false;
@@ -544,6 +547,17 @@ static bool ReadPlayerWorldPosEx(pid_t pid, uintptr_t actor, float halfH, Player
     uintptr_t root = 0;
     if (Memory::Read(pid, actor + Offsets::RootComponent, root) && Memory::IsValidPtr(root)) {
         ReadOnFootVelocity(pid, actor, root, out.vel);
+        Vec3 relRot{};
+        if (Memory::Read(pid, root + Offsets::RelativeRotation, relRot) && IsFiniteVec3(relRot)) {
+            out.lookYaw = NormalizeDeg180(relRot.y);
+            uint8_t rvp = 0;
+            if (Memory::Read(pid, actor + Offsets::RemoteViewPitch, rvp) && rvp != 0) {
+                out.lookPitch = NormalizeDeg180(static_cast<float>(rvp) * (360.0f / 256.0f));
+            } else {
+                out.lookPitch = NormalizeDeg180(relRot.x);
+            }
+            out.hasLookDir = (std::fabs(out.lookPitch) <= 92.0f);
+        }
         uintptr_t parent = 0;
         bool attached = Memory::Read(pid, root + Offsets::AttachParent, parent) && Memory::IsValidPtr(parent);
         if (!attached) {
@@ -2195,6 +2209,9 @@ int main(int argc, char** argv) {
             uint8_t pose = 0;
             uint8_t isVisible = 0;
             int visHoldFrames = 0;
+            float lookYaw = 0.0f;
+            float lookPitch = 0.0f;
+            bool hasLookDir = false;
             bool nameLoaded = false;
             char name[22]{};
             char weapon[20]{};
@@ -2827,9 +2844,12 @@ int main(int argc, char** argv) {
                 tr.meshPtr = sample.meshPtr;
                 tr.meshCtw = sample.meshCtw;
                 tr.hasMeshCtw = sample.hasMeshCtw;
+                tr.lookYaw = sample.lookYaw;
+                tr.lookPitch = sample.lookPitch;
+                tr.hasLookDir = sample.hasLookDir;
                 if (sample.isVisible) {
                     tr.isVisible = 1;
-                    tr.visHoldFrames = 3;
+                    tr.visHoldFrames = 5;
                 } else if (tr.visHoldFrames > 0) {
                     tr.visHoldFrames--;
                     tr.isVisible = 1;
@@ -3036,7 +3056,23 @@ int main(int argc, char** argv) {
                 p.pose = tr.pose;
                 p.isBehind = isBehind ? 1 : 0;
                 p.weaponAmmo = tr.ammo;
-                p.isVisible = tr.isVisible;
+                uint8_t visBits = (tr.isVisible != 0) ? Proto::VIS_BIT_LOS : 0u;
+                if (tr.isVisible != 0 && tr.hasLookDir && tr.isKnocked == 0 && tr.pose != 3 && dist >= 2.0f && dist <= 260.0f) {
+                    constexpr float kDeg2Rad = 3.14159265358979323846f / 180.0f;
+                    float ep = tr.lookPitch * kDeg2Rad;
+                    float ey = tr.lookYaw * kDeg2Rad;
+                    float cp = std::cos(ep);
+                    Vec3 enemyFwd = { cp * std::cos(ey), cp * std::sin(ey), std::sin(ep) };
+                    Vec3 toMe = { pov.location.x - tr.pos.x, pov.location.y - tr.pos.y, pov.location.z - tr.pos.z };
+                    float toMeLen = std::sqrt(toMe.x * toMe.x + toMe.y * toMe.y + toMe.z * toMe.z);
+                    if (toMeLen > 50.0f) {
+                        float dotLook = (enemyFwd.x * toMe.x + enemyFwd.y * toMe.y + enemyFwd.z * toMe.z) / toMeLen;
+                        if (dotLook >= 0.976f) { // Within ~12.5 deg aim cone toward local player
+                            visBits |= Proto::VIS_BIT_AIMING_AT_YOU;
+                        }
+                    }
+                }
+                p.isVisible = visBits;
                 WorldToRadarLocal(tr.pos, pov, basis, p.radarX, p.radarY);
                 memcpy(p.name, tr.name, sizeof(p.name));
                 memcpy(p.weapon, tr.weapon, sizeof(p.weapon));
@@ -3526,8 +3562,15 @@ int main(int argc, char** argv) {
                           (aimWhenMode == 2 && adsNow) ||
                           (aimWhenMode == 3 && (firingNow || adsNow));
 
-            if (trigOk) {
+            touchAim.UpdateScreenMetrics(screenW, screenH, touchCfg.displayRot);
+            bool hardFiringLock = rawFiringNow || (recoilGraceTicks > 0);
+            bool userMovingCam  = !hardFiringLock && touchAim.IsUserOverridingCamera();
+            bool visibleOnlyAim = (touchCfg.aimFlags & Proto::AIM_OPT_VISIBLE_ONLY) != 0;
+
+            if (trigOk && !userMovingCam) {
                 trigGraceTicks = 12; // ~240ms bridge across tap-fire/burst/quick-scope so sticky lock never drops mid-duel
+            } else if (userMovingCam) {
+                trigGraceTicks = 0;
             } else if (trigGraceTicks > 0) {
                 trigGraceTicks--;
             }
@@ -3543,8 +3586,10 @@ int main(int argc, char** argv) {
                 float cy = screenH * 0.5f;
                 float maxFov = std::clamp(touchCfg.fovRadius, 40.0f, 400.0f);
                 float maxFovSq = maxFov * maxFov;
-                bool activeFightHold = trigOk || ((firingNow || recoilGraceTicks > 0 || trigGraceTicks > 0) && stickyActor != 0);
-                float stickyFov = activeFightHold ? std::max(maxFov * 2.8f, 480.0f) : (maxFov * 1.35f);
+                // Strict hard fight hold while firing; soft & manually switchable when user drags camera while not firing!
+                bool activeFightHold = hardFiringLock || (!userMovingCam && (trigOk || ((firingNow || trigGraceTicks > 0) && stickyActor != 0)));
+                float stickyFov = hardFiringLock ? std::max(maxFov * 2.8f, 480.0f)
+                                                 : (userMovingCam ? maxFov : (activeFightHold ? std::max(maxFov * 2.0f, 360.0f) : (maxFov * 1.35f)));
                 float stickyFovSq = stickyFov * stickyFov;
                 float maxDistM = static_cast<float>(std::clamp<int32_t>(touchCfg.maxDist, 50, 450));
 
@@ -3554,14 +3599,16 @@ int main(int argc, char** argv) {
                     return d2;
                 };
 
-                // 1. Hold onto existing sticky target (100% locked while fighting; strong hysteresis even while idle/pre-aiming)
+                // 1. Hold onto existing sticky target (100% hard-locked while firing; releases cleanly if user manually swipes away while not firing)
                 float currentStickyScore = 1e30f;
-                if (stickyActor != 0) {
+                if (stickyActor != 0 && !userMovingCam) {
                     bool targetTerminated = false;
                     for (uint32_t i = 0; i < pkt.playerCount; ++i) {
                         if (pktActorAddrs[i] != stickyActor) continue;
                         const auto& pl = pkt.players[i];
+                        bool plLos = ((pl.isVisible & Proto::VIS_BIT_LOS) != 0);
                         if (pl.isBehind != 0 || pl.dist > maxDistM ||
+                            (visibleOnlyAim && !plLos) ||
                             (touchCfg.ignoreKnocked != 0 && pl.isKnocked != 0) ||
                             (touchCfg.ignoreBots != 0 && pl.isBot != 0) ||
                             isOccludedBySmoke(pktTargetWorldPos[i])) {
@@ -3589,12 +3636,12 @@ int main(int argc, char** argv) {
                         break;
                     }
 
-                    if (lockedIdx < 0 && !targetTerminated && activeFightHold && stickyMissTicks < 25) {
-                        // Hold lock for up to ~500ms across brief ESP/recoil glitches instead of jumping to enemy #2!
+                    if (lockedIdx < 0 && !targetTerminated && hardFiringLock && stickyMissTicks < 25) {
+                        // Hold lock for up to ~500ms across brief ESP/recoil glitches while firing instead of jumping to enemy #2!
                         stickyMissTicks++;
                         holdExistingLock = true;
                     } else if (lockedIdx < 0) {
-                        if (!targetTerminated && (firingNow || recoilGraceTicks > 0)) {
+                        if (!targetTerminated && hardFiringLock) {
                             postLossSwitchCooldown = 10; // 200ms guard against snapping straight to another enemy mid-spray
                         }
                         stickyActor = 0;
@@ -3602,17 +3649,25 @@ int main(int argc, char** argv) {
                         switchCandStreak = 0;
                         stickyMissTicks = 0;
                     }
+                } else if (userMovingCam) {
+                    stickyActor = 0;
+                    switchCandActor = 0;
+                    switchCandStreak = 0;
+                    stickyMissTicks = 0;
+                    postLossSwitchCooldown = 0;
                 }
 
-                // 2. When IDLE (not actively fighting) with an existing lock, only switch to a rival if clearly dominant for 5+ ticks!
-                if (lockedIdx >= 0 && !activeFightHold) {
+                // 2. When NOT firing with an existing lock, allow switching if another visible enemy clearly dominates for 5+ ticks!
+                if (lockedIdx >= 0 && !hardFiringLock) {
                     int rivalIdx = -1;
                     float rivalBestScore = currentStickyScore * 0.50f;
                     float rivalAimX = lockedAimX, rivalAimY = lockedAimY;
                     for (uint32_t i = 0; i < pkt.playerCount; ++i) {
                         if (pktActorAddrs[i] == stickyActor) continue;
                         const auto& pl = pkt.players[i];
+                        bool plLos = ((pl.isVisible & Proto::VIS_BIT_LOS) != 0);
                         if (pl.isBehind != 0 || pl.dist > maxDistM) continue;
+                        if (visibleOnlyAim && !plLos) continue;
                         if (touchCfg.ignoreKnocked != 0 && pl.isKnocked != 0) continue;
                         if (touchCfg.ignoreBots != 0 && pl.isBot != 0) continue;
                         if (isOccludedBySmoke(pktTargetWorldPos[i])) continue;
@@ -3661,12 +3716,14 @@ int main(int argc, char** argv) {
                     switchCandStreak = 0;
                 }
 
-                // 3. Otherwise acquire best target inside FOV (only when not holding or cooling down after unexpected lock drop)
+                // 3. Otherwise acquire best visible target inside FOV
                 if (lockedIdx < 0 && !holdExistingLock && postLossSwitchCooldown == 0) {
                     float bestScore = 1e30f;
                     for (uint32_t i = 0; i < pkt.playerCount; ++i) {
                         const auto& pl = pkt.players[i];
+                        bool plLos = ((pl.isVisible & Proto::VIS_BIT_LOS) != 0);
                         if (pl.isBehind != 0 || pl.dist > maxDistM) continue;
+                        if (visibleOnlyAim && !plLos) continue;
                         if (touchCfg.ignoreKnocked != 0 && pl.isKnocked != 0) continue;
                         if (touchCfg.ignoreBots != 0 && pl.isBot != 0) continue;
                         if (isOccludedBySmoke(pktTargetWorldPos[i])) continue;
@@ -3749,15 +3806,15 @@ int main(int argc, char** argv) {
                         feedYawDeg   = std::clamp((vRight / distCm) * kRad2DegTick * closeFade, -maxFfYaw, maxFfYaw);
                         feedPitchDeg = std::clamp((vUp / distCm) * kRad2DegTick * closeFade, -0.8f, 0.8f);
                     }
-                    bool recoilFiring = rawFiringNow || (recoilGraceTicks > 0);
+                    bool recoilFiring = hardFiringLock;
                     float smartBaseRecoilDeg = ComputeSmartRecoilDegPerTick(
                         localWeaponName, localShootIntervalSec, localAccVRecoilFactor,
                         localPose, localInVehicle, pov.fov, adsNow, lockedPl.dist, touchCfg);
                     touchAim.AimStep(lockedAimX, lockedAimY, screenW * 0.5f, screenH * 0.5f,
                                      screenW, screenH, pov.fov, basis.projScale, touchCfg, recoilFiring,
                                      feedYawDeg, feedPitchDeg, smartBaseRecoilDeg,
-                                     pov.rotation.x, pov.rotation.y, adsNow, targetInVeh);
-                } else if (trigOk && holdExistingLock && (rawFiringNow || recoilGraceTicks > 0)) {
+                                     pov.rotation.x, pov.rotation.y, adsNow, targetInVeh, hardFiringLock);
+                } else if (trigOk && holdExistingLock && hardFiringLock) {
                     // Hold steady recoil compensation across brief 1-2 tick lock glitches without dropping touch slot
                     float smartBaseRecoilDeg = ComputeSmartRecoilDegPerTick(
                         localWeaponName, localShootIntervalSec, localAccVRecoilFactor,
@@ -3765,7 +3822,7 @@ int main(int argc, char** argv) {
                     touchAim.AimStep(screenW * 0.5f, screenH * 0.5f, screenW * 0.5f, screenH * 0.5f,
                                      screenW, screenH, pov.fov, basis.projScale, touchCfg, true,
                                      0.0f, 0.0f, smartBaseRecoilDeg,
-                                     pov.rotation.x, pov.rotation.y, adsNow, false);
+                                     pov.rotation.x, pov.rotation.y, adsNow, false, true);
                 } else {
                     prevAimActor = 0;
                     touchAim.Release();

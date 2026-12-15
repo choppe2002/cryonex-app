@@ -68,12 +68,17 @@ public final class CryonexConfig {
     public static volatile boolean lineFromBottom = false;
     public static volatile boolean lineFromMiddle = false;
     public static volatile boolean showHead = true;
+    public static volatile boolean showBoneJoints = true;
     public static volatile boolean showHealth = true;
+    public static volatile boolean showHpNumber = true;
     public static volatile boolean hpBarTop = true;
     public static volatile boolean showDistance = true;
     public static volatile boolean showPlayerName = true;
     public static volatile boolean showTeamBadge = true;
+    public static volatile boolean showTeamsCount = true;
     public static volatile boolean showEnemyWeapon = true;
+    public static volatile boolean showEnemyStatus = true;
+    public static volatile boolean showAimingAtYou = true;
     public static volatile boolean showAlert360 = true;
     public static volatile boolean showVisibleHighlight = true;
     public static volatile boolean showGrenadeBanner = true;
@@ -166,12 +171,21 @@ public final class CryonexConfig {
     public static volatile float aimMaxDist = 250f;
     public static volatile boolean aimIgnoreKnocked = true;
     public static volatile boolean aimIgnoreBots = false;
+    public static volatile boolean aimVisibleOnly = true;
     public static volatile boolean aimSkipSmoke = true;
     public static volatile boolean perWeaponRecoil = true;
 
     // 9. Touch Aimbot & Calibration Settings
     public static volatile boolean touchAimEnabled = false;
+    public static volatile boolean aimQuickIconEnabled = true;
+    public static volatile boolean aimQuickIconArmed = false; // false = normal crosshair (paused), true = X (active)
+    public static volatile int aimQuickIconX = -1;
+    public static volatile int aimQuickIconY = -1;
     public static volatile boolean touchShowZone = false;
+
+    public static boolean isTouchAimEffectivelyActive() {
+        return touchAimEnabled && (!aimQuickIconEnabled || aimQuickIconArmed);
+    }
     public static volatile boolean touchCalibrated = false;
     public static volatile float touchSensX = 1.00f;       // 0.15 .. 4.00
     public static volatile float touchSensY = 1.00f;       // 0.15 .. 4.00
@@ -237,12 +251,17 @@ public final class CryonexConfig {
         lineFromBottom = p.getBoolean("lineFromBottom", false);
         lineFromMiddle = p.getBoolean("lineFromMiddle", false);
         showHead = p.getBoolean("showHead", true);
+        showBoneJoints = p.getBoolean("showBoneJoints", true);
         showHealth = p.getBoolean("showHealth", true);
+        showHpNumber = p.getBoolean("showHpNumber", true);
         hpBarTop = p.getBoolean("hpBarTop", true);
         showDistance = p.getBoolean("showDistance", true);
         showPlayerName = p.getBoolean("showPlayerName", true);
         showTeamBadge = p.getBoolean("showTeamBadge", true);
+        showTeamsCount = p.getBoolean("showTeamsCount", true);
         showEnemyWeapon = p.getBoolean("showEnemyWeapon", true);
+        showEnemyStatus = p.getBoolean("showEnemyStatus", true);
+        showAimingAtYou = p.getBoolean("showAimingAtYou", true);
         showAlert360 = p.getBoolean("showAlert360", true);
         showVisibleHighlight = p.getBoolean("showVisibleHighlight", true);
         showGrenadeBanner = p.getBoolean("showGrenadeBanner", true);
@@ -256,7 +275,7 @@ public final class CryonexConfig {
         showRadar = p.getBoolean("showRadar", true);
         radarRange = p.getFloat("radarRange", 150f);
         radarSize = p.getInt("radarSize", 132);
-        webRadarEnabled = p.getBoolean("webRadarEnabled", false);
+        webRadarEnabled = false;
 
         colorBox = p.getInt("colorBox", Color.WHITE);
         colorVisible = p.getInt("colorVisible", Color.parseColor("#FFFACC15"));
@@ -286,8 +305,8 @@ public final class CryonexConfig {
         vehicleMaxDistance = p.getFloat("vehicleMaxDistance", 350f);
 
         targetFps = p.getInt("targetFps", 60);
-        antiFlickerHold = p.getBoolean("antiFlickerHold", true);
-        smoothTracking = p.getBoolean("smoothTracking", true);
+        antiFlickerHold = true;
+        smoothTracking = true;
         execMode = MODE_ROOT;
         gameVersion = p.getInt("gameVersion", GAME_GLOBAL);
         if (gameVersion < GAME_GLOBAL || gameVersion > GAME_TW) gameVersion = GAME_GLOBAL;
@@ -345,10 +364,14 @@ public final class CryonexConfig {
         aimMaxDist = p.getFloat("aimMaxDist", 250f);
         aimIgnoreKnocked = p.getBoolean("aimIgnoreKnocked", true);
         aimIgnoreBots = p.getBoolean("aimIgnoreBots", false);
+        aimVisibleOnly = p.getBoolean("aimVisibleOnly", true);
         aimSkipSmoke = p.getBoolean("aimSkipSmoke", true);
         perWeaponRecoil = p.getBoolean("perWeaponRecoil", true);
 
         touchAimEnabled = p.getBoolean("touchAimEnabled", false);
+        aimQuickIconEnabled = p.getBoolean("aimQuickIconEnabled", true);
+        aimQuickIconX = p.getInt("aimQuickIconX", -1);
+        aimQuickIconY = p.getInt("aimQuickIconY", -1);
         touchShowZone = p.getBoolean("touchShowZone", false);
         touchCalibrated = p.getBoolean("touchCalibrated", false);
         touchSensX = p.getFloat("touchSensX", 1.00f);
@@ -377,12 +400,17 @@ public final class CryonexConfig {
                 .putBoolean("lineFromBottom", lineFromBottom)
                 .putBoolean("lineFromMiddle", lineFromMiddle)
                 .putBoolean("showHead", showHead)
+                .putBoolean("showBoneJoints", showBoneJoints)
                 .putBoolean("showHealth", showHealth)
+                .putBoolean("showHpNumber", showHpNumber)
                 .putBoolean("hpBarTop", hpBarTop)
                 .putBoolean("showDistance", showDistance)
                 .putBoolean("showPlayerName", showPlayerName)
                 .putBoolean("showTeamBadge", showTeamBadge)
+                .putBoolean("showTeamsCount", showTeamsCount)
                 .putBoolean("showEnemyWeapon", showEnemyWeapon)
+                .putBoolean("showEnemyStatus", showEnemyStatus)
+                .putBoolean("showAimingAtYou", showAimingAtYou)
                 .putBoolean("showAlert360", showAlert360)
                 .putBoolean("showVisibleHighlight", showVisibleHighlight)
                 .putBoolean("showGrenadeBanner", showGrenadeBanner)
@@ -456,9 +484,13 @@ public final class CryonexConfig {
                 .putFloat("aimMaxDist", aimMaxDist)
                 .putBoolean("aimIgnoreKnocked", aimIgnoreKnocked)
                 .putBoolean("aimIgnoreBots", aimIgnoreBots)
+                .putBoolean("aimVisibleOnly", aimVisibleOnly)
                 .putBoolean("aimSkipSmoke", aimSkipSmoke)
                 .putBoolean("perWeaponRecoil", perWeaponRecoil)
                 .putBoolean("touchAimEnabled", touchAimEnabled)
+                .putBoolean("aimQuickIconEnabled", aimQuickIconEnabled)
+                .putInt("aimQuickIconX", aimQuickIconX)
+                .putInt("aimQuickIconY", aimQuickIconY)
                 .putBoolean("touchShowZone", touchShowZone)
                 .putBoolean("touchCalibrated", touchCalibrated)
                 .putFloat("touchSensX", touchSensX)
@@ -574,12 +606,17 @@ public final class CryonexConfig {
             o.put("lineFromBottom", lineFromBottom);
             o.put("lineFromMiddle", lineFromMiddle);
             o.put("showHead", showHead);
+            o.put("showBoneJoints", showBoneJoints);
             o.put("showHealth", showHealth);
+            o.put("showHpNumber", showHpNumber);
             o.put("hpBarTop", hpBarTop);
             o.put("showDistance", showDistance);
             o.put("showPlayerName", showPlayerName);
             o.put("showTeamBadge", showTeamBadge);
+            o.put("showTeamsCount", showTeamsCount);
             o.put("showEnemyWeapon", showEnemyWeapon);
+            o.put("showEnemyStatus", showEnemyStatus);
+            o.put("showAimingAtYou", showAimingAtYou);
             o.put("showAlert360", showAlert360);
             o.put("showVisibleHighlight", showVisibleHighlight);
             o.put("showGrenadeBanner", showGrenadeBanner);
@@ -625,9 +662,11 @@ public final class CryonexConfig {
             o.put("aimMaxDist", aimMaxDist);
             o.put("aimIgnoreKnocked", aimIgnoreKnocked);
             o.put("aimIgnoreBots", aimIgnoreBots);
+            o.put("aimVisibleOnly", aimVisibleOnly);
             o.put("aimSkipSmoke", aimSkipSmoke);
             o.put("perWeaponRecoil", perWeaponRecoil);
             o.put("touchAimEnabled", touchAimEnabled);
+            o.put("aimQuickIconEnabled", aimQuickIconEnabled);
             o.put("touchSensX", touchSensX);
             o.put("touchSensY", touchSensY);
             o.put("touchAnchorX", touchAnchorX);
@@ -653,12 +692,17 @@ public final class CryonexConfig {
             lineFromBottom = o.optBoolean("lineFromBottom", lineFromBottom);
             lineFromMiddle = o.optBoolean("lineFromMiddle", lineFromMiddle);
             showHead = o.optBoolean("showHead", showHead);
+            showBoneJoints = o.optBoolean("showBoneJoints", showBoneJoints);
             showHealth = o.optBoolean("showHealth", showHealth);
+            showHpNumber = o.optBoolean("showHpNumber", showHpNumber);
             hpBarTop = o.optBoolean("hpBarTop", hpBarTop);
             showDistance = o.optBoolean("showDistance", showDistance);
             showPlayerName = o.optBoolean("showPlayerName", showPlayerName);
             showTeamBadge = o.optBoolean("showTeamBadge", showTeamBadge);
+            showTeamsCount = o.optBoolean("showTeamsCount", showTeamsCount);
             showEnemyWeapon = o.optBoolean("showEnemyWeapon", showEnemyWeapon);
+            showEnemyStatus = o.optBoolean("showEnemyStatus", showEnemyStatus);
+            showAimingAtYou = o.optBoolean("showAimingAtYou", showAimingAtYou);
             showAlert360 = o.optBoolean("showAlert360", showAlert360);
             showVisibleHighlight = o.optBoolean("showVisibleHighlight", showVisibleHighlight);
             showGrenadeBanner = o.optBoolean("showGrenadeBanner", showGrenadeBanner);
@@ -687,8 +731,9 @@ public final class CryonexConfig {
             showPassengerCount = o.optBoolean("showPassengerCount", showPassengerCount);
             vehicleMaxDistance = Math.max(50f, Math.min(500f, (float) o.optDouble("vehicleMaxDistance", vehicleMaxDistance)));
             targetFps = Math.max(30, Math.min(120, o.optInt("targetFps", targetFps)));
-            antiFlickerHold = o.optBoolean("antiFlickerHold", antiFlickerHold);
-            smoothTracking = o.optBoolean("smoothTracking", smoothTracking);
+            antiFlickerHold = true;
+            smoothTracking = true;
+            webRadarEnabled = false;
             hideFromCapture = o.optBoolean("hideFromCapture", hideFromCapture);
             trustedOverlay = o.optBoolean("trustedOverlay", trustedOverlay);
             aimVisualEnabled = o.optBoolean("aimVisualEnabled", aimVisualEnabled);
@@ -704,9 +749,11 @@ public final class CryonexConfig {
             aimMaxDist = Math.max(50f, Math.min(450f, (float) o.optDouble("aimMaxDist", aimMaxDist)));
             aimIgnoreKnocked = o.optBoolean("aimIgnoreKnocked", aimIgnoreKnocked);
             aimIgnoreBots = o.optBoolean("aimIgnoreBots", aimIgnoreBots);
+            aimVisibleOnly = o.optBoolean("aimVisibleOnly", aimVisibleOnly);
             aimSkipSmoke = o.optBoolean("aimSkipSmoke", aimSkipSmoke);
             perWeaponRecoil = o.optBoolean("perWeaponRecoil", perWeaponRecoil);
             touchAimEnabled = o.optBoolean("touchAimEnabled", touchAimEnabled);
+            aimQuickIconEnabled = o.optBoolean("aimQuickIconEnabled", aimQuickIconEnabled);
             touchSensX = Math.max(0.10f, Math.min(5.0f, (float) o.optDouble("touchSensX", touchSensX)));
             touchSensY = Math.max(0.10f, Math.min(5.0f, (float) o.optDouble("touchSensY", touchSensY)));
             touchAnchorX = Math.max(0.12f, Math.min(0.92f, (float) o.optDouble("touchAnchorX", touchAnchorX)));
