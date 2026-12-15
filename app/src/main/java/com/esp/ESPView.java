@@ -124,7 +124,7 @@ public class ESPView extends View {
             if (!running) return;
             long nowMs = SystemClock.uptimeMillis();
             int fps = CryonexConfig.targetFps;
-            long minIntervalMs = (fps <= 35) ? 31L : (fps <= 65 ? 15L : 0L);
+            long minIntervalMs = (fps <= 35) ? 26L : (fps <= 65 ? 10L : 0L);
             long curSeq = com.main.Overlay.safeGetFrameSeq();
             boolean dirty = (curSeq != lastDrawnSeq) || (nowMs - lastDrawTimeMs >= 250L) || (activeCalibState != 0);
             if (dirty && (nowMs - lastDrawTimeMs >= minIntervalMs)) {

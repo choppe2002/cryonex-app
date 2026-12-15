@@ -52,6 +52,15 @@ inline float DistMeters(const Vec3& a, const Vec3& b) {
     return std::sqrt(dx * dx + dy * dy + dz * dz) * 0.01f; // UE4 cm -> meters
 }
 
+inline Vec3 ClampVec3Length(const Vec3& v, float maxLen) {
+    if (!IsFiniteVec3(v) || maxLen <= 0.0f) return { 0.0f, 0.0f, 0.0f };
+    float sq = v.x * v.x + v.y * v.y + v.z * v.z;
+    float maxSq = maxLen * maxLen;
+    if (sq <= maxSq) return v;
+    float scale = maxLen / std::sqrt(sq);
+    return { v.x * scale, v.y * scale, v.z * scale };
+}
+
 // Precompute camera basis once per frame (avoids hundreds of redundant sin/cos/tan calls per frame!)
 inline ViewBasis BuildViewBasis(const MinimalViewInfo& pov, float screenW, float screenH) {
     ViewBasis b{};
@@ -90,7 +99,7 @@ inline bool ProjectWithBasis(const Vec3& world, const MinimalViewInfo& pov, cons
     float ty = delta.x * b.axisZ.x + delta.y * b.axisZ.y + delta.z * b.axisZ.z;
     float tz = delta.x * b.axisX.x + delta.y * b.axisX.y + delta.z * b.axisX.z;
     outDepth = tz;
-    if (tz < 1.0f) return false;
+    if (tz < 15.0f) return false;
     out.x = b.halfW + (tx * b.projScale) / tz;
     out.y = b.halfH - (ty * b.projScale) / tz;
     return std::isfinite(out.x) && std::isfinite(out.y);
@@ -105,10 +114,10 @@ inline bool Project360WithBasis(const Vec3& world, const MinimalViewInfo& pov, c
     float ty = delta.x * b.axisZ.x + delta.y * b.axisZ.y + delta.z * b.axisZ.z;
     float tz = delta.x * b.axisX.x + delta.y * b.axisX.y + delta.z * b.axisX.z;
     outDepth = tz;
-    if (tz < 1.0f) {
+    if (tz < 15.0f) {
         outBehind = true;
         float horizDist = std::sqrt(tx * tx + tz * tz);
-        if (horizDist < 1.0f) horizDist = 1.0f;
+        if (horizDist < 15.0f) horizDist = 15.0f;
         out.x = (tx < 0.0f) ? 0.0f : screenW;
         out.y = std::clamp(b.halfH - (ty / horizDist) * b.halfH, 48.0f, screenH - 48.0f);
         return std::isfinite(out.x) && std::isfinite(out.y);

@@ -136,6 +136,24 @@ public:
         mSentHistHead = 0;
         mSentHistCount = 0;
         mVirtDownTicks = 0;
+        mOppositeYawStreak = 0;
+        mOppositePitchStreak = 0;
+    }
+
+    void OnTargetChanged() {
+        mHasPrevErr = false;
+        mInFlightYawDeg = 0.0f;
+        mInFlightPitchDeg = 0.0f;
+        mSubPxAccX = 0.0f;
+        mSubPxAccY = 0.0f;
+        mOscFlipCountX = 0;
+        mOscFlipCountY = 0;
+        mOscWindowTicks = 0;
+        mSentHistHead = 0;
+        mSentHistCount = 0;
+        mOppositeYawStreak = 0;
+        mOppositePitchStreak = 0;
+        mSprayIntDegY *= 0.40f;
     }
 
     void Release() {
@@ -152,6 +170,8 @@ public:
         mSentHistHead = 0;
         mSentHistCount = 0;
         mVirtDownTicks = 0;
+        mOppositeYawStreak = 0;
+        mOppositePitchStreak = 0;
         std::lock_guard<std::mutex> lk(mEmitMtx);
         if (!mVirtDown) return;
 
@@ -493,29 +513,49 @@ public:
             mScopeGainInitY[scopeIdx] = true;
         }
 
-        // Online closed-loop gain learning from delayed sent pixels vs actual camera rotation (~20-40ms lag)
-        if (hasCamDelta && mVirtDownTicks >= 2 && mSentHistCount >= 1) {
-            float sentDxSum = 0.0f, sentDySum = 0.0f;
-            int lookback = std::min(mSentHistCount, 2);
-            for (int k = 1; k <= lookback; ++k) {
-                int idx = (mSentHistHead - k + kSentHistCap) % kSentHistCap;
-                sentDxSum += mSentHistDx[idx];
-                sentDySum += mSentHistDy[idx];
+        // Online closed-loop gain learning from latency-aligned (t-2, ~40ms) sent pixels vs actual camera rotation.
+        // Tight bounds [0.35x..1.85x] + meaningful minCamDeg (0.35 deg) prevent latency lag from inflating gain into spinouts!
+        bool brakeYaw = false;
+        bool brakePitch = false;
+        if (hasCamDelta && mVirtDownTicks >= 4 && mSentHistCount >= 3) {
+            int idx2 = (mSentHistHead - 2 + kSentHistCap) % kSentHistCap;
+            int idx3 = (mSentHistHead - 3 + kSentHistCap) % kSentHistCap;
+            float delayedDx = 0.65f * mSentHistDx[idx2] + 0.35f * mSentHistDx[idx3];
+            float delayedDy = 0.65f * mSentHistDy[idx2] + 0.35f * mSentHistDy[idx3];
+            float minCamDeg = (scopeIdx >= 4) ? 0.18f : 0.35f;
+
+            if (std::fabs(delayedDx) >= 2.5f && std::fabs(actualCamYaw) >= minCamDeg && std::fabs(actualCamYaw) <= 12.0f) {
+                if ((actualCamYaw * delayedDx) > 0.0f) {
+                    mOppositeYawStreak = 0;
+                    float obsX = std::clamp(std::fabs(delayedDx) / std::fabs(actualCamYaw),
+                                            priorPxPerDegX * 0.35f, priorPxPerDegX * 1.85f);
+                    mScopePxPerDegX[scopeIdx] = mScopePxPerDegX[scopeIdx] * 0.92f + obsX * 0.08f;
+                } else {
+                    mOppositeYawStreak++;
+                    if (mOppositeYawStreak >= 3) {
+                        brakeYaw = true;
+                        mScopePxPerDegX[scopeIdx] = std::max(priorPxPerDegX * 0.35f, mScopePxPerDegX[scopeIdx] * 0.80f);
+                    }
+                }
+            } else {
+                mOppositeYawStreak = 0;
             }
-            float avgDx = sentDxSum / static_cast<float>(lookback);
-            float avgDy = sentDySum / static_cast<float>(lookback);
-            float minCamDeg = (scopeIdx >= 4) ? 0.05f : 0.12f;
-            if (std::fabs(actualCamYaw) >= minCamDeg && std::fabs(actualCamYaw) <= 14.0f &&
-                std::fabs(avgDx) >= 1.5f && (actualCamYaw * avgDx) > 0.0f) {
-                float obsX = std::clamp(std::fabs(avgDx) / std::fabs(actualCamYaw),
-                                        priorPxPerDegX * 0.20f, priorPxPerDegX * 4.5f);
-                mScopePxPerDegX[scopeIdx] = mScopePxPerDegX[scopeIdx] * 0.82f + obsX * 0.18f;
-            }
-            if (!isFiring && std::fabs(actualCamDown) >= minCamDeg && std::fabs(actualCamDown) <= 12.0f &&
-                std::fabs(avgDy) >= 1.5f && (actualCamDown * avgDy) > 0.0f) {
-                float obsY = std::clamp(std::fabs(avgDy) / std::fabs(actualCamDown),
-                                        priorPxPerDegY * 0.20f, priorPxPerDegY * 4.5f);
-                mScopePxPerDegY[scopeIdx] = mScopePxPerDegY[scopeIdx] * 0.82f + obsY * 0.18f;
+
+            if (!isFiring && std::fabs(delayedDy) >= 2.5f && std::fabs(actualCamDown) >= minCamDeg && std::fabs(actualCamDown) <= 10.0f) {
+                if ((actualCamDown * delayedDy) > 0.0f) {
+                    mOppositePitchStreak = 0;
+                    float obsY = std::clamp(std::fabs(delayedDy) / std::fabs(actualCamDown),
+                                            priorPxPerDegY * 0.35f, priorPxPerDegY * 1.85f);
+                    mScopePxPerDegY[scopeIdx] = mScopePxPerDegY[scopeIdx] * 0.92f + obsY * 0.08f;
+                } else {
+                    mOppositePitchStreak++;
+                    if (mOppositePitchStreak >= 3) {
+                        brakePitch = true;
+                        mScopePxPerDegY[scopeIdx] = std::max(priorPxPerDegY * 0.35f, mScopePxPerDegY[scopeIdx] * 0.80f);
+                    }
+                }
+            } else {
+                mOppositePitchStreak = 0;
             }
         }
 
@@ -549,18 +589,34 @@ public:
         float rawYawDeg  = std::atan2(errX, projScale) * kRad2Deg;
         float rawDownDeg = std::atan2(errY, projScale) * kRad2Deg; // > 0 when target is below crosshair (recoil kicked UP)
 
-        // Oscillation / orbiting detector: if sign flips rapidly on X or Y, immediately damp learned gain.
-        // Never count Y sign flips while firing (vertical recoil kick across target is NOT gain instability!).
+        // Abrupt target-jump reset (e.g. bone switch or teleport) prevents stale derivative/in-flight overshoot
+        if (mHasPrevErr && std::hypot(errX - mPrevErrX, errY - mPrevErrY) > 95.0f) {
+            mHasPrevErr = false;
+            mInFlightYawDeg = 0.0f;
+            mInFlightPitchDeg = 0.0f;
+            mSubPxAccX = 0.0f;
+            mSubPxAccY = 0.0f;
+            mOscFlipCountX = 0;
+            mOscFlipCountY = 0;
+            mOscWindowTicks = 0;
+            mSentHistHead = 0;
+            mSentHistCount = 0;
+        }
+
+        // Oscillation / orbiting detector: damp learned gain immediately on rapid bidirectional sign flips
         if (mHasPrevErr) {
             mOscWindowTicks++;
             if (errX * mPrevErrX < 0.0f && std::fabs(errX - mPrevErrX) > 3.5f) mOscFlipCountX++;
-            if (!isFiring && errY * mPrevErrY < 0.0f && std::fabs(errY - mPrevErrY) > 3.5f) mOscFlipCountY++;
-            if (mOscWindowTicks >= 7) {
+            float yFlipThresh = isFiring ? 14.0f : 3.5f;
+            if (errY * mPrevErrY < 0.0f && std::fabs(errY - mPrevErrY) > yFlipThresh) mOscFlipCountY++;
+            if (mOscWindowTicks >= 6) {
                 if (mOscFlipCountX >= 2) {
-                    mScopePxPerDegX[scopeIdx] = std::max(priorPxPerDegX * 0.20f, mScopePxPerDegX[scopeIdx] * 0.74f);
+                    mScopePxPerDegX[scopeIdx] = std::max(priorPxPerDegX * 0.28f, mScopePxPerDegX[scopeIdx] * 0.72f);
+                    mInFlightYawDeg *= 0.25f;
                 }
-                if (!isFiring && mOscFlipCountY >= 2) {
-                    mScopePxPerDegY[scopeIdx] = std::max(priorPxPerDegY * 0.25f, mScopePxPerDegY[scopeIdx] * 0.74f);
+                if (mOscFlipCountY >= 2) {
+                    mScopePxPerDegY[scopeIdx] = std::max(priorPxPerDegY * 0.30f, mScopePxPerDegY[scopeIdx] * 0.72f);
+                    mInFlightPitchDeg *= 0.25f;
                 }
                 mOscFlipCountX = 0;
                 mOscFlipCountY = 0;
@@ -569,20 +625,20 @@ public:
         }
 
         // Subtract in-flight rotation + real camera-velocity PD derivative term (kills circling/overshoot!)
-        float dampGain = (scopeIdx == 0) ? 0.56f : 0.46f;
+        float dampGain = (scopeIdx == 0) ? 0.62f : 0.50f;
         float velDampYaw  = (hasCamDelta && (actualCamYaw * rawYawDeg > 0.0f)) ? (actualCamYaw * dampGain) : 0.0f;
         float velDampDown = (hasCamDelta && !isFiring && (actualCamDown * rawDownDeg > 0.0f)) ? (actualCamDown * dampGain) : 0.0f;
-        float errYawDeg  = rawYawDeg  - mInFlightYawDeg   * 0.58f - velDampYaw;
-        float errDownDeg = rawDownDeg - mInFlightPitchDeg * 0.58f - velDampDown;
+        float errYawDeg  = rawYawDeg  - mInFlightYawDeg   * 0.64f - velDampYaw;
+        float errDownDeg = rawDownDeg - mInFlightPitchDeg * 0.64f - velDampDown;
 
         // Prevent derivative/in-flight subtraction from reversing the pull away from target
         if (errYawDeg * rawYawDeg < 0.0f)   errYawDeg = 0.0f;
         if (errDownDeg * rawDownDeg < 0.0f) errDownDeg = 0.0f;
 
-        float pxPerDegX = mScopePxPerDegX[scopeIdx];
+        float pxPerDegX = std::clamp(mScopePxPerDegX[scopeIdx], priorPxPerDegX * 0.28f, priorPxPerDegX * 1.85f);
         float pxPerDegY = isFiring
-            ? std::max(mScopePxPerDegY[scopeIdx], priorPxPerDegY * 0.72f)
-            : mScopePxPerDegY[scopeIdx];
+            ? std::clamp(mScopePxPerDegY[scopeIdx], priorPxPerDegY * 0.42f, priorPxPerDegY * 1.85f)
+            : std::clamp(mScopePxPerDegY[scopeIdx], priorPxPerDegY * 0.28f, priorPxPerDegY * 1.85f);
 
         // Smart Recoil Control: weapon + attachments + stance + scope + enemy distance + fast closed-loop spray integral
         float baseRecoilDeg = std::clamp(smartBaseRecoilDeg, 0.0f, 1.15f);
@@ -606,9 +662,9 @@ public:
 
         float totalRecoilDeg = allowAutoRecoil ? std::clamp(baseRecoilDeg + mSprayIntDegY, 0.0f, 1.45f) : 0.0f;
 
-        float ffYawDeg   = std::clamp(feedYawDegPerTick, -3.0f, 3.0f);
-        float ffPitchDeg = std::clamp(feedPitchDegPerTick, -1.5f, 1.5f);
-        bool hasFeed = (std::fabs(ffYawDeg) > 0.012f || std::fabs(ffPitchDeg) > 0.012f);
+        float ffYawDeg   = std::clamp(feedYawDegPerTick, -2.2f, 2.2f);
+        float ffPitchDeg = std::clamp(feedPitchDegPerTick, -1.0f, 1.0f);
+        bool hasFeed = (std::fabs(ffYawDeg) > 0.015f || std::fabs(ffPitchDeg) > 0.015f);
 
         if (errDist <= deadzone && totalRecoilDeg <= 0.004f && !hasFeed) {
             mPrevErrX = errX;
@@ -647,19 +703,21 @@ public:
 
         // Target angular-velocity feedforward for sprinting targets & fast vehicles
         if (hasFeed) {
-            float ffGainX = targetInVehicle ? 0.85f : 0.62f;
-            float ffGainY = targetInVehicle ? 0.60f : 0.45f;
+            float ffGainX = targetInVehicle ? 0.75f : 0.48f;
+            float ffGainY = targetInVehicle ? 0.50f : 0.35f;
             cmdYawDeg  += ffYawDeg * ffGainX;
             cmdDownDeg += (-ffPitchDeg) * ffGainY;
         }
+        if (brakeYaw)   cmdYawDeg *= 0.35f;
+        if (brakePitch) cmdDownDeg *= 0.35f;
 
         // Convert degrees -> pixels using per-scope learned gain + carry sub-pixel fractional remainder
         float desiredDx = cmdYawDeg * pxPerDegX + mSubPxAccX;
         float desiredDy = (cmdDownDeg + totalRecoilDeg) * pxPerDegY + mSubPxAccY;
 
-        float maxStepPx = (scopeIdx >= 4) ? (isFiring ? 76.0f : 56.0f)
-                        : (scopeIdx >= 1) ? (isFiring ? 58.0f : 42.0f)
-                                          : (isFiring ? 34.0f : 24.0f);
+        float maxStepPx = (scopeIdx >= 4) ? (isFiring ? 58.0f : 44.0f)
+                        : (scopeIdx >= 1) ? (isFiring ? 46.0f : 34.0f)
+                                          : (isFiring ? 28.0f : 20.0f);
         float stepMag = std::hypot(desiredDx, desiredDy);
         if (stepMag > maxStepPx) {
             float s = maxStepPx / stepMag;
@@ -702,15 +760,19 @@ public:
 
         if (outOfBounds) {
             if (isFiring) {
-                // Atomic lift-and-reanchor on a fresh tracking ID at top of drag zone (zero dead-tick recoil jump on 6x/8x!)
+                // Lift-and-reanchor on a distinct MT slot with 1.2ms separation so InputReader/UE4 never merges jump into a camera whip
                 float startX = ax + (RandUnit() - 0.5f) * 10.0f;
-                float startY = ay - 0.82f * maxRad + (RandUnit() - 0.5f) * 8.0f;
+                float startY = ay - 0.72f * maxRad + (RandUnit() - 0.5f) * 8.0f;
                 startX = std::clamp(startX, 36.0f, std::max(37.0f, screenW - 36.0f));
                 startY = std::clamp(startY, 44.0f, std::max(45.0f, screenH - 44.0f));
                 AtomicReanchorScreen(startX, startY, screenW, screenH, cfg.displayRot);
+                mInFlightYawDeg = 0.0f;
+                mInFlightPitchDeg = 0.0f;
+                mSentHistHead = 0;
+                mSentHistCount = 0;
                 // Carry partial unemitted recoil pull into next tick's immediate drag
-                mSubPxAccX = std::clamp(emitDx * 0.40f, -14.0f, 14.0f);
-                mSubPxAccY = std::clamp(emitDy * 0.60f, -26.0f, 26.0f);
+                mSubPxAccX = std::clamp(emitDx * 0.30f, -10.0f, 10.0f);
+                mSubPxAccY = std::clamp(emitDy * 0.50f, -18.0f, 18.0f);
                 return;
             }
             float savedIntY = mSprayIntDegY;
@@ -799,13 +861,17 @@ private:
         return cnt;
     }
 
-    // Pick lowest free slot in [0..kMaxSlots-1] (preferring 1..8 when 0 is free or used naturally)
-    int AllocFreeOutSlotLocked(int preferSlot) const {
-        if (preferSlot >= 0 && preferSlot < kMaxSlots && mOutSlotOwner[preferSlot] == OWNER_NONE) {
+    // Pick lowest free slot in [0..kMaxSlots-1], optionally avoiding a just-lifted slot
+    int AllocFreeOutSlotLocked(int preferSlot, int avoidSlot = -1) const {
+        if (preferSlot >= 0 && preferSlot < kMaxSlots && preferSlot != avoidSlot &&
+            mOutSlotOwner[preferSlot] == OWNER_NONE) {
             return preferSlot;
         }
         for (int i = 0; i < kMaxSlots; ++i) {
-            if (mOutSlotOwner[i] == OWNER_NONE) return i;
+            if (i != avoidSlot && mOutSlotOwner[i] == OWNER_NONE) return i;
+        }
+        if (avoidSlot >= 0 && avoidSlot < kMaxSlots && mOutSlotOwner[avoidSlot] == OWNER_NONE) {
+            return avoidSlot;
         }
         return -1;
     }
@@ -1413,43 +1479,52 @@ private:
         int32_t px = 0, py = 0;
         ScreenToPanel(sx, sy, screenW, screenH, displayRot, px, py);
 
-        std::lock_guard<std::mutex> lk(mEmitMtx);
-        // 1. Cleanly lift existing virtual finger with its own SYN_REPORT so InputReader ends old gesture
-        if (mVirtDown) {
-            if (mBackend == BACKEND_UINPUT && mUinputFd >= 0 && mActiveVirtSlot >= 0) {
-                if (mLastEmittedSlot != mActiveVirtSlot) {
-                    EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, mActiveVirtSlot);
-                    mLastEmittedSlot = mActiveVirtSlot;
+        int prevSlot = -1;
+        {
+            std::lock_guard<std::mutex> lk(mEmitMtx);
+            // 1. Cleanly lift existing virtual finger with its own SYN_REPORT so InputReader ends old gesture
+            if (mVirtDown) {
+                prevSlot = mActiveVirtSlot;
+                if (mBackend == BACKEND_UINPUT && mUinputFd >= 0 && mActiveVirtSlot >= 0) {
+                    if (mLastEmittedSlot != mActiveVirtSlot) {
+                        EmitRaw(mUinputFd, EV_ABS, ABS_MT_SLOT, mActiveVirtSlot);
+                        mLastEmittedSlot = mActiveVirtSlot;
+                    }
+                    EmitRaw(mUinputFd, EV_ABS, ABS_MT_TRACKING_ID, -1);
+                    mOutSlotOwner[mActiveVirtSlot] = OWNER_NONE;
+                    mActiveVirtSlot = -1;
+                    mVirtDown = false;
+                    if (CountOutActiveLocked() == 0 && mLastBtnTouch) {
+                        EmitRaw(mUinputFd, EV_KEY, BTN_TOUCH, 0);
+                        EmitRaw(mUinputFd, EV_KEY, BTN_TOOL_FINGER, 0);
+                        mLastBtnTouch = false;
+                    }
+                    EmitRaw(mUinputFd, EV_SYN, SYN_REPORT, 0);
+                } else if (mBackend == BACKEND_EVDEV && mRealFd >= 0) {
+                    EmitRaw(mRealFd, EV_ABS, ABS_MT_SLOT, mEvdevSlot);
+                    EmitRaw(mRealFd, EV_ABS, ABS_MT_TRACKING_ID, -1);
+                    EmitRaw(mRealFd, EV_SYN, SYN_REPORT, 0);
+                    mVirtDown = false;
+                    mActiveVirtSlot = -1;
+                } else {
+                    mVirtDown = false;
+                    mActiveVirtSlot = -1;
                 }
-                EmitRaw(mUinputFd, EV_ABS, ABS_MT_TRACKING_ID, -1);
-                mOutSlotOwner[mActiveVirtSlot] = OWNER_NONE;
-                mActiveVirtSlot = -1;
-                mVirtDown = false;
-                if (CountOutActiveLocked() == 0 && mLastBtnTouch) {
-                    EmitRaw(mUinputFd, EV_KEY, BTN_TOUCH, 0);
-                    EmitRaw(mUinputFd, EV_KEY, BTN_TOOL_FINGER, 0);
-                    mLastBtnTouch = false;
-                }
-                EmitRaw(mUinputFd, EV_SYN, SYN_REPORT, 0);
-            } else if (mBackend == BACKEND_EVDEV && mRealFd >= 0) {
-                EmitRaw(mRealFd, EV_ABS, ABS_MT_SLOT, mEvdevSlot);
-                EmitRaw(mRealFd, EV_ABS, ABS_MT_TRACKING_ID, -1);
-                EmitRaw(mRealFd, EV_SYN, SYN_REPORT, 0);
-                mVirtDown = false;
-                mActiveVirtSlot = -1;
-            } else {
-                mVirtDown = false;
-                mActiveVirtSlot = -1;
             }
         }
 
-        // 2. Immediately touch down fresh tracking ID at top of drag zone in a second SYN_REPORT (zero dead ticks)
+        // Brief 1.2ms kernel/InputReader separation ensures lift + fresh touchdown never coalesce into a 240px jump
+        usleep(1200);
+
+        std::lock_guard<std::mutex> lk(mEmitMtx);
+        // 2. Touch down fresh tracking ID on a distinct MT slot at top of drag zone
         mCurScrX = sx;
         mCurScrY = sy;
         mVirtDownTicks = 0;
         mVirtTrackId = NextNaturalTrackIdLocked();
         if (mBackend == BACKEND_UINPUT && mUinputFd >= 0) {
-            int slot = AllocFreeOutSlotLocked(1);
+            int prefer = (prevSlot == 1) ? 2 : 1;
+            int slot = AllocFreeOutSlotLocked(prefer, prevSlot);
             if (slot < 0) return;
             mActiveVirtSlot = slot;
             mOutSlotOwner[slot] = OWNER_VIRT;
@@ -1629,6 +1704,8 @@ private:
     int   mSentHistHead = 0;
     int   mSentHistCount = 0;
     int   mVirtDownTicks = 0;
+    int   mOppositeYawStreak = 0;
+    int   mOppositePitchStreak = 0;
     uint32_t mRngState = 0x13579BDFu;
 
     uint8_t  mCalibState = Proto::CALIB_IDLE;

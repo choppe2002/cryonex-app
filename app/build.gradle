@@ -10,8 +10,8 @@ android {
         applicationId "com.cryonex.app"
         minSdk 23
         targetSdk 29
-        versionCode 68
-        versionName "1.9.5"
+        versionCode 69
+        versionName "1.9.6"
         buildConfigField "String", "RELEASE_TAG", "\"v1.9\""
 
         ndk {
