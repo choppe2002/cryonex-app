@@ -1,3 +1,3 @@
-Cryonex v1.9.2: Integrated CryonexFirewall protection layers into CryonexApp Root Shield (no separate firewall app needed for CryonexApp)
-Added local Root UDP/53 DNS filter proxy (nat:15353) scoped per game UID, default DoT/QUIC + IPv6 Leak Guard, and 128 curated ACE/telemetry domains
-Added custom CryonexFilter.json importer in Shield Privacy & Defaults with safe protected-domain and game-port guards
+Cryonex v1.9.3: Fixed TouchAim BUS_VIRTUAL device selection order preventing axis-flip aim spin
+Hardened Overlay daemon lifecycle with build-version reattach check, /proc exe cleanup, and uinput teardown delay
+Optimized RootIptablesFirewall with su stdin scripting, ip6tables fast-path, and 15s watchdog cooldown to eliminate CPU/ESP stutter

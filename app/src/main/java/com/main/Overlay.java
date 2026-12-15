@@ -16,6 +16,7 @@ import android.view.SurfaceControl;
 import android.view.View;
 import android.view.WindowManager;
 
+import com.cryonex.app.BuildConfig;
 import com.cryonex.app.R;
 import com.esp.ESPView;
 
@@ -310,6 +311,7 @@ public class Overlay extends Service {
             final String prevActiveBin = prefs.getString("activeDaemonBin", "");
             final String prevSessionSock = prefs.getString("activeSessionSock", "");
             final int prevSessionGame = prefs.getInt("activeSessionGame", -1);
+            final int prevSessionVer = prefs.getInt("activeSessionVer", 0);
             final String pidFilePath = new File(getFilesDir(), "daemon.pid").getAbsolutePath();
             final String newRandBin = new File(getFilesDir(), "svc_" + randomHex(8)).getAbsolutePath();
             final int myGen = SESSION_GEN.incrementAndGet();
@@ -321,9 +323,9 @@ public class Overlay extends Service {
                     destroyNonRootDaemon();
                     RootShieldToolkit.migrateLegacyOffsetsCfg(Overlay.this);
 
-                    // Fast seamless reattach if a live root daemon is already running (e.g. after lmkd app restart).
-                    // Avoids killing/respawning daemon, re-scanning GObjects, and audio stutter!
-                    if (prevSessionGame == targetGame && isSafeToken(prevSessionSock)) {
+                    // Fast seamless reattach only if same APK build and live root daemon is already running.
+                    if (prevSessionVer == BuildConfig.VERSION_CODE
+                            && prevSessionGame == targetGame && isSafeToken(prevSessionSock)) {
                         getReadyWithSocket(1, prevSessionSock);
                         boolean reattached = false;
                         for (int i = 0; i < 8; i++) {
@@ -349,7 +351,7 @@ public class Overlay extends Service {
                            .append(shellQuote(pidFilePath)).append(") 2>/dev/null; rm -f ")
                            .append(shellQuote(pidFilePath)).append(" 2>/dev/null; fi; ");
                     // Kill masked daemon instances via /proc/<pid>/exe target (works even after argv scrubbing)
-                    killCmd.append("for p in /proc/[0-9]*; do e=$(readlink \"$p/exe\" 2>/dev/null); case \"$e\" in *svc_*|*sock64*|*sock_x86*) kill -9 \"${p#/proc/}\" 2>/dev/null;; esac; done; ");
+                    killCmd.append("for p in /proc/[0-9]*; do e=$(readlink \"$p/exe\" 2>/dev/null); case \"$e\" in *svc_*|*sock64*|*sock_x86*|*com.cryonex.app/files/*) kill -9 \"${p#/proc/}\" 2>/dev/null;; esac; done; ");
                     killCmd.append("pkill -9 -f 'kworker.*game' 2>/dev/null; ");
                     killCmd.append("pkill -9 -f ").append(shellQuote(svcPrefix)).append(" 2>/dev/null; ");
                     killCmd.append("pkill -9 -f sock64 2>/dev/null; killall -9 sock64 sock_x86_64 libsock64.so 2>/dev/null; ");
@@ -364,12 +366,14 @@ public class Overlay extends Service {
                     killCmd.append("true");
                     Process pKill = Runtime.getRuntime().exec(new String[]{"su", "-c", killCmd.toString()});
                     pKill.waitFor();
+                    Thread.sleep(75L);
 
                     if (SESSION_GEN.get() != myGen) return;
                     prefs.edit()
                             .putString("activeDaemonBin", newRandBin)
                             .putString("activeSessionSock", sessionSock)
                             .putInt("activeSessionGame", targetGame)
+                            .putInt("activeSessionVer", BuildConfig.VERSION_CODE)
                             .apply();
                     final String offsetsCfgPath = new File(getFilesDir(), "cryonex_offsets.cfg").getAbsolutePath();
                     String launchCmd = "cp " + shellQuote(daemonPath) + " " + shellQuote(newRandBin)
@@ -421,7 +425,7 @@ public class Overlay extends Service {
         SharedPreferences prefs = getSharedPreferences("cryonex_prefs", MODE_PRIVATE);
         final String activeBin = prefs.getString("activeDaemonBin", "");
         final String pidFilePath = new File(getFilesDir(), "daemon.pid").getAbsolutePath();
-        prefs.edit().remove("activeSessionSock").remove("activeSessionGame").apply();
+        prefs.edit().remove("activeSessionSock").remove("activeSessionGame").remove("activeSessionVer").apply();
 
         DAEMON_EXEC.execute(() -> {
             if (SESSION_GEN.get() != stopGen) return;
@@ -433,7 +437,7 @@ public class Overlay extends Service {
                 cmd.append("if [ -f ").append(shellQuote(pidFilePath)).append(" ]; then kill -9 $(cat ")
                    .append(shellQuote(pidFilePath)).append(") 2>/dev/null; rm -f ")
                    .append(shellQuote(pidFilePath)).append(" 2>/dev/null; fi; ");
-                cmd.append("for p in /proc/[0-9]*; do e=$(readlink \"$p/exe\" 2>/dev/null); case \"$e\" in *svc_*|*sock64*|*sock_x86*) kill -9 \"${p#/proc/}\" 2>/dev/null;; esac; done; ");
+                cmd.append("for p in /proc/[0-9]*; do e=$(readlink \"$p/exe\" 2>/dev/null); case \"$e\" in *svc_*|*sock64*|*sock_x86*|*com.cryonex.app/files/*) kill -9 \"${p#/proc/}\" 2>/dev/null;; esac; done; ");
                 cmd.append("pkill -9 -f 'kworker.*game' 2>/dev/null; ");
                 cmd.append("pkill -9 -f ").append(shellQuote(svcPrefix)).append(" 2>/dev/null; ");
                 cmd.append("pkill -9 -f sock64 2>/dev/null; killall -9 sock64 sock_x86_64 libsock64.so 2>/dev/null; ");

@@ -876,18 +876,17 @@ private:
                         score += 50;
                     }
 #endif
+                    struct input_id devId{};
+                    bool gotId = (ioctl(fd, EVIOCGID, &devId) == 0);
+                    if (gotId && devId.bustype == BUS_VIRTUAL) {
+                        close(fd);
+                        continue;
+                    }
                     // Strictly '>' ensures lowest event number wins on tie (real hardware beats later clones)
                     if (score > bestScore) {
                         bestScore = score;
                         mEvdevPath = path;
                         mRealName = (devName[0] != '\0') ? devName : "sec_touchscreen";
-
-                        struct input_id devId{};
-                        bool gotId = (ioctl(fd, EVIOCGID, &devId) == 0);
-                        if (gotId && devId.bustype == BUS_VIRTUAL) {
-                            close(fd);
-                            continue;
-                        }
                         mRealId = devId;
                         mHasRealId = gotId;
 

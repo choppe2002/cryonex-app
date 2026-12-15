@@ -11,6 +11,8 @@ import android.os.Build;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -77,6 +79,7 @@ public final class RootIptablesFirewall {
     public static volatile boolean ipv6ChainSupported = false;
     public static volatile boolean dnsNatActive = false;
     public static volatile int resolvedFallbackIpCount = 0;
+    private static volatile List<String> cachedResolvedDomIps = new ArrayList<>();
 
     private static final Object APPLY_LOCK = new Object();
     private static final AtomicBoolean watchdogRunning = new AtomicBoolean(false);
@@ -135,7 +138,17 @@ public final class RootIptablesFirewall {
         Process p = null;
         StringBuilder out = new StringBuilder();
         try {
-            p = Runtime.getRuntime().exec(new String[]{"su", "-c", script});
+            if (script != null && script.length() > 8192) {
+                // Feed large rule scripts over stdin so Android execve 128 KB ARG_MAX (E2BIG) is never hit
+                p = Runtime.getRuntime().exec(new String[]{"su"});
+                try (OutputStream os = p.getOutputStream()) {
+                    os.write(script.getBytes(StandardCharsets.UTF_8));
+                    os.write("\nexit\n".getBytes(StandardCharsets.UTF_8));
+                    os.flush();
+                }
+            } else {
+                p = Runtime.getRuntime().exec(new String[]{"su", "-c", script});
+            }
             try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
                 String line;
                 while ((line = br.readLine()) != null) {
@@ -232,11 +245,22 @@ public final class RootIptablesFirewall {
                                             List<String> blockedDomains,
                                             boolean blockDotQuic,
                                             boolean blockIpv6Leak,
+                                            boolean dnsProxyReady,
                                             boolean ipv6) {
         StringBuilder sb = new StringBuilder();
         sb.append(buildCleanupSnippet(bin));
         sb.append(bin).append(" -N ").append(CHAIN).append(" 2>/dev/null || ")
           .append(bin).append(" -F ").append(CHAIN).append("; ");
+
+        // Fast path: when IPv6 Leak Guard is enabled, external IPv6 egress is unconditionally dropped
+        // except loopback ::1, so emitting hundreds of ip6tables string/port rules beforehand is wasted work.
+        if (ipv6 && blockIpv6Leak) {
+            sb.append(bin).append(" -A ").append(CHAIN).append(" -d ::1 -j RETURN; ");
+            sb.append(bin).append(" -A ").append(CHAIN).append(" -j DROP; ");
+            sb.append(bin).append(" -I OUTPUT 1 -m owner --uid-owner ").append(uid).append(" -j ").append(CHAIN);
+            sb.append(" 2>/dev/null && echo CX_IPT6_OK; ");
+            return sb.toString();
+        }
 
         // Layer 3/4: Explicit ACE channel (:10012) & verified telemetry IP:port hard blocks for non-xt_string kernels
         if (!ipv6) {
@@ -308,8 +332,10 @@ public final class RootIptablesFirewall {
         }
 
         // Layer 6 (TLS SNI on TCP/443) & Layer 7 (HTTP Host on TCP/80 + wire-format DNS QNAME on UDP/TCP 53)
+        // When RootDnsProxy (nat:15353) is active, it already handles all 128+ UDP/53 domain blocks via NXDOMAIN,
+        // so keep kernel xt_string capped to high-priority endpoints to avoid per-packet netfilter overhead.
         if (blockedDomains != null && !blockedDomains.isEmpty()) {
-            int maxDomains = Math.min(blockedDomains.size(), 128);
+            int maxDomains = Math.min(blockedDomains.size(), dnsProxyReady ? 32 : 64);
             for (int i = 0; i < maxDomains; i++) {
                 String dom = sanitizeShellToken(blockedDomains.get(i));
                 if (dom.isEmpty() || dom.length() < 4) continue;
@@ -321,9 +347,11 @@ public final class RootIptablesFirewall {
                   .append("' --algo bm -j REJECT --reject-with tcp-reset 2>/dev/null || true; ");
                 String dnsHex = buildDnsWireHex(dom);
                 if (!dnsHex.isEmpty()) {
-                    sb.append(bin).append(" -A ").append(CHAIN)
-                      .append(" -p udp --dport 53 -m string --hex-string '").append(dnsHex)
-                      .append("' --algo bm -j DROP 2>/dev/null || true; ");
+                    if (!dnsProxyReady || ipv6) {
+                        sb.append(bin).append(" -A ").append(CHAIN)
+                          .append(" -p udp --dport 53 -m string --hex-string '").append(dnsHex)
+                          .append("' --algo bm -j DROP 2>/dev/null || true; ");
+                    }
                     sb.append(bin).append(" -A ").append(CHAIN)
                       .append(" -p tcp --dport 53 -m string --hex-string '").append(dnsHex)
                       .append("' --algo bm -j REJECT --reject-with tcp-reset 2>/dev/null || true; ");
@@ -427,21 +455,29 @@ public final class RootIptablesFirewall {
         boolean blockIpv6Leak = CryonexConfig.shieldBlockIpv6Leak
                 || CryonexConfig.shieldProfile == CryonexConfig.SHIELD_PROFILE_STRICT;
 
-        // Wipe stale ACE MRPCS / tss_tmp bytecode cache before arming rules
-        RootShieldToolkit.cleanAceRuntimeCache(targetPkg);
+        // Wipe stale ACE MRPCS / tss_tmp bytecode cache before fresh arming (skip on watchdog re-apply)
+        if (!preserveCounters) {
+            RootShieldToolkit.cleanAceRuntimeCache(targetPkg);
+        }
 
         // Start local Root DNS filter proxy (127.0.0.1:15353) so UDP/53 blocks work even without xt_string or bindhosts
         boolean dnsProxyReady = RootDnsProxy.start(blockedDomains, blockIpv6Leak);
 
-        // Resolve blocked telemetry domains to live IPs as a reliable L3 fallback on kernels without xt_string
-        List<String> resolvedDomIps = ShieldRulesStore.resolveDomainsToIps(blockedDomains);
+        // Resolve blocked telemetry domains to live IPs on fresh apply; reuse cache on watchdog handover recovery
+        List<String> resolvedDomIps;
+        if (preserveCounters && !cachedResolvedDomIps.isEmpty()) {
+            resolvedDomIps = cachedResolvedDomIps;
+        } else {
+            resolvedDomIps = ShieldRulesStore.resolveDomainsToIps(blockedDomains);
+            cachedResolvedDomIps = resolvedDomIps;
+        }
         Set<String> allBlockedIps = new LinkedHashSet<>(userBlockedIps);
         allBlockedIps.addAll(resolvedDomIps);
         List<String> mergedIps = new ArrayList<>(allBlockedIps);
         resolvedFallbackIpCount = resolvedDomIps.size();
 
-        String script = buildApplySnippet("iptables", uid, portRules, mergedIps, extraIpPorts, blockedDomains, blockDotQuic, false, false)
-                + buildApplySnippet("ip6tables", uid, portRules, mergedIps, extraIpPorts, blockedDomains, blockDotQuic, blockIpv6Leak, true)
+        String script = buildApplySnippet("iptables", uid, portRules, mergedIps, extraIpPorts, blockedDomains, blockDotQuic, false, dnsProxyReady, false)
+                + buildApplySnippet("ip6tables", uid, portRules, mergedIps, extraIpPorts, blockedDomains, blockDotQuic, blockIpv6Leak, dnsProxyReady, true)
                 + (dnsProxyReady ? buildNatDnsApplySnippet(uid) : buildNatDnsCleanupSnippet())
                 + buildHostsSinkholeSnippet(blockedDomains)
                 + "ss -K dport = :10012 2>/dev/null || true; "
@@ -505,6 +541,7 @@ public final class RootIptablesFirewall {
         dotQuicGuardActive = false;
         ipv6LeakGuardActive = false;
         resolvedFallbackIpCount = 0;
+        cachedResolvedDomIps = new ArrayList<>();
         activePackage = "";
         activeUid = -1;
         baseBlockedPackets.set(0);
@@ -602,7 +639,9 @@ public final class RootIptablesFirewall {
                 try { if (parts.length > 2) nat = Integer.parseInt(parts[2].trim()); } catch (NumberFormatException ignored) {}
                 boolean missingV6 = ipv6ChainSupported && (v6 == 0);
                 boolean missingNat = dnsNatActive && (nat == 0 || !RootDnsProxy.isRunning());
-                if ((v4 == 0 || missingV6 || missingNat) && isRunning.get() && watchdogCtx != null && !activePackage.isEmpty()) {
+                long nowMs = System.currentTimeMillis();
+                if ((v4 == 0 || missingV6 || missingNat) && (nowMs - lastReapplyMs.get() >= 15000L)
+                        && isRunning.get() && watchdogCtx != null && !activePackage.isEmpty()) {
                     // Android netd flushed IPv4, IPv6, or nat DNS OUTPUT on network handover — re-apply immediately!
                     watchdogReapplies.incrementAndGet();
                     applyInternal(watchdogCtx, activePackage, true);
