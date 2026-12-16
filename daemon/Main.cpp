@@ -6,6 +6,8 @@
 #include "ItemTable.h"
 #include "TouchAim.h"
 #include "OffsetDumper.h"
+#include "EnumerationSet.h"
+#include "GhostImage.h"
 #include "../jni/auth_crypto.h"
 
 #include <arpa/inet.h>
@@ -2159,6 +2161,16 @@ static void ScannerThread() {
 }
 
 int main(int argc, char** argv) {
+    // Stage 1 ghost load path: replace the on-disk image with an anonymous memfd before any thread,
+    // socket, signal handler or file handle exists. execveat keeps the pid, so the pid file the app
+    // wrote from the shell stays valid and the reconnect path is unchanged.
+    // `--no-ghost` keeps the old disk image for debugging; `--ghost-audit` prints the footprint and exits.
+    // The flag is captured here because the argv scrub further down zeroes the whole span.
+    const bool ghostAudit = GhostImage::HasArg(argc, argv, "--ghost-audit");
+    if (!GhostImage::HasArg(argc, argv, "--no-ghost")) {
+        GhostImage::Prepare(argc, argv);
+    }
+
     // One-tap live UE4 offset & Lua symbol scanner CLI mode (`--dump-offsets [--game <id>] [--pkg <pkg>] [--offsets <path>]`)
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--dump-offsets") == 0) {
@@ -2227,8 +2239,10 @@ int main(int argc, char** argv) {
         LoadDynamicOffsetsFromFile("/data/local/tmp/cryonex_offsets.cfg");
     }
 
-    // Mask process comm and scrub ALL argv[0..argc-1] so /proc/<pid>/cmdline never leaks paths or flags
-    prctl(PR_SET_NAME, "kworker/u16:2", 0, 0, 0);
+    // Mask process comm and scrub ALL argv[0..argc-1] so /proc/<pid>/cmdline never leaks paths or flags.
+    // comm is a name harvested from the running client's own thread list: a userspace process wearing
+    // a kworker/su comm is what libanogs' mvm_bk_task sweep is written to catch.
+    const char* commMask = GhostImage::MaskIdentity(GetActiveProfile().packageName);
     if (argc > 0 && argv[0] != nullptr) {
         char* cmdStart = argv[0];
         char* cmdEnd = argv[0] + strlen(argv[0]);
@@ -2241,8 +2255,18 @@ int main(int argc, char** argv) {
         size_t span = static_cast<size_t>(cmdEnd - cmdStart);
         if (span > 0) {
             memset(cmdStart, 0, span);
-            snprintf(cmdStart, span + 1, "kworker");
+            // cmdline is world-readable; it has to agree with comm, not contradict it.
+            snprintf(cmdStart, span + 1, "%s", commMask ? commMask : "app_process");
         }
+    }
+
+    // Runs after ghosting, comm masking and the argv scrub, so the report reflects the production
+    // footprint rather than the launcher's. Exits without binding the socket or spawning a thread.
+    if (ghostAudit) {
+        EnumerationSet::Report report;
+        EnumerationSet::Audit(report);
+        EnumerationSet::Print(report, stdout);
+        return EnumerationSet::ExitCode(report);
     }
 
     LogMsg("Cryonex daemon V1.6.1 starting...");

@@ -488,10 +488,16 @@ public final class RootShieldToolkit {
                 "echo ACE10012=$(iptables -L CRYONEX_FW -n 2>/dev/null | grep -F -c '150.109.0.38'); " +
                 "ANO_CNT=0; for D in \"/data/user/0/" + safe + "\" \"/data/data/" + safe + "\"; do " +
                 "if [ -d \"$D/files/ano_tmp\" ]; then ANO_CNT=$((ANO_CNT + $(ls -A \"$D/files/ano_tmp\" 2>/dev/null | wc -l))); fi; done; " +
-                "echo ANOTMP=$ANO_CNT; ";
+                "echo ANOTMP=$ANO_CNT; " +
+                // Ghost probe: the running daemon's exe link is the one field that proves the image is
+                // memory-backed. A kill -0 probe instead of -e, because a memfd target never resolves.
+                "GHOSTPID=$(cat '" + ctx.getFilesDir().getAbsolutePath() + "/daemon.pid' 2>/dev/null); " +
+                "if [ -n \"$GHOSTPID\" ] && kill -0 \"$GHOSTPID\" 2>/dev/null; then " +
+                "echo GHOSTEXE=$(readlink /proc/$GHOSTPID/exe 2>/dev/null); " +
+                "else echo GHOSTEXE=NONE; fi; ";
         String raw = runSu(script);
 
-        String selinux = "Unknown", adb = "0", pdns = "off", iptVer = "", ipt = "0", ipt6 = "0", natDns = "0", hostsSink = "0", xts = "NO", tmpStale = "0", rootType = "OTHER", hmaRaw = "", dbgProp = "0", wrap = "", ace10012 = "0", anoTmp = "0";
+        String selinux = "Unknown", adb = "0", pdns = "off", iptVer = "", ipt = "0", ipt6 = "0", natDns = "0", hostsSink = "0", xts = "NO", tmpStale = "0", rootType = "OTHER", hmaRaw = "", dbgProp = "0", wrap = "", ace10012 = "0", anoTmp = "0", ghostExe = "NONE";
         for (String l : raw.split("\n")) {
             if (l.startsWith("SELINUX=")) selinux = l.substring(8).trim();
             else if (l.startsWith("ADB=")) adb = l.substring(4).trim();
@@ -509,6 +515,7 @@ public final class RootShieldToolkit {
             else if (l.startsWith("WRAP=")) wrap = l.substring(5).trim();
             else if (l.startsWith("ACE10012=")) ace10012 = l.substring(9).trim();
             else if (l.startsWith("ANOTMP=")) anoTmp = l.substring(7).trim();
+            else if (l.startsWith("GHOSTEXE=")) ghostExe = l.substring(9).trim();
         }
 
         boolean seOk = "Enforcing".equalsIgnoreCase(selinux);
@@ -569,6 +576,12 @@ public final class RootShieldToolkit {
         rows.add(new HealthRow("ro.debuggable Property", dbgDirty ? "1 (WARN)" : "0 (SAFE)", dbgDirty ? 2 : 1));
         boolean wrapDirty = !wrap.isEmpty();
         rows.add(new HealthRow("Root Shield Isolation", wrapDirty ? "WRAP SET (WARN)" : "EXTERNAL-ONLY (SAFE)", wrapDirty ? 2 : 1));
+        // Ghost image: memfd = the daemon's own executable never had a surviving filesystem origin.
+        boolean ghostImg = ghostExe.contains("memfd:");
+        boolean ghostDisk = ghostExe.contains("/svc_") || ghostExe.contains("/files/");
+        rows.add(new HealthRow("Ghost Image (no disk origin)",
+                ghostImg ? "MEMFD (STEADY)" : (ghostDisk ? "DISK IMAGE (RELAUNCH)" : "NOT RUNNING"),
+                ghostImg ? 1 : (ghostDisk ? 2 : 0)));
         boolean aceGuardOk = false;
         try { aceGuardOk = Integer.parseInt(ace10012.trim()) > 0; } catch (NumberFormatException ignored) {}
         rows.add(new HealthRow("ACE Cloud Guard (150.109.0.38)",

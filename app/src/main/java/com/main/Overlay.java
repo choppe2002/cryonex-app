@@ -175,9 +175,11 @@ public class Overlay extends Service {
         cmd.append("if [ -f ").append(shellQuote(pidFilePath)).append(" ]; then kill -9 $(cat ")
            .append(shellQuote(pidFilePath)).append(") 2>/dev/null; rm -f ")
            .append(shellQuote(pidFilePath)).append(" 2>/dev/null; fi; ");
-        // Single ls invocation avoids 1000+ /system/bin/readlink forks through KernelSU su hooks
+        // Single ls invocation avoids 1000+ /system/bin/readlink forks through KernelSU su hooks.
+        // `memfd:code_cache` is the ghosted image (GhostImage.h): its exe link never names svc_*, so a
+        // ghosted daemon with a lost pid file is only reachable through that pattern.
         cmd.append("ls -l /proc/[0-9]*/exe 2>/dev/null | while IFS= read -r l; do "
-                + "case \"$l\" in *svc_*|*libsock*|*sock64*|*sock_x86*|*com.cryonex.app/files/*) "
+                + "case \"$l\" in *svc_*|*memfd:code_cache*|*libsock*|*sock64*|*sock_x86*|*com.cryonex.app/files/*) "
                 + "l=\"${l#*/proc/}\"; p=\"${l%%/*}\"; "
                 + "case \"$p\" in ''|*[!0-9]*) ;; *) [ \"$p\" -ne \"$$\" ] && kill -9 \"$p\" 2>/dev/null;; esac;; "
                 + "esac; done; ");

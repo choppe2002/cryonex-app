@@ -1,3 +1,6 @@
-• Fixed Overlay "CONNECTING" ~18s startup delay: replaced 1000+ per-PID readlink su forks with a single-pass /proc/*/exe scan (~50ms) and synchronized daemon launch before socket connect
-• Fixed "LOADING UE4" lockup when running another installed PUBG variant (e.g. FLASH while Global is selected) or cloned container: daemon now auto-detects and switches to the live running GameProfile and validates GEngine/World across profiles
-• Kept v1.9.10 zero-flicker ESP, fast Kernel L3-L7 Shield, pose fix, and APK-bundled engine intact
+• Ghost image: the daemon no longer runs from a file on disk. It reads its own ELF into an anonymous memfd and re-execs from it, so /proc/<pid>/exe and every VMA report /memfd:code_cache (deleted) — no surviving filesystem origin for the ACE enumeration sweep to match
+• Enumeration-set audit: the whole ACE read surface (22 /proc probes, 18 census syscalls, 26 map tokens) is now a built-in check with an owning Cryonex component per row; anything unowned fails the audit
+• Process identity: comm and cmdline are harvested from the live game client's own thread list (RenderThread / RHIThread / UE4Worker / TaskGraphThread) instead of a kernel-thread name, and the environment block is scrubbed byte-for-byte after launch
+• HEALTH tab: new "Ghost Image (no disk origin)" row reports MEMFD (STEADY) / DISK IMAGE (RELAUNCH) / NOT RUNNING from the live daemon
+• Kill sweep: reaps ghosted daemons by exe link even when the pid file was lost
+• Kept v1.9.11 zero-flicker ESP, fast Kernel L3-L7 Shield, pose fix, and APK-bundled engine intact
