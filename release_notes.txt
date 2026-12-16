@@ -1,9 +1,5 @@
-• Classic AI bots (BP_PlayerPawn_C with generated names and a valid CharPlayerUID) are BOT again: they carry no PlayerState pointer while real humans do, and a human whose PlayerState was seen once stays PLY
-• Ghost daemon kill-sweep matches the memfd:jit-cache image name
-• Hosts Sinkhole no longer stays on STANDBY when /system is read-only: if no writable hosts path exists, Shield creates its own systemless cryonex_hosts module and writes the sinkhole there
-• Ghost image runs under an /memfd name the runtime itself already uses, so the executable link reads as routine instead of an addition
-• Overlay capture-hiding is ON by default: FLAG_SECURE removes the overlay from any compositor or MediaProjection screenshot; toggleable in settings
-• Touch proxy presents as its own input node (uinput_<vendor>) with a distinct product id instead of a byte-identical copy of the panel, so /proc/bus/input/devices no longer shows two identical touchscreen entries
-• Enumeration-set audit reports a platform-native memfd name as a pass and names the offending one otherwise
-• tools/harden_device.sh: Play Integrity keybox targeting for the game packages and suSFS path hiding, both backed up and reversible
-• Kept v2.0.0 ghost image, enumeration-set audit, zero-flicker ESP, Kernel L3-L7 Shield and pose fix intact
+- VIS is now strict: an enemy only shows VIS when the mesh rendered on screen this frame (fresh LastRenderTimeOnScreen, visible component flags, no 10-frame hold) AND the full body projects inside the viewport — head, torso, both thighs, knees and feet. Head-only or edge-clipped bodies behind cover no longer count, and AIMING follows the same gate
+- Walking/running enemies no longer show STAND: raw PoseState stays 0 while moving in v4.7.0, so WALK/RUN/SPRINT are derived from the smoothed horizontal velocity with dedicated badges
+- Skeleton restored below the knee: 18-bone layout using the verified v4.7.0 skeleton (thigh/calf/foot/ball at 55-62 on both legs), box bounds lock to the feet and aim-joint fallback uses the right knee; bone mask widened to 32-bit
+- Guest reset: Cryonex LSPosed module confirmed loaded in PUBG (module enabled + scoped to com.tencent.igfit) so .cx_ssaid virtual SSAID/XID/ugId rotation applies instantly without reboot
+- Kept v2.0.3 classic AI bot classification and v2.0.2/v2.0.1 fixes intact

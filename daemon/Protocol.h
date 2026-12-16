@@ -143,8 +143,9 @@ namespace Proto {
     inline constexpr int MAX_VEHICLES = 32;
     inline constexpr int MAX_ITEMS    = 160;
     inline constexpr int MAX_GRENADES = 16;
-    inline constexpr int BONE_COUNT   = 15;
-    inline constexpr uint16_t BONE_MASK_LOCKED = 0x8000u; // Bit 15: authoritative sticky aim-locked target
+    inline constexpr int BONE_COUNT   = 18;
+    inline constexpr uint32_t BONE_MASK_LOCKED = 0x40000000u; // Bit 30: authoritative sticky aim-locked target
+    inline constexpr uint32_t BONE_MASK_AIMING_AT_YOU = 0x20000000u; // Bit 29: enemy aim cone toward local player
 
     enum StatusCode : uint32_t {
         STATUS_OK              = 0,
@@ -264,16 +265,16 @@ namespace Proto {
         float boneY[BONE_COUNT];
         uint8_t hasBones;
         char weapon[20];     // Held weapon name (null-terminated)
-        uint8_t pose;        // 0=Stand, 1=Crouch, 2=Prone, 3=InVehicle
-        uint16_t boneMask;
+        uint8_t pose;        // 0=Stand, 1=Crouch, 2=Prone, 3=InVehicle, 4=Walk, 5=Run, 6=Sprint
+        uint32_t boneMask;   // bits 0..17 bones; bit 30 locked; bit 29 aiming-at-you
         uint8_t isBehind;    // 1=Behind camera (360 Alert), 0=Front hemisphere
         int16_t weaponAmmo;  // Current bullets in clip (-1 if unknown/melee)
-        uint8_t isVisible;   // 1=Recently rendered on screen (LOS heuristic)
+        uint8_t isVisible;   // 1=Rendered on screen this frame (full-body LOS heuristic)
         float leadX;         // Screen-projected ballistic lead X (0 if stationary/N/A)
         float leadY;         // Screen-projected ballistic lead Y (0 if stationary/N/A)
         float radarX;        // Relative right offset in meters for 2D Mini-Radar
         float radarY;        // Relative forward offset in meters for 2D Mini-Radar
-    }; // 212 bytes
+    }; // 238 bytes
 
     struct WorldObject {
         float x;
@@ -304,14 +305,14 @@ namespace Proto {
         WorldObject vehicles[MAX_VEHICLES];
         WorldObject items[MAX_ITEMS];
         WorldObject grenades[MAX_GRENADES];
-    }; // 32 + 32 + (64*212) + (32*48) + (160*48) + (16*48) = 23,616 bytes
+    }; // 32 + 32 + (64*238) + (32*48) + (160*48) + (16*48) = 25,280 bytes
 #pragma pack(pop)
 
     static_assert(sizeof(TouchAimConfig) == 52,    "Proto::TouchAimConfig must be 52 bytes");
     static_assert(sizeof(ClientRequest)  == 104,   "Proto::ClientRequest must be 104 bytes");
     static_assert(sizeof(TouchTelemetry) == 32,    "Proto::TouchTelemetry must be 32 bytes");
     static_assert(sizeof(AuthHandshake)  == 360,   "Proto::AuthHandshake must be 360 bytes");
-    static_assert(sizeof(PlayerData)     == 212,   "Proto::PlayerData must be 212 bytes");
+    static_assert(sizeof(PlayerData)     == 238,   "Proto::PlayerData must be 238 bytes");
     static_assert(sizeof(WorldObject)    == 48,    "Proto::WorldObject must be 48 bytes");
-    static_assert(sizeof(FramePacket)    == 23616, "Proto::FramePacket must be 23616 bytes");
+    static_assert(sizeof(FramePacket)    == 25280, "Proto::FramePacket must be 25280 bytes");
 }

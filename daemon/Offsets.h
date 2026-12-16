@@ -99,6 +99,7 @@ namespace Offsets {
     inline constexpr uintptr_t SceneCompVisByte        = 0x02DC; // USceneComponent: bit 0 bVisible, bit 1 bHiddenInGame
     inline constexpr uintptr_t PrimLastSubmitTime      = 0x0484; // UPrimitiveComponent::LastSubmitTime (float)
     inline constexpr uintptr_t PrimLastRenderOnScreen  = 0x048C; // UPrimitiveComponent::LastRenderTimeOnScreen (float)
+    inline constexpr uintptr_t MeshRecentlyRendered    = 0x13A0; // UPrimitiveComponent::bRecentlyRendered (uint8)
     inline constexpr uintptr_t CharacterMovement       = 0x0518; // ACharacter::CharacterMovement
     inline constexpr uintptr_t MovementMode            = 0x022C; // UCharacterMovementComponent::MovementMode (0=None,1=Walk,2=NavWalk,3=Fall,4=Swim,5=Fly)
     inline constexpr uintptr_t CurrentFloor            = 0x03A8; // UCharacterMovementComponent::CurrentFloor (FFindFloorResult: +0x00 flags, +0x04 FloorDist)

@@ -17,7 +17,7 @@ import android.view.View;
 import com.main.CryonexConfig;
 
 public class ESPView extends View {
-    private static final int BONE_COUNT = 15;
+    private static final int BONE_COUNT = 18;
     private static final int MAX_RADAR_DOTS = 64;
 
     private static final int FLAG_LOCAL_FIRING = 1;
@@ -54,10 +54,10 @@ public class ESPView extends View {
 
     private static final int[][] BONE_LINKS = {
             {0, 1}, {1, 2}, {2, 3},
-            {1, 4}, {4, 5}, {5, 6},
-            {1, 7}, {7, 8}, {8, 9},
-            {3, 10}, {10, 11}, {11, 12},
-            {3, 13}, {13, 14}
+            {2, 4}, {4, 5}, {5, 6},
+            {2, 7}, {7, 8}, {8, 9},
+            {3, 10}, {10, 11}, {11, 12}, {12, 13},
+            {3, 14}, {14, 15}, {15, 16}, {16, 17}
     };
 
     private static final class Player {
@@ -851,6 +851,9 @@ public class ESPView extends View {
             else if (currentDrawPlayer.pose == 3) poseTag = "VEHICLE";
             else if (currentDrawPlayer.pose == 2) poseTag = "PRONE";
             else if (currentDrawPlayer.pose == 1) poseTag = "CROUCH";
+            else if (currentDrawPlayer.pose == 6) poseTag = "SPRINT";
+            else if (currentDrawPlayer.pose == 5) poseTag = "RUN";
+            else if (currentDrawPlayer.pose == 4) poseTag = "WALK";
             else poseTag = "STAND";
 
             boolean aimingMe = CryonexConfig.showAimingAtYou && currentDrawPlayer.aimingAtMe;
@@ -933,8 +936,8 @@ public class ESPView extends View {
         } else { // KNEE (bone 11 / 14)
             if (boneX != null && boneY != null && (boneMask & (1 << 11)) != 0) {
                 tx = boneX[11]; ty = boneY[11];
-            } else if (boneX != null && boneY != null && (boneMask & (1 << 14)) != 0) {
-                tx = boneX[14]; ty = boneY[14];
+            } else if (boneX != null && boneY != null && (boneMask & (1 << 15)) != 0) {
+                tx = boneX[15]; ty = boneY[15];
             } else {
                 ty = y + h * 0.77f;
             }
@@ -1161,8 +1164,8 @@ public class ESPView extends View {
                            int weaponAmmo, boolean isVisible, float leadX, float leadY,
                            float radarX, float radarY) {
         addRadarPoint(radarX, radarY, isBot, isVisible);
-        boolean daemonLocked = (boneMask & 0x8000) != 0;
-        boolean aimingAtMe   = (boneMask & 0x10000) != 0;
+        boolean daemonLocked = (boneMask & 0x40000000) != 0;
+        boolean aimingAtMe   = (boneMask & 0x20000000) != 0;
         if (aimingAtMe && dist <= CryonexConfig.maxDistance) {
             aimingAtMeCount++;
             if (dist < nearestAimingDist) nearestAimingDist = dist;
@@ -1191,7 +1194,7 @@ public class ESPView extends View {
         jniTempPlayer.name = (name != null) ? name : "";
         jniTempPlayer.weapon = (weapon != null) ? weapon : "";
         jniTempPlayer.weaponAmmo = weaponAmmo;
-        int cleanBoneMask = boneMask & 0x7FFF;
+        int cleanBoneMask = boneMask & 0x3FFFF;
         jniTempPlayer.hasBones = (cleanBoneMask != 0 && boneX != null && boneY != null);
         jniTempPlayer.boneMask = cleanBoneMask;
         if (jniTempPlayer.hasBones) {

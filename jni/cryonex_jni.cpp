@@ -632,7 +632,7 @@ void DrawESP(JNIEnv* env, jobject espView, jobject canvas) {
 
             if (!gJni.drawPlayer || p.h <= 2.0f) continue;
 
-            uint16_t rawBones = p.hasBones ? static_cast<uint16_t>(p.boneMask & 0x7FFFu) : 0u;
+            uint32_t rawBones = p.hasBones ? (p.boneMask & 0x3FFFFu) : 0u;
             if (jBoneX && jBoneY && rawBones != 0) {
                 env->SetFloatArrayRegion(jBoneX, 0, Proto::BONE_COUNT, p.boneX);
                 env->SetFloatArrayRegion(jBoneY, 0, Proto::BONE_COUNT, p.boneY);
@@ -640,7 +640,7 @@ void DrawESP(JNIEnv* env, jobject espView, jobject canvas) {
             bool plVis = ((p.isVisible & Proto::VIS_BIT_LOS) != 0);
             bool plAimAtMe = ((p.isVisible & Proto::VIS_BIT_AIMING_AT_YOU) != 0);
             jint packedMask = static_cast<jint>(rawBones | (p.boneMask & Proto::BONE_MASK_LOCKED)) |
-                              (plAimAtMe ? 0x10000 : 0);
+                              (plAimAtMe ? static_cast<jint>(Proto::BONE_MASK_AIMING_AT_YOU) : 0);
             SanitizeString(p.name, sizeof(p.name), safeBuf1, sizeof(safeBuf1), "");
             SanitizeString(p.weapon, sizeof(p.weapon), safeBuf2, sizeof(safeBuf2), "");
             jstring jName = GetInternedJString(env, safeBuf1);

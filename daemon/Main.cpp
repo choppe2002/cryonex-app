@@ -398,6 +398,9 @@ struct PlayerPosSample {
     bool hasMeshCtw = false;
     bool inVehicle = false;
     bool isVisible = false;
+    bool hasRenderTimes = false;
+    float lastSubmitTime = 0.0f;
+    float lastRenderOnScreen = 0.0f;
 };
 
 static bool ReadVehicleVelocity(pid_t pid, uintptr_t curVeh, Vec3& outVel) {
@@ -499,12 +502,20 @@ static bool ReadOnFootVelocity(pid_t pid, uintptr_t actor, uintptr_t root, Vec3&
 
 // Normalize PUBG Mobile ShadowTrackerExtra::ESTEPoseState (binary-verified from libUE4 v4.7.0 @ 0x0E0DB688):
 //   0=Stand, 1=Crouch, 2=Prone, 3=Sprint, 4=CrouchSprint, 5=Crawl, 6=Swim, 7=SwimSprint, 8..10=Dying*
-// Protocol pose enum: 0=Stand, 1=Crouch, 2=Prone, 3=InVehicle (ONLY when CurrentVehicle is verified live!).
-static uint8_t NormalizePoseState(uint8_t rawPose, bool inVehicle) {
+// Protocol pose enum: 0=Stand, 1=Crouch, 2=Prone, 3=InVehicle, 4=Walk, 5=Run, 6=Sprint.
+// PoseState stays 0 for standing AND walking/running in v4.7.0, so on-foot movement is classified from horizontal speed.
+static uint8_t NormalizePoseState(uint8_t rawPose, bool inVehicle, float horizSpeedCm = 0.0f) {
     if (inVehicle) return 3;
     if (rawPose == 1 || rawPose == 4) return 1; // Crouch / CrouchSprint
     if (rawPose == 2 || rawPose == 5) return 2; // Prone / Crawl
-    return 0; // Stand / Sprint / Swim / etc. (NEVER 3 on foot!)
+    if (rawPose == 3 || rawPose == 7) return 6; // Sprint / SwimSprint
+    if (rawPose == 0 || rawPose == 6) {
+        if (horizSpeedCm >= 470.0f) return 6; // Sprint
+        if (horizSpeedCm >= 250.0f) return 5; // Run
+        if (horizSpeedCm >= 55.0f) return 4;  // Walk
+        return 0;                             // Idle stand
+    }
+    return 0;
 }
 
 // Unified single-pass player transform sampler using ONLY live-verified v4.7.0 offsets.
@@ -522,12 +533,25 @@ static bool ReadPlayerWorldPosEx(pid_t pid, uintptr_t actor, float halfH, Player
             out.meshPos = { meshCtw.translation.x, meshCtw.translation.y, meshCtw.translation.z + halfH };
             out.hasMeshPos = true;
         }
+        uint8_t recent = 0, visByte = 0, actorHidden = 0;
+        bool flagsRead = Memory::Read(pid, mesh + Offsets::MeshRecentlyRendered, recent) &&
+                         Memory::Read(pid, mesh + Offsets::SceneCompVisByte, visByte) &&
+                         Memory::Read(pid, actor + Offsets::ActorHidden, actorHidden);
+        // Rendered-this-frame flags: recently-rendered bit set, component visible and not
+        // hidden in game, actor not hidden. A stale or occluded mesh fails this gate.
+        bool compVisible = flagsRead && (recent != 0) && ((visByte & 1) != 0) &&
+                           ((visByte & 2) == 0) && ((actorHidden & 1) == 0);
         float lastSubmit = 0.0f, lastRender = 0.0f;
         if (Memory::Read(pid, mesh + Offsets::PrimLastSubmitTime, lastSubmit) &&
             Memory::Read(pid, mesh + Offsets::PrimLastRenderOnScreen, lastRender) &&
             std::isfinite(lastSubmit) && std::isfinite(lastRender) &&
-            lastSubmit > 0.1f && (lastRender >= lastSubmit - 0.14f)) {
-            out.isVisible = true;
+            lastSubmit > 0.1f && lastRender > 0.1f) {
+            out.hasRenderTimes = true;
+            out.lastSubmitTime = lastSubmit;
+            out.lastRenderOnScreen = lastRender;
+            // Stale/cached at the reader: freshness is verified per-frame against the previous
+            // poll in updateTrackedActor so an occluded mesh never keeps a frozen render time.
+            out.isVisible = compVisible && (lastRender >= lastSubmit - 0.02f);
         }
     }
 
@@ -2392,7 +2416,8 @@ int main(int argc, char** argv) {
             int knockedStreak = 0;
             uint8_t pose = 0;
             uint8_t isVisible = 0;
-            int visHoldFrames = 0;
+            float prevRenderOnScreen = -1.0f;
+            int64_t renderAdvanceUs = 0;
             float lookYaw = 0.0f;
             float lookPitch = 0.0f;
             bool hasLookDir = false;
@@ -2423,7 +2448,7 @@ int main(int argc, char** argv) {
             float prevLeadY = 0.0f;
             // World-space bone hold cache
             Vec3 boneWorld[Proto::BONE_COUNT]{};
-            uint16_t boneWorldMask = 0;
+            uint32_t boneWorldMask = 0;
             int boneMissFrames = 99;
         };
         std::unordered_map<uintptr_t, TrackCache> trackMap;
@@ -3099,13 +3124,26 @@ int main(int argc, char** argv) {
                 tr.lookYaw = sample.lookYaw;
                 tr.lookPitch = sample.lookPitch;
                 tr.hasLookDir = sample.hasLookDir;
-                if (sample.isVisible) {
-                    tr.isVisible = 1;
-                    tr.visHoldFrames = 10;
-                } else if (tr.visHoldFrames > 0) {
-                    tr.visHoldFrames--;
-                    tr.isVisible = 1;
+
+                // Visibility: the mesh must have actually rendered on screen THIS window.
+                // LastRenderTimeOnScreen only advances while the primitive is drawn (not culled
+                // behind walls or off-screen) and the component visibility flags must be set.
+                if (sample.hasRenderTimes && sample.isVisible) {
+                    bool advanced = tr.prevRenderOnScreen >= 0.0f &&
+                                    (sample.lastRenderOnScreen > tr.prevRenderOnScreen + 1e-4f);
+                    if (advanced) tr.renderAdvanceUs = frameStartUs;
+                    tr.prevRenderOnScreen = sample.lastRenderOnScreen;
+                    bool caughtUp = (sample.lastRenderOnScreen >= sample.lastSubmitTime - 0.03f);
+                    bool fresh = caughtUp && tr.renderAdvanceUs > 0 &&
+                                 (frameStartUs - tr.renderAdvanceUs) <= 70000LL;
+                    tr.isVisible = fresh ? 1 : 0;
+                } else if (sample.hasRenderTimes) {
+                    tr.prevRenderOnScreen = sample.lastRenderOnScreen;
+                    tr.renderAdvanceUs = 0;
+                    tr.isVisible = 0;
                 } else {
+                    tr.prevRenderOnScreen = -1.0f;
+                    tr.renderAdvanceUs = 0;
                     tr.isVisible = 0;
                 }
                 if (okHp) {
@@ -3123,14 +3161,21 @@ int main(int argc, char** argv) {
                 }
                 tr.seenThisFrame = true;
 
+                // Pose is stance + movement class. PoseState stays 0 for stand/walk/run, so refine
+                // on-foot movement from the smoothed horizontal velocity estimator.
                 if (sample.inVehicle) {
                     tr.pose = 3;
-                } else if (isNew || refreshMeta || tr.pose == 3) {
+                } else {
                     uint8_t poseByte = 0;
+                    float hSpeed = 0.0f;
+                    const Vec3& hv = tr.hasEstVel ? tr.estVel : tr.vel;
+                    if (std::isfinite(hv.x) && std::isfinite(hv.y)) {
+                        hSpeed = std::sqrt(hv.x * hv.x + hv.y * hv.y);
+                    }
                     if (Offsets::PoseState != 0 && Memory::Read(pid, actor + Offsets::PoseState, poseByte)) {
-                        tr.pose = NormalizePoseState(poseByte, false);
+                        tr.pose = NormalizePoseState(poseByte, false, hSpeed);
                     } else {
-                        tr.pose = 0;
+                        tr.pose = NormalizePoseState(0, false, hSpeed);
                     }
                 }
 
@@ -3341,23 +3386,7 @@ int main(int argc, char** argv) {
                 p.pose = tr.pose;
                 p.isBehind = isBehind ? 1 : 0;
                 p.weaponAmmo = tr.ammo;
-                uint8_t visBits = (tr.isVisible != 0) ? Proto::VIS_BIT_LOS : 0u;
-                if (tr.isVisible != 0 && tr.hasLookDir && tr.isKnocked == 0 && tr.pose != 3 && dist >= 2.0f && dist <= 260.0f) {
-                    constexpr float kDeg2Rad = 3.14159265358979323846f / 180.0f;
-                    float ep = tr.lookPitch * kDeg2Rad;
-                    float ey = tr.lookYaw * kDeg2Rad;
-                    float cp = std::cos(ep);
-                    Vec3 enemyFwd = { cp * std::cos(ey), cp * std::sin(ey), std::sin(ep) };
-                    Vec3 toMe = { pov.location.x - tr.pos.x, pov.location.y - tr.pos.y, pov.location.z - tr.pos.z };
-                    float toMeLen = std::sqrt(toMe.x * toMe.x + toMe.y * toMe.y + toMe.z * toMe.z);
-                    if (toMeLen > 50.0f) {
-                        float dotLook = (enemyFwd.x * toMe.x + enemyFwd.y * toMe.y + enemyFwd.z * toMe.z) / toMeLen;
-                        if (dotLook >= 0.976f) { // Within ~12.5 deg aim cone toward local player
-                            visBits |= Proto::VIS_BIT_AIMING_AT_YOU;
-                        }
-                    }
-                }
-                p.isVisible = visBits;
+                p.isVisible = 0;
                 WorldToRadarLocal(tr.pos, pov, basis, p.radarX, p.radarY);
                 memcpy(p.name, tr.name, sizeof(p.name));
                 memcpy(p.weapon, tr.weapon, sizeof(p.weapon));
@@ -3388,28 +3417,32 @@ int main(int argc, char** argv) {
                     int32_t boneCount = 0;
                     if (tr.hasMeshCtw && Memory::IsValidPtr(tr.meshPtr) &&
                         Memory::Read(pid, tr.meshPtr + Offsets::BoneArray, boneArr) && Memory::IsValidPtr(boneArr) &&
-                        Memory::Read(pid, tr.meshPtr + Offsets::BoneArray + sizeof(uintptr_t), boneCount) && boneCount > 58) {
-                        FTransform bonesBuf[65]{};
-                        int32_t toRead = (boneCount > 65) ? 65 : boneCount;
+                        Memory::Read(pid, tr.meshPtr + Offsets::BoneArray + sizeof(uintptr_t), boneCount) && boneCount > 62) {
+                        FTransform bonesBuf[72]{};
+                        int32_t toRead = (boneCount > 72) ? 72 : boneCount;
                         if (ReadBytes(pid, boneArr, bonesBuf, static_cast<size_t>(toRead) * sizeof(FTransform))) {
+                            // Verified v4.7.0 skeleton layout (67 bones): head 6, neck 5, chest 4, pelvis 1,
+                            // arms L 12/13/14, R 33/34/35; legs start at 55:
+                            // thigh_l 55, calf_l 56, foot_l 57, ball_l 58; thigh_r 59, calf_r 60, foot_r 61, ball_r 62.
                             static constexpr int kBoneIds[Proto::BONE_COUNT] = {
-                                6, 5, 4, 1, 12, 13, 14, 33, 34, 35, 53, 54, 55, 57, 58
+                                6, 5, 4, 1, 12, 13, 14, 33, 34, 35,
+                                55, 56, 57, 58, 59, 60, 61, 62
                             };
-                            uint16_t wMask = 0;
-                            uint16_t sMask = 0;
+                            uint32_t wMask = 0;
+                            uint32_t sMask = 0;
                             for (int b = 0; b < Proto::BONE_COUNT; ++b) {
                                 int id = kBoneIds[b];
                                 if (id >= toRead) continue;
                                 Vec3 bw = BoneTransformToWorld(bonesBuf[id], tr.meshCtw);
                                 if (!IsValidWorldPos(bw)) continue;
                                 tr.boneWorld[b] = bw;
-                                wMask |= static_cast<uint16_t>(1u << b);
+                                wMask |= (1u << b);
                                 Vec2 bScr{};
                                 float bDepth = 0.0f;
                                 if (ProjectWithBasis(bw, pov, basis, bScr, bDepth) && isValidJoint(bScr)) {
                                     p.boneX[b] = bScr.x;
                                     p.boneY[b] = bScr.y;
-                                    sMask |= static_cast<uint16_t>(1u << b);
+                                    sMask |= (1u << b);
                                 }
                             }
                             if ((sMask & (1u << 1)) && (sMask & (1u << 2)) && (sMask & (1u << 3))) {
@@ -3431,7 +3464,7 @@ int main(int argc, char** argv) {
                     }
                     if (!gotFreshBones && tr.boneWorldMask != 0 && tr.boneMissFrames < 18) {
                         tr.boneMissFrames++;
-                        uint16_t sMask = 0;
+                        uint32_t sMask = 0;
                         for (int b = 0; b < Proto::BONE_COUNT; ++b) {
                             if (((tr.boneWorldMask >> b) & 1u) == 0) continue;
                             Vec2 bScr{};
@@ -3439,7 +3472,7 @@ int main(int argc, char** argv) {
                             if (ProjectWithBasis(tr.boneWorld[b], pov, basis, bScr, bDepth) && isValidJoint(bScr)) {
                                 p.boneX[b] = bScr.x;
                                 p.boneY[b] = bScr.y;
-                                sMask |= static_cast<uint16_t>(1u << b);
+                                sMask |= (1u << b);
                             }
                         }
                         p.boneMask = sMask;
@@ -3447,11 +3480,11 @@ int main(int argc, char** argv) {
                     }
 
                     // Lock box bounds cleanly to skeleton without abrupt height snaps when feet briefly occlude
-                    if (p.hasBones && (p.boneMask & (1u << 0)) && ((p.boneMask & (1u << 12)) || (p.boneMask & (1u << 14)))) {
+                    if (p.hasBones && (p.boneMask & (1u << 0)) && ((p.boneMask & (1u << 12)) || (p.boneMask & (1u << 16)))) {
                         float topBoneY = p.boneY[0];
-                        float botBoneY = ((p.boneMask & (1u << 12)) && (p.boneMask & (1u << 14)))
-                            ? std::max(p.boneY[12], p.boneY[14])
-                            : ((p.boneMask & (1u << 12)) ? p.boneY[12] : p.boneY[14]);
+                        float botBoneY = ((p.boneMask & (1u << 12)) && (p.boneMask & (1u << 16)))
+                            ? std::max(p.boneY[12], p.boneY[16])
+                            : ((p.boneMask & (1u << 12)) ? p.boneY[12] : p.boneY[16]);
                         float skelH = botBoneY - topBoneY;
                         if (skelH > 8.0f && skelH < screenH * 1.3f) {
                             float padHead = skelH * 0.14f;
@@ -3471,6 +3504,40 @@ int main(int argc, char** argv) {
                         }
                     }
                 }
+
+                // Visibility: full body must be rendered on screen this frame. Head, torso, thighs,
+                // knees and both feet all have to project inside the viewport; head-only or
+                // edge-clipped bodies behind cover do not earn VIS or the aiming-at-you flag.
+                bool fullBodyVisible = (tr.isVisible != 0) && (p.hasBones != 0);
+                if (fullBodyVisible) {
+                    static constexpr int kVisBones[] = {0, 2, 3, 10, 11, 12, 14, 15, 16};
+                    for (int b : kVisBones) {
+                        if ((p.boneMask & (1u << b)) == 0) { fullBodyVisible = false; break; }
+                        float bx = p.boneX[b], by = p.boneY[b];
+                        if (!std::isfinite(bx) || !std::isfinite(by) ||
+                            bx < 0.0f || bx > screenW || by < 0.0f || by > screenH) {
+                            fullBodyVisible = false;
+                            break;
+                        }
+                    }
+                }
+                uint8_t visBits = fullBodyVisible ? Proto::VIS_BIT_LOS : 0u;
+                if (fullBodyVisible && tr.hasLookDir && tr.isKnocked == 0 && tr.pose != 3 && dist >= 2.0f && dist <= 260.0f) {
+                    constexpr float kDeg2Rad = 3.14159265358979323846f / 180.0f;
+                    float ep = tr.lookPitch * kDeg2Rad;
+                    float ey = tr.lookYaw * kDeg2Rad;
+                    float cp = std::cos(ep);
+                    Vec3 enemyFwd = { cp * std::cos(ey), cp * std::sin(ey), std::sin(ep) };
+                    Vec3 toMe = { pov.location.x - tr.pos.x, pov.location.y - tr.pos.y, pov.location.z - tr.pos.z };
+                    float toMeLen = std::sqrt(toMe.x * toMe.x + toMe.y * toMe.y + toMe.z * toMe.z);
+                    if (toMeLen > 50.0f) {
+                        float dotLook = (enemyFwd.x * toMe.x + enemyFwd.y * toMe.y + enemyFwd.z * toMe.z) / toMeLen;
+                        if (dotLook >= 0.976f) { // Within ~12.5 deg aim cone toward local player
+                            visBits |= Proto::VIS_BIT_AIMING_AT_YOU;
+                        }
+                    }
+                }
+                p.isVisible = visBits;
 
                 // Adaptive screen-space jitter damping (< 18px smoothed; >= 18px fast catch-up -> zero pan lag & zero flicker!)
                 if (!isBehind && smoothTrackingEnabled && tr.hasPrevScreen) {
@@ -3835,7 +3902,7 @@ int main(int argc, char** argv) {
                     else { ty = pl.y + pl.h * 0.52f; }
                 } else {
                     if (pl.hasBones && (pl.boneMask & (1u << 11))) { tx = pl.boneX[11]; ty = pl.boneY[11]; }
-                    else if (pl.hasBones && (pl.boneMask & (1u << 14))) { tx = pl.boneX[14]; ty = pl.boneY[14]; }
+                    else if (pl.hasBones && (pl.boneMask & (1u << 15))) { tx = pl.boneX[15]; ty = pl.boneY[15]; }
                     else { ty = pl.y + pl.h * 0.77f; }
                 }
                 if (!std::isfinite(tx) || !std::isfinite(ty)) return false;
