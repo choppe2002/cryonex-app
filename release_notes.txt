@@ -1,3 +1,3 @@
-• Fixed ESP box & line flickering/blinking with atomic double-read camera sampling, 2-frame behind/dead anti-blink guards, and Omega-style clean transparent Canvas clearing
-• Fixed v1.9.3+ Shield performance & 4G+ lag regression: stopped raw IP-dropping shared cloud VIPs, cut kernel xt_string load by 85%, added fast cached RootDnsProxy, and unpinned 60Hz ESP daemon from LITTLE cores
-• Kept full ACE/telemetry L3-L7 Shield protection, pose fix, and APK-bundled engine intact
+• Fixed Overlay "CONNECTING" ~18s startup delay: replaced 1000+ per-PID readlink su forks with a single-pass /proc/*/exe scan (~50ms) and synchronized daemon launch before socket connect
+• Fixed "LOADING UE4" lockup when running another installed PUBG variant (e.g. FLASH while Global is selected) or cloned container: daemon now auto-detects and switches to the live running GameProfile and validates GEngine/World across profiles
+• Kept v1.9.10 zero-flicker ESP, fast Kernel L3-L7 Shield, pose fix, and APK-bundled engine intact

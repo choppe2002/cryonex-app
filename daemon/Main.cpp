@@ -1419,6 +1419,52 @@ static const char* KindTag(ActorKind k) {
     }
 }
 
+static pid_t FindPidForGameId(int gameId) {
+    if (gameId < 0 || gameId >= Offsets::GAME_COUNT) return -1;
+    pid_t p = Memory::FindPidByPackage(gRuntimeProfiles[gameId].packageName);
+    if (p <= 0 && gameId == Offsets::GAME_TW) {
+        p = Memory::FindPidByPackage("com.rekoo.pubg");
+    }
+    return p;
+}
+
+static bool IsProfileOffsetsReady(const Offsets::GameProfile& prof) {
+    return prof.supported && prof.gEngine != 0 && prof.gObjects != 0 && prof.gNames != 0;
+}
+
+static int FindAnyRunningGameId(int skipGameId, pid_t& outPid) {
+    outPid = -1;
+    for (int gi = 0; gi < Offsets::GAME_COUNT; ++gi) {
+        if (gi == skipGameId || !IsProfileOffsetsReady(gRuntimeProfiles[gi])) continue;
+        pid_t found = FindPidForGameId(gi);
+        if (found > 0) {
+            outPid = found;
+            return gi;
+        }
+    }
+    for (int gi = 0; gi < Offsets::GAME_COUNT; ++gi) {
+        if (gi == skipGameId || IsProfileOffsetsReady(gRuntimeProfiles[gi])) continue;
+        pid_t found = FindPidForGameId(gi);
+        if (found > 0) {
+            outPid = found;
+            return gi;
+        }
+    }
+    return -1;
+}
+
+static int IdentifyGameIdByModulePath(pid_t pid) {
+    char libPath[512]{};
+    if (!Memory::GetModulePath(pid, "libUE4.so", libPath, sizeof(libPath))) return -1;
+    for (int gi = 0; gi < Offsets::GAME_COUNT; ++gi) {
+        if (strstr(libPath, gRuntimeProfiles[gi].packageName) != nullptr ||
+            (gi == Offsets::GAME_TW && strstr(libPath, "com.rekoo.pubg") != nullptr)) {
+            return gi;
+        }
+    }
+    return -1;
+}
+
 static void ScannerThread() {
     nice(12);
     // Keep heavy background ULevel/GObjects scanner pinned to LITTLE efficiency cores (0..3)
@@ -1459,59 +1505,100 @@ static void ScannerThread() {
     Vec3 lastDumpPos{};
     bool hasDumpedWorld = false;
     bool readVerified = false;
+    int attachedGameId = (gRequestedGameId >= 0 && gRequestedGameId < Offsets::GAME_COUNT)
+            ? gRequestedGameId : Offsets::GAME_GLOBAL;
+    bool matchedByContainerFallback = false;
+    int chainFailTicks = 0;
+    uint32_t probeSwitchTick = 0;
 
     while (gRunning.load()) {
         if (!gClientConnected.load()) {
             SleepJitteredUs(120000, 15);
             continue;
         }
-        // Resolve target profile & PID (explicit --game <id> or auto-detect across supported profiles)
+        // Resolve target profile & PID (requested --game first, then any running PUBG client)
         pid_t newPid = -1;
-        int matchedGameId = gActiveGameId.load();
-        if (gRequestedGameId >= 0 && gRequestedGameId < Offsets::GAME_COUNT) {
-            matchedGameId = gRequestedGameId;
-            const auto& reqProf = gRuntimeProfiles[matchedGameId];
-            if (!reqProf.supported || reqProf.gEngine == 0 || reqProf.gObjects == 0 || reqProf.gNames == 0) {
-                {
-                    std::lock_guard<std::mutex> lk(gState.mtx);
-                    gState.pid = -1;
-                    gState.ue4 = 0;
-                    gState.activeCam = 0;
-                    gState.status = Proto::STATUS_OFFSETS_UNSET;
+        int matchedGameId = attachedGameId;
+        bool nextContainerFallback = matchedByContainerFallback;
+
+        if (pid > 0 && kill(pid, 0) == 0) {
+            newPid = pid;
+            if ((matchedByContainerFallback || (gRequestedGameId >= 0 && attachedGameId != gRequestedGameId)) &&
+                (++probeSwitchTick % 5u) == 0u && gRequestedGameId >= 0 && gRequestedGameId < Offsets::GAME_COUNT) {
+                pid_t preferredPid = FindPidForGameId(gRequestedGameId);
+                if (preferredPid > 0 && preferredPid != pid) {
+                    newPid = preferredPid;
+                    matchedGameId = gRequestedGameId;
+                    nextContainerFallback = false;
                 }
-                SleepJitteredUs(450000, 15);
-                continue;
-            }
-            newPid = (pid > 0 && kill(pid, 0) == 0) ? pid : Memory::FindPidByPackage(reqProf.packageName);
-            if (newPid <= 0) {
-                newPid = Memory::FindPidByModuleSameUid("libUE4.so");
             }
         } else {
-            if (pid > 0 && kill(pid, 0) == 0) {
-                newPid = pid;
-            } else {
-                for (int gi = 0; gi < Offsets::GAME_COUNT; ++gi) {
-                    const auto& p = gRuntimeProfiles[gi];
-                    if (!p.supported || p.gEngine == 0) continue;
-                    pid_t found = Memory::FindPidByPackage(p.packageName);
-                    if (found > 0) {
-                        newPid = found;
-                        matchedGameId = gi;
-                        break;
-                    }
+            nextContainerFallback = false;
+            if (gRequestedGameId >= 0 && gRequestedGameId < Offsets::GAME_COUNT) {
+                pid_t reqPid = FindPidForGameId(gRequestedGameId);
+                if (reqPid > 0) {
+                    newPid = reqPid;
+                    matchedGameId = gRequestedGameId;
                 }
-                if (newPid <= 0) {
-                    pid_t containerPid = Memory::FindPidByModuleSameUid("libUE4.so");
-                    if (containerPid > 0) {
-                        newPid = containerPid;
+            }
+            if (newPid <= 0) {
+                pid_t anyPid = -1;
+                int anyId = FindAnyRunningGameId(gRequestedGameId, anyPid);
+                if (anyId >= 0 && anyPid > 0) {
+                    newPid = anyPid;
+                    matchedGameId = anyId;
+                }
+            }
+            if (newPid <= 0) {
+                pid_t containerPid = Memory::FindPidByModuleSameUid("libUE4.so");
+                if (containerPid > 0) {
+                    newPid = containerPid;
+                    int pathGameId = IdentifyGameIdByModulePath(containerPid);
+                    if (pathGameId >= 0) {
+                        matchedGameId = pathGameId;
+                    } else {
+                        nextContainerFallback = true;
+                        if (gRequestedGameId >= 0 && gRequestedGameId < Offsets::GAME_COUNT &&
+                            IsProfileOffsetsReady(gRuntimeProfiles[gRequestedGameId])) {
+                            matchedGameId = gRequestedGameId;
+                        } else {
+                            for (int gi = 0; gi < Offsets::GAME_COUNT; ++gi) {
+                                if (IsProfileOffsetsReady(gRuntimeProfiles[gi])) {
+                                    matchedGameId = gi;
+                                    break;
+                                }
+                            }
+                        }
                     }
+                } else if (gRequestedGameId >= 0 && gRequestedGameId < Offsets::GAME_COUNT) {
+                    matchedGameId = gRequestedGameId;
                 }
             }
         }
+
+        attachedGameId = matchedGameId;
+        matchedByContainerFallback = nextContainerFallback;
         gActiveGameId.store(matchedGameId);
         const auto& activeProf = gRuntimeProfiles[matchedGameId];
+
+        if (!IsProfileOffsetsReady(activeProf)) {
+            pid = -1;
+            ue4 = 0;
+            chainFailTicks = 0;
+            {
+                std::lock_guard<std::mutex> lk(gState.mtx);
+                gState.pid = -1;
+                gState.ue4 = 0;
+                gState.activeCam = 0;
+                gState.status = Proto::STATUS_OFFSETS_UNSET;
+            }
+            SleepJitteredUs(450000, 15);
+            continue;
+        }
+
         if (newPid != pid) {
             pid = newPid;
+            chainFailTicks = 0;
             readVerified = false;
             bool permDenied = false;
             ue4 = (pid > 0) ? Memory::GetModuleBase(pid, "libUE4.so", &permDenied) : 0;
@@ -1582,10 +1669,46 @@ static void ScannerThread() {
             !Memory::Read(pid, viewport + Offsets::ViewportWorld, uWorld) ||
             !Memory::Read(pid, uWorld + Offsets::PersistentLevel, pLevel) ||
             !Memory::IsValidPtr(pLevel)) {
+            chainFailTicks++;
             readVerified = false;
+            if ((chainFailTicks % 4) == 2) {
+                bool switchedProfile = false;
+                for (int gi = 0; gi < Offsets::GAME_COUNT; ++gi) {
+                    if (gi == matchedGameId || !IsProfileOffsetsReady(gRuntimeProfiles[gi])) continue;
+                    if (OffsetDumper::VerifyGEngineAtAddr(pid, ue4 + gRuntimeProfiles[gi].gEngine)) {
+                        attachedGameId = gi;
+                        gActiveGameId.store(gi);
+                        matchedByContainerFallback = false;
+                        chainFailTicks = 0;
+                        gNames = 0;
+                        lastWorld = 0;
+                        lockedCam = 0;
+                        lockedCamTs = -1.0f;
+                        camStallCount = 0;
+                        scanTick = 0;
+                        hasDumpedWorld = false;
+                        classCache.clear();
+                        classNameCache.clear();
+                        ignoredActors.clear();
+                        prevGObj.clear();
+                        gobjTracked.clear();
+                        switchedProfile = true;
+                        break;
+                    }
+                }
+                if (switchedProfile) continue;
+            }
+            if (chainFailTicks >= 12) {
+                std::lock_guard<std::mutex> lk(gState.mtx);
+                if (gState.status != Proto::STATUS_NO_PERMISSION &&
+                    gState.status != Proto::STATUS_GAME_NOT_FOUND) {
+                    gState.status = Proto::STATUS_UE4_NOT_FOUND;
+                }
+            }
             SleepJitteredUs(280000, 15);
             continue;
         }
+        chainFailTicks = 0;
 
         if (uWorld != lastWorld) {
             lastWorld = uWorld;

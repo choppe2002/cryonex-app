@@ -115,6 +115,38 @@ inline uintptr_t GetModuleBase(pid_t pid, const char* moduleName, bool* outPermD
     return zeroOffMatch ? zeroOffMatch : firstMatch;
 }
 
+inline bool GetModulePath(pid_t pid, const char* moduleName, char* outPath, size_t outSize) {
+    if (!outPath || outSize == 0) return false;
+    outPath[0] = '\0';
+    if (pid <= 0 || !moduleName) return false;
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%d/maps", pid);
+    FILE* f = fopen(path, "r");
+    if (!f) return false;
+
+    char line[768];
+    while (fgets(line, sizeof(line), f)) {
+        if (!strstr(line, moduleName)) continue;
+        unsigned long long start = 0, end = 0, offset = 0;
+        char perms[8]{}, dev[16]{};
+        unsigned long long inode = 0;
+        char mapPath[512]{};
+        int fields = sscanf(line, "%llx-%llx %7s %llx %15s %llu %511[^\n]",
+                            &start, &end, perms, &offset, dev, &inode, mapPath);
+        if (fields >= 7) {
+            const char* p = mapPath;
+            while (*p == ' ' || *p == '\t') ++p;
+            if (*p != '\0') {
+                snprintf(outPath, outSize, "%s", p);
+                fclose(f);
+                return true;
+            }
+        }
+    }
+    fclose(f);
+    return false;
+}
+
 inline bool IsValidPtr(uintptr_t addr) {
 #if INTPTR_MAX == INT64_MAX
     return addr > 0x10000000ULL && addr < 0x0000FFFFFFFFFFFFULL;

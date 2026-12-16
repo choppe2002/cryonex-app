@@ -165,6 +165,51 @@ public class Overlay extends Service {
         return s != null && s.matches("[a-zA-Z0-9_.-]{3,64}");
     }
 
+    private static String buildKillDaemonsCmd(String filesDirPath, String pidFilePath,
+                                              String extraBin, boolean removeDebugLogs) {
+        String svcPrefix = filesDirPath + "/svc_";
+        StringBuilder cmd = new StringBuilder();
+        if (removeDebugLogs) {
+            cmd.append("rm -f /storage/emulated/0/Cryonex_log.txt /storage/emulated/0/Cryonex_classes.txt 2>/dev/null; ");
+        }
+        cmd.append("if [ -f ").append(shellQuote(pidFilePath)).append(" ]; then kill -9 $(cat ")
+           .append(shellQuote(pidFilePath)).append(") 2>/dev/null; rm -f ")
+           .append(shellQuote(pidFilePath)).append(" 2>/dev/null; fi; ");
+        // Single ls invocation avoids 1000+ /system/bin/readlink forks through KernelSU su hooks
+        cmd.append("ls -l /proc/[0-9]*/exe 2>/dev/null | while IFS= read -r l; do "
+                + "case \"$l\" in *svc_*|*libsock*|*sock64*|*sock_x86*|*com.cryonex.app/files/*) "
+                + "l=\"${l#*/proc/}\"; p=\"${l%%/*}\"; "
+                + "case \"$p\" in ''|*[!0-9]*) ;; *) [ \"$p\" -ne \"$$\" ] && kill -9 \"$p\" 2>/dev/null;; esac;; "
+                + "esac; done; ");
+        cmd.append("pkill -9 -f '[k]worker.*game' 2>/dev/null; ");
+        cmd.append("pkill -9 -f ").append(shellQuote(svcPrefix.replace("/svc_", "/[s]vc_"))).append(" 2>/dev/null; ");
+        cmd.append("pkill -9 -f '[s]ock64' 2>/dev/null; killall -9 sock64 sock_x86_64 libsock.so libsock64.so 2>/dev/null; ");
+        cmd.append("rm -f ").append(shellQuote(filesDirPath)).append("/svc_* 2>/dev/null; ");
+        if (extraBin != null && !extraBin.isEmpty()) {
+            String bn = new File(extraBin).getName();
+            if (isSafeToken(bn)) {
+                cmd.append("rm -f ").append(shellQuote(extraBin)).append(" 2>/dev/null; ");
+            }
+        }
+        cmd.append("true");
+        return cmd.toString();
+    }
+
+    private static void runRootShell(String cmd) throws Exception {
+        Process p = null;
+        try {
+            p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
+            try { p.getOutputStream().close(); } catch (Throwable ignored) {}
+            try { p.getInputStream().close(); } catch (Throwable ignored) {}
+            try { p.getErrorStream().close(); } catch (Throwable ignored) {}
+            p.waitFor();
+        } finally {
+            if (p != null) {
+                try { p.destroy(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
     public static int safeConnectionStatus() {
         try {
             return getConnectionStatus();
@@ -346,29 +391,9 @@ public class Overlay extends Service {
 
                     if (SESSION_GEN.get() != myGen) return;
                     String filesDirPath = getFilesDir().getAbsolutePath();
-                    String svcPrefix = filesDirPath + "/svc_";
-                    StringBuilder killCmd = new StringBuilder();
-                    killCmd.append("rm -f /storage/emulated/0/Cryonex_log.txt /storage/emulated/0/Cryonex_classes.txt 2>/dev/null; ");
-                    killCmd.append("if [ -f ").append(shellQuote(pidFilePath)).append(" ]; then kill -9 $(cat ")
-                           .append(shellQuote(pidFilePath)).append(") 2>/dev/null; rm -f ")
-                           .append(shellQuote(pidFilePath)).append(" 2>/dev/null; fi; ");
-                    // Kill masked daemon instances via /proc/<pid>/exe target (works even after argv scrubbing)
-                    killCmd.append("for p in /proc/[0-9]*; do e=$(readlink \"$p/exe\" 2>/dev/null); case \"$e\" in *svc_*|*libsock*|*sock64*|*sock_x86*|*com.cryonex.app/files/*) kill -9 \"${p#/proc/}\" 2>/dev/null;; esac; done; ");
-                    killCmd.append("pkill -9 -f 'kworker.*game' 2>/dev/null; ");
-                    killCmd.append("pkill -9 -f ").append(shellQuote(svcPrefix)).append(" 2>/dev/null; ");
-                    killCmd.append("pkill -9 -f sock64 2>/dev/null; killall -9 sock64 sock_x86_64 libsock.so libsock64.so 2>/dev/null; ");
-                    killCmd.append("rm -f ").append(shellQuote(filesDirPath)).append("/svc_* 2>/dev/null; ");
-                    if (prevActiveBin != null && !prevActiveBin.isEmpty()) {
-                        String prevName = new File(prevActiveBin).getName();
-                        if (isSafeToken(prevName)) {
-                            killCmd.append("pkill -9 -f ").append(shellQuote(prevName)).append(" 2>/dev/null; ");
-                            killCmd.append("rm -f ").append(shellQuote(prevActiveBin)).append(" 2>/dev/null; ");
-                        }
-                    }
-                    killCmd.append("true");
-                    Process pKill = Runtime.getRuntime().exec(new String[]{"su", "-c", killCmd.toString()});
-                    pKill.waitFor();
-                    Thread.sleep(75L);
+                    String killCmd = buildKillDaemonsCmd(filesDirPath, pidFilePath, prevActiveBin, true);
+                    runRootShell(killCmd);
+                    Thread.sleep(40L);
 
                     if (SESSION_GEN.get() != myGen) return;
                     prefs.edit()
@@ -383,10 +408,10 @@ public class Overlay extends Service {
                             + " && (" + shellQuote(newRandBin) + " " + w + " " + h + " " + shellQuote(sessionSock)
                             + " --game " + targetGame
                             + " --offsets " + shellQuote(offsetsCfgPath)
-                            + " >/dev/null 2>&1 & echo $! > " + shellQuote(pidFilePath) + ")";
-                    Runtime.getRuntime().exec(new String[]{"su", "-c", launchCmd});
+                            + " </dev/null >/dev/null 2>&1 & echo $! > " + shellQuote(pidFilePath) + ")";
+                    runRootShell(launchCmd);
 
-                    Thread.sleep(160L);
+                    Thread.sleep(80L);
                     if (SESSION_GEN.get() == myGen) {
                         getReadyWithSocket(1, sessionSock);
                     }
@@ -434,26 +459,7 @@ public class Overlay extends Service {
             destroyNonRootDaemon();
             try {
                 String filesDirPath = getFilesDir().getAbsolutePath();
-                String svcPrefix = filesDirPath + "/svc_";
-                StringBuilder cmd = new StringBuilder();
-                cmd.append("if [ -f ").append(shellQuote(pidFilePath)).append(" ]; then kill -9 $(cat ")
-                   .append(shellQuote(pidFilePath)).append(") 2>/dev/null; rm -f ")
-                   .append(shellQuote(pidFilePath)).append(" 2>/dev/null; fi; ");
-                cmd.append("for p in /proc/[0-9]*; do e=$(readlink \"$p/exe\" 2>/dev/null); case \"$e\" in *svc_*|*libsock*|*sock64*|*sock_x86*|*com.cryonex.app/files/*) kill -9 \"${p#/proc/}\" 2>/dev/null;; esac; done; ");
-                cmd.append("pkill -9 -f 'kworker.*game' 2>/dev/null; ");
-                cmd.append("pkill -9 -f ").append(shellQuote(svcPrefix)).append(" 2>/dev/null; ");
-                cmd.append("pkill -9 -f sock64 2>/dev/null; killall -9 sock64 sock_x86_64 libsock.so libsock64.so 2>/dev/null; ");
-                cmd.append("rm -f ").append(shellQuote(filesDirPath)).append("/svc_* 2>/dev/null; ");
-                if (activeBin != null && !activeBin.isEmpty()) {
-                    String bn = new File(activeBin).getName();
-                    if (isSafeToken(bn)) {
-                        cmd.append("pkill -9 -f ").append(shellQuote(bn)).append(" 2>/dev/null; ");
-                        cmd.append("rm -f ").append(shellQuote(activeBin)).append(" 2>/dev/null; ");
-                    }
-                }
-                cmd.append("true");
-                Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd.toString()});
-                p.waitFor();
+                runRootShell(buildKillDaemonsCmd(filesDirPath, pidFilePath, activeBin, false));
             } catch (Exception ignored) {}
         });
     }
