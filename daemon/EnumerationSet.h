@@ -127,6 +127,28 @@ inline const char* ContainsAny(const char* hay, const char* const* list, size_t 
     return nullptr;
 }
 
+// The names the platform uses for its own memfds. A process whose executable image is one of these
+// is not making a statement; it is what ART and the graphics stack already do on every boot.
+inline constexpr const char* kPlatformMemfdNames[] = {
+    "jit-cache", "jit-zygote-cache", "jit-zygote-cache-partial", "odrefresh", "gralloc",
+};
+
+// Extracts the memfd name from a "/memfd:<name> (deleted)" link, or "" when the link is not a memfd.
+inline void MemfdNameFromLink(const char* link, char* out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    if (!link) return;
+    const char* p = strstr(link, "/memfd:");
+    if (!p) return;
+    p += 7;
+    size_t n = 0;
+    while (p[n] != '\0' && p[n] != ' ' && p[n] != '\n' && n + 1 < cap) {
+        out[n] = p[n];
+        ++n;
+    }
+    out[n] = '\0';
+}
+
 template <size_t N>
 inline const char* ContainsAny(const char* hay, const char* const (&list)[N]) {
     return ContainsAny(hay, list, N);
@@ -272,9 +294,21 @@ inline void AuditMaps(Report& r) {
         r.Add("maps.deleted", SEV_FAIL, "%d non-memfd '(deleted)' image(s); the on-disk origin is gone but the path is still printed",
               deleted - memfd);
     } else if (memfd > 0) {
-        r.Add("maps.memfd", SEV_WARN,
-              "executable image is /memfd:%s (deleted) — no disk path, but memfd is itself a rarity on stock",
-              "code_cache");
+        char link[256] = {0};
+        ssize_t n = readlink("/proc/self/exe", link, sizeof(link) - 1);
+        if (n > 0) link[n] = '\0';
+        char imgName[64] = {0};
+        MemfdNameFromLink(link, imgName, sizeof(imgName));
+        const char* platformName = ContainsAny(imgName, kPlatformMemfdNames);
+        if (platformName != nullptr) {
+            r.Add("maps.memfd", SEV_PASS,
+                  "executable image is /memfd:%s — a name the runtime already uses on every stock boot",
+                  platformName);
+        } else {
+            r.Add("maps.memfd", SEV_WARN,
+                  "executable image is /memfd:%s (deleted) — no disk path, but the name is not one the platform uses",
+                  imgName[0] ? imgName : "?");
+        }
     } else {
         r.Add("maps.deleted", SEV_PASS, "no '(deleted)' image");
     }

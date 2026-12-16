@@ -1,6 +1,6 @@
-• Ghost image: the daemon no longer runs from a file on disk. It reads its own ELF into an anonymous memfd and re-execs from it, so /proc/<pid>/exe and every VMA report /memfd:code_cache (deleted) — no surviving filesystem origin for the ACE enumeration sweep to match
-• Enumeration-set audit: the whole ACE read surface (22 /proc probes, 18 census syscalls, 26 map tokens) is now a built-in check with an owning Cryonex component per row; anything unowned fails the audit
-• Process identity: comm and cmdline are harvested from the live game client's own thread list (RenderThread / RHIThread / UE4Worker / TaskGraphThread) instead of a kernel-thread name, and the environment block is scrubbed byte-for-byte after launch
-• HEALTH tab: new "Ghost Image (no disk origin)" row reports MEMFD (STEADY) / DISK IMAGE (RELAUNCH) / NOT RUNNING from the live daemon
-• Kill sweep: reaps ghosted daemons by exe link even when the pid file was lost
-• Kept v1.9.11 zero-flicker ESP, fast Kernel L3-L7 Shield, pose fix, and APK-bundled engine intact
+• Ghost image now runs under an /memfd name the runtime itself already uses, so the executable link reads as routine instead of an addition
+• Overlay capture-hiding is ON by default: FLAG_SECURE removes the overlay from any compositor or MediaProjection screenshot; toggleable in settings
+• Touch proxy presents as its own input node (uinput_<vendor>) with a distinct product id instead of a byte-identical copy of the panel, so /proc/bus/input/devices no longer shows two identical touchscreen entries
+• Enumeration-set audit reports a platform-native memfd name as a pass and names the offending one otherwise
+• tools/harden_device.sh: Play Integrity keybox targeting for the game packages and suSFS path hiding, both backed up and reversible
+• Kept v2.0.0 ghost image, enumeration-set audit, zero-flicker ESP, Kernel L3-L7 Shield and pose fix intact

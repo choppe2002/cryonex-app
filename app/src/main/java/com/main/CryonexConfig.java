@@ -138,7 +138,7 @@ public final class CryonexConfig {
     public static volatile int gameVersion = GAME_GLOBAL;
     public static volatile boolean firewallEnabled = true;
     public static volatile boolean packetShieldEnabled = true;
-    public static volatile boolean hideFromCapture = false;
+    public static volatile boolean hideFromCapture = true;
     public static volatile boolean trustedOverlay = true;
     public static volatile boolean virtualSpaceAutoLaunch = true;
     public static volatile int shieldProfile = SHIELD_PROFILE_BALANCED;
@@ -312,14 +312,17 @@ public final class CryonexConfig {
         if (gameVersion < GAME_GLOBAL || gameVersion > GAME_TW) gameVersion = GAME_GLOBAL;
         firewallEnabled = p.getBoolean("firewallEnabled", true);
         packetShieldEnabled = p.getBoolean("packetShieldEnabled", true);
-        if (!p.getBoolean("hideFromCaptureMigratedV29", false)) {
-            hideFromCapture = false;
+        if (!p.getBoolean("hideFromCaptureMigratedV30", false)) {
+            // Capture-hiding defaults ON. A compositor screenshot is the one overlay signal that
+            // survives every other mitigation, and FLAG_SECURE is what removes the overlay from it.
+            // Still toggleable off for anyone who wants their own screenshots.
+            hideFromCapture = true;
             p.edit()
-                    .putBoolean("hideFromCapture", false)
-                    .putBoolean("hideFromCaptureMigratedV29", true)
+                    .putBoolean("hideFromCapture", true)
+                    .putBoolean("hideFromCaptureMigratedV30", true)
                     .apply();
         } else {
-            hideFromCapture = p.getBoolean("hideFromCapture", false);
+            hideFromCapture = p.getBoolean("hideFromCapture", true);
         }
         trustedOverlay = p.getBoolean("trustedOverlay", true);
         virtualSpaceAutoLaunch = p.getBoolean("virtualSpaceAutoLaunch", true);

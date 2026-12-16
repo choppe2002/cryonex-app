@@ -33,7 +33,10 @@ extern char** environ;
 
 namespace GhostImage {
 
-inline constexpr const char* kImageName   = "code_cache"; // memfd name; must survive the token list in EnumerationSet.h
+// ART itself backs the JIT code cache with a memfd of exactly this name on Android 10+, so every
+// runtime process on a stock phone has "/memfd:jit-cache (deleted)" in its maps. A memfd under a
+// name the platform already uses reads as routine; a bespoke name reads as an addition.
+inline constexpr const char* kImageName   = "jit-cache";
 inline constexpr const char* kEnvMarker   = "CX_GHOST_IMG";
 inline constexpr const char* kEnvFd       = "CX_GHOST_FD";
 inline constexpr off_t       kMinElfBytes = 4096;

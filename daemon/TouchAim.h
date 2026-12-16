@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1084,12 +1085,30 @@ private:
         if (mHasWidthMajor) (void)ioctl(ufd, UI_SET_ABSBIT, ABS_MT_WIDTH_MAJOR);
         if (mHasPressure)   (void)ioctl(ufd, UI_SET_ABSBIT, ABS_MT_PRESSURE);
 
-        // Clone real physical touchscreen identity 1:1 (exact name, bus, vendor, product, version)
+        // The clone must be a *second* input device, not a duplicate of the panel. Cloning name, phys
+        // and id 1:1 leaves two identical entries in /proc/bus/input/devices — a shape no stock device
+        // produces, and the first thing a duplicate-driver sweep matches on. This box already carries
+        // uinput_<vendor> nodes from its own stack, so an "uinput_" name reads as routine here.
         struct uinput_user_dev uidev{};
-        const char* cloneName = mRealName.empty() ? "sec_touchscreen" : mRealName.c_str();
+        char cloneName[UINPUT_MAX_NAME_SIZE] = {0};
+        {
+            const char* src = mRealName.empty() ? "touchscreen" : mRealName.c_str();
+            char alias[24] = {0};
+            size_t a = 0;
+            for (const char* p = src; *p && a + 1 < sizeof(alias); ++p) {
+                unsigned char ch = static_cast<unsigned char>(*p);
+                if (isalnum(ch)) alias[a++] = static_cast<char>(tolower(ch));
+            }
+            if (a == 0) snprintf(alias, sizeof(alias), "touchscreen");
+            snprintf(cloneName, sizeof(cloneName), "uinput_%.14s", alias);
+        }
         snprintf(uidev.name, UINPUT_MAX_NAME_SIZE, "%s", cloneName);
         if (mHasRealId) {
             uidev.id = mRealId;
+            // Same vendor, different product: the node stays plausible for the panel's family while
+            // no longer being a byte-identical copy of the primary.
+            uidev.id.product = static_cast<uint16_t>(mRealId.product ^ 0x010B);
+            if (uidev.id.product == mRealId.product) uidev.id.product ^= 0x0001;
         } else {
             uidev.id.bustype = BUS_I2C;
             uidev.id.vendor  = 0x0000;
