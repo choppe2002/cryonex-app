@@ -1,3 +1,5 @@
+• Classic AI bots (BP_PlayerPawn_C with generated names and a valid CharPlayerUID) are BOT again: they carry no PlayerState pointer while real humans do, and a human whose PlayerState was seen once stays PLY
+• Ghost daemon kill-sweep matches the memfd:jit-cache image name
 • Hosts Sinkhole no longer stays on STANDBY when /system is read-only: if no writable hosts path exists, Shield creates its own systemless cryonex_hosts module and writes the sinkhole there
 • Ghost image runs under an /memfd name the runtime itself already uses, so the executable link reads as routine instead of an addition
 • Overlay capture-hiding is ON by default: FLAG_SECURE removes the overlay from any compositor or MediaProjection screenshot; toggleable in settings

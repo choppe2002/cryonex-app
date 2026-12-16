@@ -712,7 +712,17 @@ static bool HasValidUidFString(pid_t pid, uintptr_t fstrAddr) {
     return true;
 }
 
-static bool IsBotActorVerified(pid_t pid, uintptr_t actor, uintptr_t gNames, bool nameLoaded) {
+static uintptr_t ResolveBotPlayerState(pid_t pid, uintptr_t actor) {
+    uintptr_t ps = 0;
+    if (!Memory::Read(pid, actor + Offsets::STExtraPlayerState, ps) || !Memory::IsValidPtr(ps)) {
+        ps = 0;
+        Memory::Read(pid, actor + Offsets::PawnPlayerState, ps);
+    }
+    return Memory::IsValidPtr(ps) ? ps : 0;
+}
+
+static bool IsBotActorVerified(pid_t pid, uintptr_t actor, uintptr_t gNames, bool nameLoaded,
+                               bool humanPsSeen) {
     // 1. Direct AUAECharacter AI bools: bIsAI (0x0A50), bIsMLAI (0x0A51), bIsAIWithPet (0x0A52)
     uint8_t aiFlags[3]{};
     if (ReadBytes(pid, actor + Offsets::bIsAI, aiFlags, sizeof(aiFlags))) {
@@ -748,13 +758,11 @@ static bool IsBotActorVerified(pid_t pid, uintptr_t actor, uintptr_t gNames, boo
         }
     }
 
-    // 3. PlayerState / UAEPlayerState ground-truth bot & Super-Bot (ML-AI) signals
-    uintptr_t ps = 0;
-    if (!Memory::Read(pid, actor + Offsets::STExtraPlayerState, ps) || !Memory::IsValidPtr(ps)) {
-        ps = 0;
-        Memory::Read(pid, actor + Offsets::PawnPlayerState, ps);
-    }
-    if (Memory::IsValidPtr(ps)) {
+    // 3. PlayerState / UAEPlayerState ground-truth bot & Super-Bot (ML-AI) signals.
+    // Classic AI bots (BP_PlayerPawn_C with generated names and a valid CharPlayerUID) carry NO
+    // PlayerState pointer at all — real humans always do, so a missing one is the bot tell.
+    uintptr_t ps = ResolveBotPlayerState(pid, actor);
+    if (ps) {
         // APlayerState::bIsABot (bit 2 = 0x04 at 0x04DC)
         uint8_t psBits = 0;
         if (Memory::Read(pid, ps + Offsets::PS_bIsABot, psBits) && ((psBits & 0x04u) != 0)) {
@@ -773,6 +781,9 @@ static bool IsBotActorVerified(pid_t pid, uintptr_t actor, uintptr_t gNames, boo
     // 4. Direct character PlayerUID (0x0998) + PlayerState UID/OpenID check (runs even when ps == nullptr!)
     // Once PlayerName has replicated, real human players carry a valid >=4-char UID while bots have empty UID.
     if (nameLoaded) {
+        if (!ps && !humanPsSeen) {
+            return true; // no PlayerState ever seen on a named actor -> classic AI bot
+        }
         bool hasHumanUid = HasValidUidFString(pid, actor + Offsets::CharPlayerUID);
         if (!hasHumanUid && Memory::IsValidPtr(ps)) {
             uint64_t realUid = 0;
@@ -2386,6 +2397,7 @@ int main(int argc, char** argv) {
             float lookPitch = 0.0f;
             bool hasLookDir = false;
             bool nameLoaded = false;
+            bool humanPsSeen = false;
             char name[22]{};
             char weapon[20]{};
             int16_t ammo = -1;
@@ -2962,7 +2974,12 @@ int main(int argc, char** argv) {
                 uint8_t curIsBot = isNew ? 0 : existing->second.isBot;
                 if (isNew || refreshMeta) {
                     bool nameReady = !isNew && existing->second.nameLoaded;
-                    curIsBot = IsBotActorVerified(pid, actor, gNames, nameReady) ? 1 : 0;
+                    bool psSeen = !isNew && existing->second.humanPsSeen;
+                    if (!psSeen && ResolveBotPlayerState(pid, actor)) {
+                        psSeen = true;
+                        if (!isNew) existing->second.humanPsSeen = 1;
+                    }
+                    curIsBot = IsBotActorVerified(pid, actor, gNames, nameReady, psSeen) ? 1 : 0;
                 }
 
                 auto& tr = trackMap[actor];
@@ -3122,7 +3139,8 @@ int main(int argc, char** argv) {
                         ReadFString(pid, actor + Offsets::PlayerName, tr.name, sizeof(tr.name));
                         if (tr.name[0] != '\0') {
                             tr.nameLoaded = true;
-                            tr.isBot = IsBotActorVerified(pid, actor, gNames, true) ? 1 : 0;
+                            if (ResolveBotPlayerState(pid, actor)) tr.humanPsSeen = true;
+                            tr.isBot = IsBotActorVerified(pid, actor, gNames, true, tr.humanPsSeen) ? 1 : 0;
                         }
                     }
                     uintptr_t capsule = 0;
