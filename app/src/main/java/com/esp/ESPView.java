@@ -1302,7 +1302,7 @@ public class ESPView extends View {
     }
 
     public void DrawItem(Canvas canvas, String label, int itemId, int category, float dist, float x, float y) {
-        if (!CryonexConfig.showItems || dist > CryonexConfig.itemMaxDistance) return;
+        if (CryonexConfig.fightMode || !CryonexConfig.showItems || dist > CryonexConfig.itemMaxDistance) return;
         if (itemsDrawnThisFrame >= 40) return;
         if (!CryonexConfig.showItemIcons && !CryonexConfig.showItemNames) return;
         if (category == 0 && !CryonexConfig.showWeapons) return;

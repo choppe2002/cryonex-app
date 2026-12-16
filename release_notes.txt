@@ -1,5 +1,4 @@
-- Real skeleton for both rigs: 67-bone human pawns and 65-bone bot pawns each map the full 18-joint skeleton (head, neck, chest, pelvis, upper/lower arm, hand, thigh, calf, foot, ball)
-- Fixed 67-bone arm ids using live bone names: arm L 14/15/16 and arm R 35/36/37 (previous 12/13/14 and 33/34/35 pointed at eye/clavicle/twist bones)
-- 65-bone bot rig mapped: L_eye/R_eye absent so clavicle onward shifts -2: arm L 12/13/14, arm R 33/34/35, legs L 53/54/55/56 (thigh/calf/foot/ball), legs R 57/58/59/60
-- Both rigs now draw connected arms and legs with joint dots; no procedural fallback for 65-bone bots
-- Kept v2.0.5 line-batch overflow fix, close-range VIS gate, loot items in Fight Mode, render freshness and guest reset intact
+- Fight Mode ON hides all ground loot items again: daemon skips item scanning and cached item frames, JNI skips DrawItem, ESPView DrawItem returns early
+- Fight Mode OFF keeps loot items showing whenever Show Items is enabled
+- Vehicles stay hidden in Fight Mode as before
+- Kept v2.0.6 real 67-bone and 65-bone skeletons with full arms/legs/joints, v2.0.5 line-batch fix, close-range VIS gate and guest reset intact

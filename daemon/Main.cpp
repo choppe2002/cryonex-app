@@ -2578,7 +2578,7 @@ int main(int argc, char** argv) {
                                 itemsEnabled = ((creq.base.options.tracingStatus & 0x04u) != 0);
                                 vehiclesEnabled = ((creq.base.options.tracingStatus & 0x08u) != 0);
                                 fightModeEnabled = ((creq.base.options.tracingStatus & 0x10u) != 0);
-                                gScanItems.store(itemsEnabled);
+                                gScanItems.store(itemsEnabled && !fightModeEnabled);
                                 gScanVehicles.store(vehiclesEnabled && !fightModeEnabled);
                             }
                             if (creq.base.options.aimbotMode >= 0 && creq.base.options.aimbotMode <= 3) {
@@ -3713,9 +3713,9 @@ int main(int argc, char** argv) {
             }
             pkt.playerCount = outIdx;
 
-            // 2. Vehicles (6-tick ~120ms) & Ground Loot (20-tick ~400ms) — items stay visible in Fight Mode
+            // 2. Vehicles (6-tick ~120ms) & Ground Loot (20-tick ~400ms) — skipped in Fight Mode
             bool allowVeh = vehiclesEnabled && !fightModeEnabled;
-            bool allowItem = itemsEnabled;
+            bool allowItem = itemsEnabled && !fightModeEnabled;
 
             if (!allowVeh) {
                 cachedVehWorld.clear();

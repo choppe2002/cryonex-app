@@ -572,8 +572,8 @@ void DrawESP(JNIEnv* env, jobject espView, jobject canvas) {
         }
     }
 
-    // 3. Loot Items (kept visible in Fight Mode; capped to 48 closest to keep UI thread smooth)
-    if (gSettings.espItems.load() && gJni.drawItem) {
+    // 3. Loot Items (hidden in Fight Mode, capped to 48 closest to keep UI thread smooth)
+    if (!fightMode && gSettings.espItems.load() && gJni.drawItem) {
         uint32_t iCount = pkt.itemCount <= Proto::MAX_ITEMS ? pkt.itemCount : Proto::MAX_ITEMS;
         if (iCount > 48u) iCount = 48u;
         if (iCount > 0 && env->PushLocalFrame(64) == 0) {
