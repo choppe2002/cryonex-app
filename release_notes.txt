@@ -1,4 +1,5 @@
-• Ghost image now runs under an /memfd name the runtime itself already uses, so the executable link reads as routine instead of an addition
+• Hosts Sinkhole no longer stays on STANDBY when /system is read-only: if no writable hosts path exists, Shield creates its own systemless cryonex_hosts module and writes the sinkhole there
+• Ghost image runs under an /memfd name the runtime itself already uses, so the executable link reads as routine instead of an addition
 • Overlay capture-hiding is ON by default: FLAG_SECURE removes the overlay from any compositor or MediaProjection screenshot; toggleable in settings
 • Touch proxy presents as its own input node (uinput_<vendor>) with a distinct product id instead of a byte-identical copy of the panel, so /proc/bus/input/devices no longer shows two identical touchscreen entries
 • Enumeration-set audit reports a platform-native memfd name as a pass and names the offending one otherwise

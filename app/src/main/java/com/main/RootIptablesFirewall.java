@@ -422,8 +422,22 @@ public final class RootIptablesFirewall {
         // Prefer KernelSU/Magisk systemless writable hosts paths; verify actual writability (erofs/ro /system fails touch)
         StringBuilder sb = new StringBuilder();
         sb.append("HFILE=''; ");
-        sb.append("for f in /data/adb/modules/bindhosts/system/etc/hosts /data/adb/modules/hosts/system/etc/hosts /system/etc/hosts; do ");
+        sb.append("for f in /data/adb/modules/bindhosts/system/etc/hosts /data/adb/modules/hosts/system/etc/hosts /data/adb/modules/cryonex_hosts/system/etc/hosts /system/etc/hosts; do ");
         sb.append("if [ -f \"$f\" ] && (cat \"$f\" >/dev/null 2>&1) && (touch \"$f\" 2>/dev/null); then HFILE=\"$f\"; break; fi; done; ");
+        // /system is read-only on every modern device and no hosts module may be installed yet, which
+        // used to leave HFILE empty and the sinkhole permanently in STANDBY. First use creates a
+        // systemless module of its own; KernelSU overlays it on /system/etc/hosts at next boot.
+        sb.append("if [ -z \"$HFILE\" ] && [ -d /data/adb/modules ]; then ");
+        sb.append("HM=/data/adb/modules/cryonex_hosts; ");
+        sb.append("mkdir -p \"$HM/system/etc\" 2>/dev/null; ");
+        sb.append("if [ ! -f \"$HM/system/etc/hosts\" ]; then ");
+        sb.append("cp /system/etc/hosts \"$HM/system/etc/hosts\" 2>/dev/null || printf '127.0.0.1 localhost\\n::1 ip6-localhost\\n' > \"$HM/system/etc/hosts\"; ");
+        sb.append("fi; ");
+        sb.append("if [ ! -f \"$HM/module.prop\" ]; then ");
+        sb.append("printf 'id=cryonex_hosts\\nname=Cryonex Hosts Sinkhole\\nversion=1\\nversionCode=1\\nauthor=Cryonex\\ndescription=Systemless hosts sinkhole for Cryonex Shield\\n' > \"$HM/module.prop\"; ");
+        sb.append("fi; ");
+        sb.append("if touch \"$HM/system/etc/hosts\" 2>/dev/null; then HFILE=\"$HM/system/etc/hosts\"; fi; ");
+        sb.append("fi; ");
         sb.append("if [ -n \"$HFILE\" ]; then ");
         sb.append("sed -i '/").append(HOSTS_BEGIN).append("/,/").append(HOSTS_END).append("/d' \"$HFILE\" 2>/dev/null; ");
         if (domains != null && !domains.isEmpty()) {
