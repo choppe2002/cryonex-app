@@ -3415,21 +3415,27 @@ int main(int argc, char** argv) {
                     bool gotFreshBones = false;
                     uintptr_t boneArr = 0;
                     int32_t boneCount = 0;
-                    // Only the verified 67-bone layout is mapped. Other rigs (e.g. 65-bone variants)
-                    // fall back to the procedural capsule skeleton instead of garbage bone ids.
+                    // Verified v4.7.0 BP_PlayerPawn_C rigs (bone names read live from the SkeletalMesh ref table):
+                    //   67-bone players: head 6, neck 5, chest 4, pelvis 1;
+                    //     arm L 14/15/16, R 35/36/37; legs L 55/56/57/58, R 59/60/61/62.
+                    //   65-bone bots: L_eye/R_eye (11/12) absent, so everything from clavicle_l shifts -2:
+                    //     arm L 12/13/14, R 33/34/35; legs L 53/54/55/56, R 57/58/59/60.
                     if (tr.hasMeshCtw && Memory::IsValidPtr(tr.meshPtr) &&
                         Memory::Read(pid, tr.meshPtr + Offsets::BoneArray, boneArr) && Memory::IsValidPtr(boneArr) &&
-                        Memory::Read(pid, tr.meshPtr + Offsets::BoneArray + sizeof(uintptr_t), boneCount) && boneCount >= 67) {
+                        Memory::Read(pid, tr.meshPtr + Offsets::BoneArray + sizeof(uintptr_t), boneCount) &&
+                        (boneCount == 65 || boneCount >= 67)) {
                         FTransform bonesBuf[72]{};
                         int32_t toRead = (boneCount > 72) ? 72 : boneCount;
                         if (ReadBytes(pid, boneArr, bonesBuf, static_cast<size_t>(toRead) * sizeof(FTransform))) {
-                            // Verified v4.7.0 skeleton layout (67 bones): head 6, neck 5, chest 4, pelvis 1,
-                            // arms L 12/13/14, R 33/34/35; legs start at 55:
-                            // thigh_l 55, calf_l 56, foot_l 57, ball_l 58; thigh_r 59, calf_r 60, foot_r 61, ball_r 62.
-                            static constexpr int kBoneIds[Proto::BONE_COUNT] = {
-                                6, 5, 4, 1, 12, 13, 14, 33, 34, 35,
+                            static constexpr int kBoneIds67[Proto::BONE_COUNT] = {
+                                6, 5, 4, 1, 14, 15, 16, 35, 36, 37,
                                 55, 56, 57, 58, 59, 60, 61, 62
                             };
+                            static constexpr int kBoneIds65[Proto::BONE_COUNT] = {
+                                6, 5, 4, 1, 12, 13, 14, 33, 34, 35,
+                                53, 54, 55, 56, 57, 58, 59, 60
+                            };
+                            const int* kBoneIds = (boneCount == 65) ? kBoneIds65 : kBoneIds67;
                             uint32_t wMask = 0;
                             uint32_t sMask = 0;
                             for (int b = 0; b < Proto::BONE_COUNT; ++b) {

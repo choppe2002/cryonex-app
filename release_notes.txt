@@ -1,5 +1,5 @@
-- Skeleton flicker fixed: ESPView line batch was 64 floats but a full 18-bone skeleton needs 68, overflowing on every draw and aborting the rest of the frame. Batch widened to 128 with a bounds guard before writing
-- VIS works at close range: mesh render freshness is kept, but the viewport gate now requires head + chest on screen (15% edge margin) and at least 5 of 9 key joints instead of all 9 joints strictly inside 0..screen; clipped feet/legs no longer kill VIS. App joint viewport tolerance widened to 25% for close targets
-- Loot items decoupled from Fight Mode: daemon item scan/allowItem and JNI/ESPView DrawItem no longer gated by fightMode, so items show whenever Show Items is enabled
-- 67-bone rig mapping only applied to 67+ bone meshes; 65-bone variants fall back to the procedural capsule skeleton instead of projecting wrong bone IDs
-- Kept v2.0.4 strict freshness, walk/run/sprint pose, 18-bone skeleton and guest reset intact
+- Real skeleton for both rigs: 67-bone human pawns and 65-bone bot pawns each map the full 18-joint skeleton (head, neck, chest, pelvis, upper/lower arm, hand, thigh, calf, foot, ball)
+- Fixed 67-bone arm ids using live bone names: arm L 14/15/16 and arm R 35/36/37 (previous 12/13/14 and 33/34/35 pointed at eye/clavicle/twist bones)
+- 65-bone bot rig mapped: L_eye/R_eye absent so clavicle onward shifts -2: arm L 12/13/14, arm R 33/34/35, legs L 53/54/55/56 (thigh/calf/foot/ball), legs R 57/58/59/60
+- Both rigs now draw connected arms and legs with joint dots; no procedural fallback for 65-bone bots
+- Kept v2.0.5 line-batch overflow fix, close-range VIS gate, loot items in Fight Mode, render freshness and guest reset intact
