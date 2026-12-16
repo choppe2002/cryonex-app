@@ -106,7 +106,7 @@ public class ESPView extends View {
     private final Paint radarStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF pillRect = new RectF();
     private final Path radarConePath = new Path();
-    private final float[] lineBatch = new float[64];
+    private final float[] lineBatch = new float[128];
     private final float viewDensity;
 
     // Cached static Mini-Radar background bitmap (rebuilt only when size/range/accent changes)
@@ -676,6 +676,7 @@ public class ESPView extends View {
                         float ddy = by[a] - by[b];
                         float segSq = ddx * ddx + ddy * ddy;
                         if (segSq >= 0.25f && segSq <= maxSegSq) {
+                            if (n + 4 > lineBatch.length) break;
                             lineBatch[n++] = bx[a];
                             lineBatch[n++] = by[a];
                             lineBatch[n++] = bx[b];
@@ -1301,7 +1302,7 @@ public class ESPView extends View {
     }
 
     public void DrawItem(Canvas canvas, String label, int itemId, int category, float dist, float x, float y) {
-        if (CryonexConfig.fightMode || !CryonexConfig.showItems || dist > CryonexConfig.itemMaxDistance) return;
+        if (!CryonexConfig.showItems || dist > CryonexConfig.itemMaxDistance) return;
         if (itemsDrawnThisFrame >= 40) return;
         if (!CryonexConfig.showItemIcons && !CryonexConfig.showItemNames) return;
         if (category == 0 && !CryonexConfig.showWeapons) return;
@@ -1346,8 +1347,8 @@ public class ESPView extends View {
                                         float minX, float minY, float maxX, float maxY) {
         if (Float.isNaN(jx) || Float.isInfinite(jx) || Float.isNaN(jy) || Float.isInfinite(jy)) return false;
         if (Math.abs(jx) < 0.05f && Math.abs(jy) < 0.05f) return false;
-        if (vw > 0 && (jx < -80f || jx > vw + 80f)) return false;
-        if (vh > 0 && (jy < -80f || jy > vh + 80f)) return false;
+        if (vw > 0 && (jx < -vw * 0.25f || jx > vw * 1.25f)) return false;
+        if (vh > 0 && (jy < -vh * 0.25f || jy > vh * 1.25f)) return false;
         return jx >= minX && jx <= maxX && jy >= minY && jy <= maxY;
     }
 

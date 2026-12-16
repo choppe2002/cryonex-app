@@ -2578,7 +2578,7 @@ int main(int argc, char** argv) {
                                 itemsEnabled = ((creq.base.options.tracingStatus & 0x04u) != 0);
                                 vehiclesEnabled = ((creq.base.options.tracingStatus & 0x08u) != 0);
                                 fightModeEnabled = ((creq.base.options.tracingStatus & 0x10u) != 0);
-                                gScanItems.store(itemsEnabled && !fightModeEnabled);
+                                gScanItems.store(itemsEnabled);
                                 gScanVehicles.store(vehiclesEnabled && !fightModeEnabled);
                             }
                             if (creq.base.options.aimbotMode >= 0 && creq.base.options.aimbotMode <= 3) {
@@ -3415,9 +3415,11 @@ int main(int argc, char** argv) {
                     bool gotFreshBones = false;
                     uintptr_t boneArr = 0;
                     int32_t boneCount = 0;
+                    // Only the verified 67-bone layout is mapped. Other rigs (e.g. 65-bone variants)
+                    // fall back to the procedural capsule skeleton instead of garbage bone ids.
                     if (tr.hasMeshCtw && Memory::IsValidPtr(tr.meshPtr) &&
                         Memory::Read(pid, tr.meshPtr + Offsets::BoneArray, boneArr) && Memory::IsValidPtr(boneArr) &&
-                        Memory::Read(pid, tr.meshPtr + Offsets::BoneArray + sizeof(uintptr_t), boneCount) && boneCount > 62) {
+                        Memory::Read(pid, tr.meshPtr + Offsets::BoneArray + sizeof(uintptr_t), boneCount) && boneCount >= 67) {
                         FTransform bonesBuf[72]{};
                         int32_t toRead = (boneCount > 72) ? 72 : boneCount;
                         if (ReadBytes(pid, boneArr, bonesBuf, static_cast<size_t>(toRead) * sizeof(FTransform))) {
@@ -3505,20 +3507,31 @@ int main(int argc, char** argv) {
                     }
                 }
 
-                // Visibility: full body must be rendered on screen this frame. Head, torso, thighs,
-                // knees and both feet all have to project inside the viewport; head-only or
-                // edge-clipped bodies behind cover do not earn VIS or the aiming-at-you flag.
+                // Visibility: mesh rendered on screen this window (fresh render times) AND core body
+                // on screen. Close-range targets clip feet/legs off the viewport edge, so require
+                // head + chest on screen (15% margin) and at least 5 of 9 key joints inside; a
+                // head-only or fully off-screen body does not earn VIS.
                 bool fullBodyVisible = (tr.isVisible != 0) && (p.hasBones != 0);
                 if (fullBodyVisible) {
                     static constexpr int kVisBones[] = {0, 2, 3, 10, 11, 12, 14, 15, 16};
-                    for (int b : kVisBones) {
-                        if ((p.boneMask & (1u << b)) == 0) { fullBodyVisible = false; break; }
-                        float bx = p.boneX[b], by = p.boneY[b];
-                        if (!std::isfinite(bx) || !std::isfinite(by) ||
-                            bx < 0.0f || bx > screenW || by < 0.0f || by > screenH) {
-                            fullBodyVisible = false;
-                            break;
+                    const float mx = screenW * 0.15f;
+                    const float my = screenH * 0.15f;
+                    if ((p.boneMask & (1u << 0)) == 0 || (p.boneMask & (1u << 2)) == 0) {
+                        fullBodyVisible = false;
+                    } else {
+                        int inside = 0;
+                        for (int b : kVisBones) {
+                            if ((p.boneMask & (1u << b)) == 0) continue;
+                            float bx = p.boneX[b], by = p.boneY[b];
+                            if (!std::isfinite(bx) || !std::isfinite(by)) continue;
+                            if (bx >= -mx && bx <= screenW + mx && by >= -my && by <= screenH + my) {
+                                ++inside;
+                            } else if (b == 0 || b == 2) {
+                                inside = -100;
+                                break;
+                            }
                         }
+                        if (inside < 5) fullBodyVisible = false;
                     }
                 }
                 uint8_t visBits = fullBodyVisible ? Proto::VIS_BIT_LOS : 0u;
@@ -3694,9 +3707,9 @@ int main(int argc, char** argv) {
             }
             pkt.playerCount = outIdx;
 
-            // 2. Vehicles (6-tick ~120ms) & Ground Loot (20-tick ~400ms) — completely skipped when disabled or Fight Mode!
+            // 2. Vehicles (6-tick ~120ms) & Ground Loot (20-tick ~400ms) — items stay visible in Fight Mode
             bool allowVeh = vehiclesEnabled && !fightModeEnabled;
-            bool allowItem = itemsEnabled && !fightModeEnabled;
+            bool allowItem = itemsEnabled;
 
             if (!allowVeh) {
                 cachedVehWorld.clear();
