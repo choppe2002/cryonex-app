@@ -10,13 +10,13 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Persistent TCP/UDP port rule store for CryonexFirewallService.
+ * Persistent TCP/UDP port rule store for AuroraFirewallService.
  * Pre-loads the default WiFi + Mobile TCP port rules:
  *   ALLOW (WiFi + Mobile, TCP): 17500, 430, 1999, 0
  *   DENY  (WiFi + Mobile, TCP): 600, 8085, 8086, 9999, 0
  */
 public final class FirewallRuleStore {
-    private static final String PREFS = "cryonex_fw_rules_v1";
+    private static final String PREFS = "aurora_fw_rules_v1";
     private static final String KEY_RULES_JSON = "rules_json";
 
     public static final int[] DEFAULT_ALLOW_TCP_PORTS = {17500, 430, 1999, 0};

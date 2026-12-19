@@ -5,8 +5,8 @@
         <shape android:shape="rectangle">
             <gradient
                 android:angle="0"
-                android:startColor="@color/cx_telegram"
-                android:endColor="@color/cx_telegram_dark"
+                android:startColor="@color/hud_telegram"
+                android:endColor="@color/hud_telegram_dark"
                 android:type="linear" />
             <corners android:radius="14dp" />
         </shape>

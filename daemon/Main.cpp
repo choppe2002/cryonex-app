@@ -1,4 +1,4 @@
-// CryonexApp/daemon/Main.cpp — Cryonex V1.6 External Daemon (Zero-Flicker, Grounded Bot Guard, 2D Radar, Ballistic Lead, Calibrated Touch Aim)
+// AuroraApp/daemon/Main.cpp — Aurora V1.6 External Daemon (Zero-Flicker, Grounded Bot Guard, 2D Radar, Ballistic Lead, Calibrated Touch Aim)
 #include "Offsets.h"
 #include "Memory.h"
 #include "Math.h"
@@ -6,7 +6,9 @@
 #include "ItemTable.h"
 #include "TouchAim.h"
 #include "OffsetDumper.h"
+#ifdef ENABLE_ENUM_AUDIT
 #include "EnumerationSet.h"
+#endif
 #include "GhostImage.h"
 #include "../jni/auth_crypto.h"
 
@@ -38,7 +40,6 @@
 #include <unordered_set>
 #include <vector>
 
-static bool gEnableDebugLog = false;
 static std::atomic<bool> gRunning{true};
 static std::atomic<bool> gClientConnected{false};
 static int gRequestedGameId = -1; // -1 = auto-detect supported game, 0=Global, 1=FLASH, 2=KR, 3=BGMI
@@ -107,18 +108,7 @@ static void SleepJitteredUs(uint32_t baseUs, uint32_t jitterPct) {
 }
 
 static void LogMsg(const char* msg) {
-#ifdef CRYONEX_DEBUG_LOG
-    if (!gEnableDebugLog) return;
-    FILE* f = fopen("/storage/emulated/0/Cryonex_log.txt", "a");
-    if (!f) return;
-    time_t now = time(nullptr);
-    char ts[32];
-    strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", localtime(&now));
-    fprintf(f, "[%s] %s\n", ts, msg);
-    fclose(f);
-#else
     (void)msg;
-#endif
 }
 
 static bool SendAll(int fd, const void* buf, size_t len) {
@@ -1185,9 +1175,11 @@ static std::atomic<float> gCamX{0.0f}, gCamY{0.0f}, gCamZ{0.0f};
 static std::atomic<bool> gHasCamPos{false};
 static std::atomic<bool> gScanItems{true};
 static std::atomic<bool> gScanVehicles{true};
+#ifdef ENABLE_WEB_RADAR
 static std::atomic<bool> gWebRadarEnabled{false};
 static std::mutex gWebRadarMtx;
 static std::string gWebRadarJson = "{\"active\":false,\"players\":[],\"vehicles\":[],\"grenades\":[]}";
+#endif
 
 static bool RayIntersectsSphere(const Vec3& a, const Vec3& b, const Vec3& center, float radiusCm) {
     float abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z;
@@ -1341,24 +1333,25 @@ static bool IsLowLevelLoot(int32_t id, uint8_t /*cat*/, const char* label) {
     return false;
 }
 
+#ifdef ENABLE_WEB_RADAR
 static void WebRadarThread() {
     static constexpr const char kRadarHtml[] =
         "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-        "<title>Cryonex Tactical Radar</title><style>body{margin:0;background:#0a0f18;color:#e5eefc;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;}"
+        "<title>Aurora Tactical Radar</title><style>body{margin:0;background:#0a0f18;color:#e5eefc;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;}"
         "#bar{padding:8px 14px;font-size:13px;color:#7df9ff;letter-spacing:1px}canvas{background:#0f1726;border:1px solid #1e2d44;border-radius:10px;max-width:96vw;max-height:84vh}</style></head>"
-        "<body><div id=bar>CRYONEX 2D TACTICAL RADAR &bull; LAN :27016</div><canvas id=c width=640 height=640></canvas><script>"
+        "<body><div id=bar>AURORA 2D TACTICAL RADAR &bull; LAN :27016</div><canvas id=c width=640 height=640></canvas><script>"
         "const c=document.getElementById('c'),x=c.getContext('2d'),b=document.getElementById('bar');"
         "async function tick(){try{const r=await fetch('/api/radar');const d=await r.json();"
         "x.clearRect(0,0,640,640);x.strokeStyle='#1c2a3e';x.lineWidth=1;"
         "for(let rad of [80,160,240,300]){x.beginPath();x.arc(320,320,rad,0,7);x.stroke();}"
         "x.beginPath();x.moveTo(320,20);x.lineTo(320,620);x.moveTo(20,320);x.lineTo(620,320);x.stroke();"
         "x.fillStyle='#4ade80';x.beginPath();x.arc(320,320,5,0,7);x.fill();"
-        "if(d.active){const sc=300/200;b.textContent='CRYONEX RADAR | Players: '+d.players.length+' | Veh: '+d.vehicles.length+' | Danger: '+d.grenades.length;"
+        "if(d.active){const sc=300/200;b.textContent='AURORA RADAR | Players: '+d.players.length+' | Veh: '+d.vehicles.length+' | Danger: '+d.grenades.length;"
         "for(const v of d.vehicles){const px=320+v.rx*300,py=320-v.ry*300;x.fillStyle='#38bdf8';x.fillRect(px-3,py-3,6,6);x.fillText(v.l,px+6,py+3);}"
         "for(const g of d.grenades){const px=320+g.rx*300,py=320-g.ry*300;x.fillStyle='#facc15';x.beginPath();x.arc(px,py,5,0,7);x.fill();x.fillText(g.l,px+7,py+3);}"
         "for(const p of d.players){const px=320+p.rx*300,py=320-p.ry*300;x.fillStyle=p.vis?'#ef4444':(p.bot?'#94a3b8':'#fb923c');x.beginPath();x.arc(px,py,5,0,7);x.fill();"
         "x.fillStyle='#e2e8f0';x.fillText(Math.round(p.d)+'m',px+7,py+3);}"
-        "}else{b.textContent='CRYONEX RADAR | Waiting for match...';}}catch(e){}setTimeout(tick,120);}tick();</script></body></html>";
+        "}else{b.textContent='AURORA RADAR | Waiting for match...';}}catch(e){}setTimeout(tick,120);}tick();</script></body></html>";
 
     int listenFd = -1;
     auto closeSrv = [&]() {
@@ -1417,30 +1410,13 @@ static void WebRadarThread() {
     }
     closeSrv();
 }
+#endif
 
 static void DumpClassesSnapshot(const std::unordered_map<std::string, std::pair<int, const char*>>& clsCounts,
                                 uintptr_t uWorld, int totalLevels, int dynLevels,
                                 size_t nPly, size_t nVeh, size_t nItems, int nBatch) {
-#ifdef CRYONEX_DEBUG_LOG
-    if (!gEnableDebugLog) return;
-    FILE* f = fopen("/storage/emulated/0/Cryonex_classes.txt", "w");
-    if (!f) return;
-    fprintf(f, "=== Cryonex V1.6 Live Class Dump (uWorld=0x%lx lvls=%d dynLvls=%d ply=%zu veh=%zu item=%zu batch=%d) ===\n",
-            static_cast<unsigned long>(uWorld), totalLevels, dynLevels, nPly, nVeh, nItems, nBatch);
-    std::vector<std::pair<std::string, std::pair<int, const char*>>> sorted(clsCounts.begin(), clsCounts.end());
-    std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) {
-        if (a.second.first != b.second.first) return a.second.first > b.second.first;
-        return a.first < b.first;
-    });
-    size_t lim = std::min<size_t>(sorted.size(), 120);
-    for (size_t i = 0; i < lim; ++i) {
-        fprintf(f, "[%s] %4d  %s\n", sorted[i].second.second, sorted[i].second.first, sorted[i].first.c_str());
-    }
-    fclose(f);
-#else
     (void)clsCounts; (void)uWorld; (void)totalLevels; (void)dynLevels;
     (void)nPly; (void)nVeh; (void)nItems; (void)nBatch;
-#endif
 }
 
 static const char* KindTag(ActorKind k) {
@@ -1779,9 +1755,10 @@ static void ScannerThread() {
 
         Vec3 refCamPos = { gCamX.load(), gCamY.load(), gCamZ.load() };
         bool hasRefPos = gHasCamPos.load() && IsValidWorldPos(refCamPos);
-        bool movedFarFromDump = gEnableDebugLog && hasRefPos && (!hasDumpedWorld || DistMeters(refCamPos, lastDumpPos) > 450.0f);
+        bool movedFarFromDump = false;
+        (void)hasRefPos; (void)movedFarFromDump;
         bool scanAllSubLevels = true;
-        bool doClassDump = (gEnableDebugLog && scanTick >= 4 && movedFarFromDump);
+        bool doClassDump = false;
         scanTick++;
 
         // Periodically expire ignoredActors (~30s) so UE4 recycled heap addresses never hide newly spawned actors
@@ -2201,7 +2178,12 @@ int main(int argc, char** argv) {
     // wrote from the shell stays valid and the reconnect path is unchanged.
     // `--no-ghost` keeps the old disk image for debugging; `--ghost-audit` prints the footprint and exits.
     // The flag is captured here because the argv scrub further down zeroes the whole span.
+#ifdef ENABLE_ENUM_AUDIT
     const bool ghostAudit = GhostImage::HasArg(argc, argv, "--ghost-audit");
+#endif
+    if (argc > 0 && argv[0] != nullptr && argv[0][0] == '/' && strstr(argv[0], "/lib/") == nullptr) {
+        unlink(argv[0]);
+    }
     if (!GhostImage::HasArg(argc, argv, "--no-ghost")) {
         GhostImage::Prepare(argc, argv);
     }
@@ -2232,15 +2214,6 @@ int main(int argc, char** argv) {
     signal(SIGTERM, HandleSignal);
     signal(SIGINT, HandleSignal);
 
-    // Clean up temporary per-session svc_* executable copy once loaded into memory
-    if (argc > 0 && argv[0] != nullptr) {
-        const char* base = strrchr(argv[0], '/');
-        base = base ? (base + 1) : argv[0];
-        if (strncmp(base, "svc_", 4) == 0) {
-            unlink(argv[0]);
-        }
-    }
-
     float screenW = 2400.0f;
     float screenH = 1080.0f;
     std::string sockName = Proto::UNIX_SOCKET_NAME;
@@ -2254,9 +2227,7 @@ int main(int argc, char** argv) {
     }
     bool loadedCustomOffsets = false;
     for (int i = 3; i < argc; ++i) {
-        if (strcmp(argv[i], "--debug-log") == 0) {
-            gEnableDebugLog = true;
-        } else if (strcmp(argv[i], "--offsets") == 0 && i + 1 < argc) {
+        if (strcmp(argv[i], "--offsets") == 0 && i + 1 < argc) {
             if (LoadDynamicOffsetsFromFile(argv[++i])) {
                 loadedCustomOffsets = true;
             }
@@ -2270,9 +2241,7 @@ int main(int argc, char** argv) {
             sockName = argv[i];
         }
     }
-    if (!loadedCustomOffsets) {
-        LoadDynamicOffsetsFromFile("/data/local/tmp/cryonex_offsets.cfg");
-    }
+    (void)loadedCustomOffsets;
 
     // Mask process comm and scrub ALL argv[0..argc-1] so /proc/<pid>/cmdline never leaks paths or flags.
     // comm is a name harvested from the running client's own thread list: a userspace process wearing
@@ -2297,14 +2266,16 @@ int main(int argc, char** argv) {
 
     // Runs after ghosting, comm masking and the argv scrub, so the report reflects the production
     // footprint rather than the launcher's. Exits without binding the socket or spawning a thread.
+#ifdef ENABLE_ENUM_AUDIT
     if (ghostAudit) {
         EnumerationSet::Report report;
         EnumerationSet::Audit(report);
         EnumerationSet::Print(report, stdout);
         return EnumerationSet::ExitCode(report);
     }
+#endif
 
-    LogMsg("Cryonex daemon V1.6.1 starting...");
+    LogMsg("Aurora daemon V1.6.1 starting...");
 
     int srv = socket(AF_UNIX, SOCK_STREAM, 0);
     if (srv < 0) return 1;
@@ -2332,8 +2303,10 @@ int main(int argc, char** argv) {
 
     std::thread scanner(ScannerThread);
     scanner.detach();
+#ifdef ENABLE_WEB_RADAR
     std::thread webRadar(WebRadarThread);
     webRadar.detach();
+#endif
 
     // Auto-exit after 90s with no connected client so orphaned daemons never accumulate in RAM
     struct timeval acceptTv{};
@@ -2511,7 +2484,6 @@ int main(int argc, char** argv) {
         uint32_t lastAppliedCalibAck = 0;
 
         TouchAim touchAim;
-        touchAim.ProbePanelOnce();
         Proto::TouchAimConfig touchCfg{};
         touchCfg.enabled = 0;
         touchCfg.useLead = 1;
@@ -2592,7 +2564,9 @@ int main(int argc, char** argv) {
                             }
                             visualAimEnabled = (creq.base.options.openState == 0);
                             touchCfg = creq.touch;
+#ifdef ENABLE_WEB_RADAR
                             gWebRadarEnabled.store((touchCfg.lootFlags & Proto::LOOT_OPT_WEB_RADAR) != 0);
+#endif
                             touchAim.HandleCalibCommand(touchCfg.calibCmd, touchCfg.calibSeq, screenW, screenH);
                             if (touchCfg.enabled == 0 && !touchAim.IsCalibrating()) {
                                 touchAim.Close();
@@ -3859,6 +3833,7 @@ int main(int argc, char** argv) {
             }
             pkt.grenadeCount = gIdx;
 
+#ifdef ENABLE_WEB_RADAR
             if (gWebRadarEnabled.load() && (frameTick % 3) == 1) {
                 std::string j = "{\"active\":true,\"players\":[";
                 for (uint32_t i = 0; i < pkt.playerCount; ++i) {
@@ -3896,6 +3871,7 @@ int main(int argc, char** argv) {
                 std::lock_guard<std::mutex> lk(gWebRadarMtx);
                 gWebRadarJson.swap(j);
             }
+#endif
 
             bool skipSmokeTargets = (touchCfg.aimFlags & Proto::AIM_OPT_SKIP_SMOKE) != 0 && !smokeWorlds.empty();
             auto isOccludedBySmoke = [&](const Vec3& targetPos) -> bool {

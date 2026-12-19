@@ -1,4 +1,4 @@
-// CryonexApp/jni/auth_crypto.h — Self-contained C++20 SHA-256 + HMAC-SHA256 + Monotonic Session Verifier
+// AuroraApp/jni/auth_crypto.h — Self-contained C++20 SHA-256 + HMAC-SHA256 + Monotonic Session Verifier
 #pragma once
 #include "auth_config.h"
 

@@ -1,9 +1,9 @@
-// CryonexApp/daemon/Offsets.h — PUBG Mobile Global (com.tencent.ig) & Flash (com.tencent.igfit) v4.7.0 (UE 4.18.1, arm64-v8a)
+// AuroraApp/daemon/Offsets.h — PUBG Mobile Global (com.tencent.ig) & Flash (com.tencent.igfit) v4.7.0 (UE 4.18.1, arm64-v8a)
 #pragma once
 #include <cstdint>
 
 /**
- * Cryonex V1.6.1 Multi-Client Offsets (64-bit arm64-v8a, UE 4.18.1)
+ * Aurora V1.6.1 Multi-Client Offsets (64-bit arm64-v8a, UE 4.18.1)
  * Verified live via MobileDumper-7 v2.2.0 + memory verification:
  *   - Global (com.tencent.ig   v4.7.0): GEngine=0x0FC70A70, GObjects=0x0F9AE670, GNames=0x0F6CA2D0
  *   - FLASH  (com.tencent.igfit v4.7.0): GEngine=0x0FC4CB80, GObjects=0x0F98A670, GNames=0x0F6A62D0

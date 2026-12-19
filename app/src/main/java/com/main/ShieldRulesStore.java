@@ -18,10 +18,10 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Persistent Layer-3 (IP / CIDR) and Layer-6/7 (TLS SNI + DNS Domain) rule store
- * shared by both RootIptablesFirewall (kernel) and CryonexFirewallService (VPN).
+ * shared by both RootIptablesFirewall (kernel) and AuroraFirewallService (VPN).
  */
 public final class ShieldRulesStore {
-    private static final String PREFS = "cryonex_shield_l3_l6_v1";
+    private static final String PREFS = "aurora_shield_l3_l6_v1";
     private static final String KEY_IPS_JSON = "blocked_ips_json";
     private static final String KEY_DOMAINS_JSON = "blocked_domains_json";
     private static final String KEY_IP_PORTS_JSON = "blocked_ip_ports_json";
@@ -421,7 +421,7 @@ public final class ShieldRulesStore {
                 .putString(KEY_IP_PORTS_JSON, arr.toString()).apply();
     }
 
-    public static ImportSummary importCryonexFilterJson(Context ctx, String jsonText, String targetPkg) throws Exception {
+    public static ImportSummary importAuroraFilterJson(Context ctx, String jsonText, String targetPkg) throws Exception {
         JSONObject root = new JSONObject(jsonText);
         JSONArray filters = root.optJSONArray("filters");
         if (filters == null) throw new IllegalArgumentException("Missing 'filters' array.");
@@ -635,7 +635,7 @@ public final class ShieldRulesStore {
     }
 
     /**
-     * Applies OTA remote Shield rules pushed from cryonex-auth (/api/app-config -> shield_rules).
+     * Applies OTA remote Shield rules pushed from aurora-auth (/api/app-config -> shield_rules).
      * Returns true if a newer rules version was synced and applied.
      */
     public static boolean applyRemoteShieldRules(Context ctx, JSONObject sr) {
@@ -645,11 +645,11 @@ public final class ShieldRulesStore {
         SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         int localVer = sp.getInt(KEY_REMOTE_VER, 0);
         if (remoteVer <= localVer) {
-            CryonexConfig.remoteShieldRulesVersion = localVer;
+            AppConfig.remoteShieldRulesVersion = localVer;
             return false;
         }
 
-        boolean isCustom = (CryonexConfig.shieldProfile == CryonexConfig.SHIELD_PROFILE_CUSTOM);
+        boolean isCustom = (AppConfig.shieldProfile == AppConfig.SHIELD_PROFILE_CUSTOM);
 
         // 1. Domains
         JSONArray domArr = sr.optJSONArray("domains");
@@ -716,14 +716,14 @@ public final class ShieldRulesStore {
         }
 
         // 4. Optional forced DoT / QUIC guard
-        if (sr.optBoolean("force_dot_quic", false) && !CryonexConfig.shieldBlockDotQuic) {
-            CryonexConfig.shieldBlockDotQuic = true;
-            CryonexConfig.save(ctx);
+        if (sr.optBoolean("force_dot_quic", false) && !AppConfig.shieldBlockDotQuic) {
+            AppConfig.shieldBlockDotQuic = true;
+            AppConfig.save(ctx);
         }
 
         sp.edit().putInt(KEY_REMOTE_VER, remoteVer).apply();
-        CryonexConfig.remoteShieldRulesVersion = remoteVer;
-        CryonexConfig.save(ctx);
+        AppConfig.remoteShieldRulesVersion = remoteVer;
+        AppConfig.save(ctx);
         return true;
     }
 

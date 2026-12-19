@@ -1,4 +1,4 @@
-// CryonexApp/daemon/Math.h — UE4 3D-to-2D POV projection, 360 off-screen math, 2D radar, and bone transforms
+// AuroraApp/daemon/Math.h — UE4 3D-to-2D POV projection, 360 off-screen math, 2D radar, and bone transforms
 #pragma once
 #include <algorithm>
 #include <cmath>

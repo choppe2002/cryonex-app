@@ -1,10 +1,10 @@
-// CryonexApp/app/src/main/java/com/main/LiveTelemetry.java
+// AuroraApp/app/src/main/java/com/main/LiveTelemetry.java
 package com.main;
 
 import android.content.Context;
 
 /**
- * Telemetry / user watching removed in Cryonex v1.8.5.
+ * Telemetry / user watching removed in Aurora v1.8.5.
  * Kept as an inert no-op stub (stripped by R8 in release builds).
  */
 public final class LiveTelemetry {

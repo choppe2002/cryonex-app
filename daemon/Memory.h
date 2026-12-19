@@ -1,4 +1,4 @@
-// CryonexApp/daemon/Memory.h — Cross-process read-only memory helper with permission diagnostics
+// AuroraApp/daemon/Memory.h — Cross-process read-only memory helper with permission diagnostics
 #pragma once
 #include <cerrno>
 #include <cstdint>
@@ -41,7 +41,7 @@ inline pid_t FindPidByPackage(const char* pkgName) {
 }
 
 // Virtual container fallback: finds a same-UID process that has mapped libUE4.so
-// (e.g. com.cryonex.app:p0 stub process hosting the cloned target client in Non-Root mode).
+// (e.g. com.aurora.hud:p0 stub process hosting the cloned target client in Non-Root mode).
 inline pid_t FindPidByModuleSameUid(const char* moduleName) {
     DIR* dir = opendir("/proc");
     if (!dir) return -1;

@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Root-mode diagnostic and network utility helper for Cryonex Shield:
+ * Root-mode diagnostic and network utility helper for Aurora Shield:
  *  - Cleans local UE4 log/crash cache directories
  *  - Reads active TCP/UDP endpoints for the target app from /proc/<pid>/net/
  *  - Runs a quick system environment health check (SELinux, iptables, ADB, Shield status)
@@ -31,11 +31,11 @@ public final class RootShieldToolkit {
     private RootShieldToolkit() {}
 
     /**
-     * Protects the Cryonex overlay/menu process from Android lmkd low-memory kills when
+     * Protects the Aurora overlay/menu process from Android lmkd low-memory kills when
      * PUBG streams heavy ground assets on landing (Root mode). Throttled to once per 3s.
      */
     public static void protectProcessFromLmk(Context ctx) {
-        if (ctx == null || CryonexConfig.execMode != CryonexConfig.MODE_ROOT) return;
+        if (ctx == null || AppConfig.execMode != AppConfig.MODE_ROOT) return;
         long now = SystemClock.elapsedRealtime();
         long prev = LAST_OOM_GUARD_MS.get();
         if (now - prev < 3000L) return;
@@ -53,7 +53,7 @@ public final class RootShieldToolkit {
                 sb.append("; cmd appops set ").append(pkg).append(" RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 || true");
             }
             runSu(sb.toString());
-        }, "cx-oom-guard");
+        }, "hud-oom-guard");
         t.setDaemon(true);
         t.start();
     }
@@ -97,7 +97,7 @@ public final class RootShieldToolkit {
             try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
                 String line;
                 while ((line = br.readLine()) != null) {
-                    if (listener != null && line.startsWith("CX_STEP|")) {
+                    if (listener != null && line.startsWith("SG_STEP|")) {
                         String rest = line.substring(8);
                         int bar = rest.indexOf('|');
                         if (bar > 0) {
@@ -125,16 +125,16 @@ public final class RootShieldToolkit {
     }
 
     /**
-     * Migrates legacy /data/local/tmp/cryonex_offsets.cfg into app-private filesDir (0600, app UID)
-     * when filesDir/cryonex_offsets.cfg does not exist yet, and removes the legacy /data/local/tmp copy.
+     * Migrates legacy /data/local/tmp/offsets.cfg into app-private filesDir (0600, app UID)
+     * when filesDir/offsets.cfg does not exist yet, and removes the legacy /data/local/tmp copy.
      */
     public static void migrateLegacyOffsetsCfg(Context ctx) {
         if (ctx == null) return;
-        final String dstPath = new java.io.File(ctx.getFilesDir(), "cryonex_offsets.cfg").getAbsolutePath();
+        final String dstPath = new java.io.File(ctx.getFilesDir(), "offsets.cfg").getAbsolutePath();
         final String safeDst = dstPath.replace("'", "'\"'\"'");
         final int uid = android.os.Process.myUid();
         String script =
-                "SRC='/data/local/tmp/cryonex_offsets.cfg'; " +
+                "SRC='/data/local/tmp/offsets.cfg'; " +
                 "DST='" + safeDst + "'; " +
                 "if [ -s \"$SRC\" ]; then " +
                 "  if [ ! -s \"$DST\" ]; then " +
@@ -154,7 +154,7 @@ public final class RootShieldToolkit {
 
     /**
      * Migrates legacy offsets config (if context is available), migrates legacy guest backups
-     * into /data/adb/.cx_gbak_<pkg> (0700) when /data/adb exists, and cleans stale temp files.
+     * into /data/adb/.gbak_<pkg> (0700) when /data/adb exists, and cleans stale temp files.
      */
     public static String cleanTempArtifacts(Context ctx) {
         if (ctx != null) {
@@ -167,15 +167,15 @@ public final class RootShieldToolkit {
 
     /**
      * Cleans stale diagnostic and legacy temp files in /data/local/tmp, migrating any
-     * legacy guest backups into /data/adb/.cx_gbak_<pkg> (0700) when /data/adb exists.
+     * legacy guest backups into /data/adb/.gbak_<pkg> (0700) when /data/adb exists.
      */
     public static String cleanTempArtifacts() {
         String script =
                 "if [ -d /data/adb ]; then " +
-                "  for d in /data/local/tmp/cryonex_guest_bak_*; do " +
+                "  for d in /data/local/tmp/aurora_guest_bak_*; do " +
                 "    if [ -d \"$d\" ]; then " +
-                "      bname=\"${d##*/}\"; pkg=\"${bname#cryonex_guest_bak_}\"; [ -n \"$pkg\" ] || continue; " +
-                "      dst=\"/data/adb/.cx_gbak_$pkg\"; " +
+                "      bname=\"${d##*/}\"; pkg=\"${bname#aurora_guest_bak_}\"; [ -n \"$pkg\" ] || continue; " +
+                "      dst=\"/data/adb/.gbak_$pkg\"; " +
                 "      if [ ! -s \"$dst/device_id.xml\" ]; then " +
                 "        rm -rf \"$dst\" 2>/dev/null || true; " +
                 "        if mv -f \"$d\" \"$dst\" 2>/dev/null || { cp -rf \"$d\" \"$dst\" 2>/dev/null && rm -rf \"$d\" 2>/dev/null; }; then " +
@@ -188,8 +188,8 @@ public final class RootShieldToolkit {
                 "    elif [ -f \"$d\" ]; then " +
                 "      case \"$d\" in " +
                 "        *.xml) " +
-                "          bname=\"${d##*/}\"; bname=\"${bname%.xml}\"; pkg=\"${bname#cryonex_guest_bak_}\"; [ -n \"$pkg\" ] || continue; " +
-                "          dst=\"/data/adb/.cx_gbak_$pkg\"; lid=\"/data/local/tmp/cryonex_loginid_bak_${pkg}.txt\"; " +
+                "          bname=\"${d##*/}\"; bname=\"${bname%.xml}\"; pkg=\"${bname#aurora_guest_bak_}\"; [ -n \"$pkg\" ] || continue; " +
+                "          dst=\"/data/adb/.gbak_$pkg\"; lid=\"/data/local/tmp/aurora_loginid_bak_${pkg}.txt\"; " +
                 "          if [ ! -s \"$dst/device_id.xml\" ]; then " +
                 "            mkdir -p \"$dst/shared_prefs\" \"$dst/databases\" 2>/dev/null || true; " +
                 "            if mv -f \"$d\" \"$dst/device_id.xml\" 2>/dev/null || { cp -f \"$d\" \"$dst/device_id.xml\" 2>/dev/null && rm -f \"$d\" 2>/dev/null; }; then " +
@@ -204,13 +204,13 @@ public final class RootShieldToolkit {
                 "    fi; " +
                 "  done; " +
                 "fi; " +
-                "rm -f /data/local/tmp/*.log /data/local/tmp/*.tmp /data/local/tmp/sock64 /data/local/tmp/sock " +
-                "/data/local/tmp/svc_* /data/local/tmp/libcx_shield.so /data/local/tmp/cryonex_shield* " +
-                "/data/local/tmp/cryonex_offsets* /data/local/tmp/frida-server* /data/local/tmp/re.frida.server* " +
+                "rm -f /data/local/tmp/*.log /data/local/tmp/*.tmp /data/local/tmp/hudrun_old /data/local/tmp/sock " +
+                "/data/local/tmp/run_* /data/local/tmp/libhud_shield.so /data/local/tmp/aurora_shield* " +
+                "/data/local/tmp/aurora_offsets* /data/local/tmp/frida-server* /data/local/tmp/re.frida.server* " +
                 "/data/local/tmp/MobileDumper* /data/local/tmp/module_*.apk /data/local/tmp/eplus-*.apk 2>/dev/null; " +
-                "echo CX_TMP_OK";
+                "echo SG_TMP_OK";
         String out = runSu(script);
-        return out.contains("CX_TMP_OK")
+        return out.contains("SG_TMP_OK")
                 ? "Cleaned stale diagnostic tools & temp files in /data/local/tmp"
                 : "Temp cleanup requires root access.";
     }
@@ -248,11 +248,9 @@ public final class RootShieldToolkit {
                 "rm -rf \"$DATA_DIR/files/tss_tmp/\"* \"$DATA_DIR/files/ano_tmp/\"* " +
                 "\"$DATA_DIR/cache/bugly\"* \"$DATA_DIR/cache/crash\"* 2>/dev/null || true; " +
                 "done; " +
-                "rm -f /data/media/0/Cryonex_log.txt /data/media/0/Cryonex_classes.txt " +
-                "/storage/emulated/0/Cryonex_log.txt /storage/emulated/0/Cryonex_classes.txt 2>/dev/null; " +
-                "echo CX_CLEAN_OK";
+                "echo SG_CLEAN_OK";
         String out = runSu(script);
-        return out.contains("CX_CLEAN_OK")
+        return out.contains("SG_CLEAN_OK")
                 ? ("Cleaned local logs & crash caches for " + safe)
                 : "Log cleanup requires root access.";
     }
@@ -262,20 +260,20 @@ public final class RootShieldToolkit {
      * or if dynamic offsets were already scanned and cached for its package.
      */
     public static boolean hasOffsetsForGame(Context ctx, int gameId) {
-        if (gameId == CryonexConfig.GAME_GLOBAL || gameId == CryonexConfig.GAME_FLASH) {
+        if (gameId == AppConfig.GAME_GLOBAL || gameId == AppConfig.GAME_FLASH) {
             return true;
         }
         if (ctx == null) return false;
         String pkg = VirtualSpaceManager.resolveInstalledPackage(ctx, gameId);
-        if (pkg == null || pkg.isEmpty()) pkg = CryonexConfig.getGamePackage(gameId);
-        boolean cached = ctx.getSharedPreferences("cryonex_prefs", Context.MODE_PRIVATE)
+        if (pkg == null || pkg.isEmpty()) pkg = AppConfig.getGamePackage(gameId);
+        boolean cached = ctx.getSharedPreferences("ui_prefs", Context.MODE_PRIVATE)
                 .getBoolean("offsets_scanned_" + pkg, false);
         if (cached) return true;
-        // Check app-private filesDir/cryonex_offsets.cfg first, then legacy /data/local/tmp fallback
+        // Check app-private filesDir/offsets.cfg first, then legacy /data/local/tmp fallback
         String needle = "pkg=" + pkg + "|";
         java.io.File[] candidates = new java.io.File[]{
-                new java.io.File(ctx.getFilesDir(), "cryonex_offsets.cfg"),
-                new java.io.File("/data/local/tmp/cryonex_offsets.cfg")
+                new java.io.File(ctx.getFilesDir(), "offsets.cfg"),
+                new java.io.File("/data/local/tmp/offsets.cfg")
         };
         for (java.io.File cfg : candidates) {
             if (cfg.exists() && cfg.canRead()) {
@@ -291,7 +289,7 @@ public final class RootShieldToolkit {
     }
 
     /**
-     * Turns off Cryonex Shield (flushes kernel iptables + hosts sinkhole) and
+     * Turns off Aurora Shield (flushes kernel iptables + hosts sinkhole) and
      * auto-cleans local game logs + temp artifacts when the app stops or closes.
      */
     public static void shutdownShieldAndCleanLogs(Context ctx, boolean waitBriefly) {
@@ -302,13 +300,13 @@ public final class RootShieldToolkit {
             return;
         }
         final Context appCtx = ctx.getApplicationContext();
-        final String pkg = VirtualSpaceManager.resolveInstalledPackage(appCtx, CryonexConfig.gameVersion);
+        final String pkg = VirtualSpaceManager.resolveInstalledPackage(appCtx, AppConfig.gameVersion);
 
-        CryonexConfig.firewallEnabled = false;
-        CryonexConfig.packetShieldEnabled = false;
-        CryonexConfig.save(appCtx);
+        AppConfig.firewallEnabled = false;
+        AppConfig.packetShieldEnabled = false;
+        AppConfig.save(appCtx);
         try {
-            appCtx.getSharedPreferences("cryonex_prefs", Context.MODE_PRIVATE)
+            appCtx.getSharedPreferences("ui_prefs", Context.MODE_PRIVATE)
                     .edit().putBoolean("overlayShouldRun", false).apply();
         } catch (Throwable ignored) {}
 
@@ -325,7 +323,7 @@ public final class RootShieldToolkit {
             try {
                 cleanTempArtifacts();
             } catch (Throwable ignored) {}
-        }, "cx-shield-shutdown");
+        }, "hud-shield-shutdown");
         t.start();
         if (waitBriefly) {
             try {
@@ -460,15 +458,15 @@ public final class RootShieldToolkit {
                 "echo ADB=$(settings get global adb_enabled 2>/dev/null || echo unknown); " +
                 "echo PDNS=$(settings get global private_dns_mode 2>/dev/null || echo off); " +
                 "echo IPTVER=$(iptables --version 2>/dev/null | head -n 1); " +
-                "echo IPT=$(iptables -L CRYONEX_FW -n 2>/dev/null | grep -E -c '^Chain CRYONEX_FW'); " +
-                "echo IPT6=$(ip6tables -L CRYONEX_FW -n 2>/dev/null | grep -E -c '^Chain CRYONEX_FW'); " +
-                "echo NATDNS=$(iptables -t nat -L OUTPUT -n 2>/dev/null | grep -E -c 'CRYONEX_DNS'); " +
-                "echo HOSTSSINK=$(grep -Fq '# CRYONEX_SHIELD_BEGIN' /system/etc/hosts /data/adb/modules/cryonex_hosts/system/etc/hosts /data/adb/modules/hosts/system/etc/hosts 2>/dev/null && echo 1 || echo 0); " +
+                "echo IPT=$(iptables -L NET_FW -n 2>/dev/null | grep -E -c '^Chain NET_FW'); " +
+                "echo IPT6=$(ip6tables -L NET_FW -n 2>/dev/null | grep -E -c '^Chain NET_FW'); " +
+                "echo NATDNS=$(iptables -t nat -L OUTPUT -n 2>/dev/null | grep -E -c 'NET_DNS'); " +
+                "echo HOSTSSINK=$(grep -Fq '# AURORA_SHIELD_BEGIN' /system/etc/hosts /data/adb/modules/hosts_guard/system/etc/hosts /data/adb/modules/hosts/system/etc/hosts 2>/dev/null && echo 1 || echo 0); " +
                 "echo XTS=$(iptables -m string --help >/dev/null 2>&1 && echo YES || echo NO); " +
                 "if [ -d /data/adb ]; then " +
-                "  echo TMPSTALE=$(ls -d /data/local/tmp/*.log /data/local/tmp/*.tmp /data/local/tmp/sock64 /data/local/tmp/sock /data/local/tmp/svc_* /data/local/tmp/libcx_shield.so /data/local/tmp/cryonex_shield* /data/local/tmp/cryonex_offsets* /data/local/tmp/cryonex_guest_bak* /data/local/tmp/cryonex_loginid_bak* /data/local/tmp/frida-server* /data/local/tmp/re.frida.server* /data/local/tmp/MobileDumper* /data/local/tmp/module_*.apk /data/local/tmp/eplus-*.apk 2>/dev/null | wc -l); " +
+                "  echo TMPSTALE=$(ls -d /data/local/tmp/*.log /data/local/tmp/*.tmp /data/local/tmp/hudrun_old /data/local/tmp/sock /data/local/tmp/run_* /data/local/tmp/libhud_shield.so /data/local/tmp/aurora_shield* /data/local/tmp/aurora_offsets* /data/local/tmp/aurora_guest_bak* /data/local/tmp/aurora_loginid_bak* /data/local/tmp/frida-server* /data/local/tmp/re.frida.server* /data/local/tmp/MobileDumper* /data/local/tmp/module_*.apk /data/local/tmp/eplus-*.apk 2>/dev/null | wc -l); " +
                 "else " +
-                "  echo TMPSTALE=$(ls -d /data/local/tmp/*.log /data/local/tmp/*.tmp /data/local/tmp/sock64 /data/local/tmp/sock /data/local/tmp/svc_* /data/local/tmp/libcx_shield.so /data/local/tmp/cryonex_shield* /data/local/tmp/cryonex_offsets* /data/local/tmp/frida-server* /data/local/tmp/re.frida.server* /data/local/tmp/MobileDumper* /data/local/tmp/module_*.apk /data/local/tmp/eplus-*.apk 2>/dev/null | wc -l); " +
+                "  echo TMPSTALE=$(ls -d /data/local/tmp/*.log /data/local/tmp/*.tmp /data/local/tmp/hudrun_old /data/local/tmp/sock /data/local/tmp/run_* /data/local/tmp/libhud_shield.so /data/local/tmp/aurora_shield* /data/local/tmp/aurora_offsets* /data/local/tmp/frida-server* /data/local/tmp/re.frida.server* /data/local/tmp/MobileDumper* /data/local/tmp/module_*.apk /data/local/tmp/eplus-*.apk 2>/dev/null | wc -l); " +
                 "fi; " +
                 "if command -v magisk >/dev/null 2>&1; then " +
                 "  DENY=$(magisk --denylist ls 2>/dev/null | grep -F -c " + safe + "); " +
@@ -479,19 +477,19 @@ public final class RootShieldToolkit {
                 "  echo ROOT_TYPE=KSU:${SUSFS:-NONE}:$ALLOW; " +
                 "else echo ROOT_TYPE=OTHER; fi; " +
                 "HMA_STAT=$(grep -q '\"workMode\"' /data/misc/hide_my_applist_*/status.json 2>/dev/null && echo 1 || echo 0); " +
-                "HMA_CFG=$(grep -Fq com.cryonex.app /data/misc/hide_my_applist_*/config.json 2>/dev/null && echo 1 || echo 0); " +
+                "HMA_CFG=$(grep -Fq com.aurora.hud /data/misc/hide_my_applist_*/config.json 2>/dev/null && echo 1 || echo 0); " +
                 "HMA_MOD=$(ls -d /data/adb/modules/hma* 2>/dev/null | head -n 1); " +
                 "HMA_DIS=$([ -n \"$HMA_MOD\" ] && [ -f \"$HMA_MOD/disable\" ] && echo 1 || echo 0); " +
                 "echo HMA=${HMA_STAT}:${HMA_CFG}:${HMA_DIS}; " +
                 "echo DBG=$(getprop ro.debuggable 2>/dev/null || echo 0); " +
                 "echo WRAP=$(getprop wrap." + safe + " 2>/dev/null); " +
-                "echo ACE10012=$(iptables -L CRYONEX_FW -n 2>/dev/null | grep -F -c '150.109.0.38'); " +
+                "echo ACE10012=$(iptables -L NET_FW -n 2>/dev/null | grep -F -c '150.109.0.38'); " +
                 "ANO_CNT=0; for D in \"/data/user/0/" + safe + "\" \"/data/data/" + safe + "\"; do " +
                 "if [ -d \"$D/files/ano_tmp\" ]; then ANO_CNT=$((ANO_CNT + $(ls -A \"$D/files/ano_tmp\" 2>/dev/null | wc -l))); fi; done; " +
                 "echo ANOTMP=$ANO_CNT; " +
                 // Ghost probe: the running daemon's exe link is the one field that proves the image is
                 // memory-backed. A kill -0 probe instead of -e, because a memfd target never resolves.
-                "GHOSTPID=$(cat '" + ctx.getFilesDir().getAbsolutePath() + "/daemon.pid' 2>/dev/null); " +
+                "GHOSTPID=$(cat '" + ctx.getFilesDir().getAbsolutePath() + "/run.pid' 2>/dev/null); " +
                 "if [ -n \"$GHOSTPID\" ] && kill -0 \"$GHOSTPID\" 2>/dev/null; then " +
                 "echo GHOSTEXE=$(readlink /proc/$GHOSTPID/exe 2>/dev/null); " +
                 "else echo GHOSTEXE=NONE; fi; ";
@@ -545,7 +543,7 @@ public final class RootShieldToolkit {
         if (hmaRunning && !hmaDisabled && hmaAppIsolated) {
             rows.add(new HealthRow("Package Visibility (HMA)", "ISOLATED", 1));
         } else if (hmaRunning && !hmaDisabled) {
-            rows.add(new HealthRow("Package Visibility (HMA)", "ADD CRYONEX TO HMA", 2));
+            rows.add(new HealthRow("Package Visibility (HMA)", "ADD AURORA TO HMA", 2));
         } else {
             rows.add(new HealthRow("Package Visibility (HMA)", hmaDisabled ? "DISABLED" : "NOT INSTALLED", 2));
         }
@@ -578,7 +576,7 @@ public final class RootShieldToolkit {
         rows.add(new HealthRow("Root Shield Isolation", wrapDirty ? "WRAP SET (WARN)" : "EXTERNAL-ONLY (SAFE)", wrapDirty ? 2 : 1));
         // Ghost image: memfd = the daemon's own executable never had a surviving filesystem origin.
         boolean ghostImg = ghostExe.contains("memfd:");
-        boolean ghostDisk = ghostExe.contains("/svc_") || ghostExe.contains("/files/");
+        boolean ghostDisk = ghostExe.contains("/run_") || ghostExe.contains("/files/");
         rows.add(new HealthRow("Ghost Image (no disk origin)",
                 ghostImg ? "MEMFD (STEADY)" : (ghostDisk ? "DISK IMAGE (RELAUNCH)" : "NOT RUNNING"),
                 ghostImg ? 1 : (ghostDisk ? 2 : 0)));
@@ -606,10 +604,10 @@ public final class RootShieldToolkit {
             dnsLabel = "STANDBY";
             dnsState = iptOk ? 2 : 0;
         }
-        rows.add(new HealthRow("Local DNS Filter (nat:15353)", dnsLabel, dnsState));
+        rows.add(new HealthRow("Local DNS Filter (nat:" + RootDnsProxy.LISTEN_PORT + ")", dnsLabel, dnsState));
         rows.add(new HealthRow("Capture Privacy (FLAG_SECURE)",
-                CryonexConfig.hideFromCapture ? "ON" : "OFF",
-                CryonexConfig.hideFromCapture ? 1 : 2));
+                AppConfig.hideFromCapture ? "ON" : "OFF",
+                AppConfig.hideFromCapture ? 1 : 2));
         return rows;
     }
 
@@ -697,19 +695,20 @@ public final class RootShieldToolkit {
         String safe = sanitizePkg(pkg);
         if (safe.isEmpty()) return false;
         String out = runSu(
-                "if [ -s '/data/adb/.cx_gbak_" + safe + "/device_id.xml' ] || " +
-                "[ -s '/data/local/tmp/cryonex_guest_bak_" + safe + "/device_id.xml' ] || " +
-                "[ -s '/data/local/tmp/cryonex_guest_bak_" + safe + ".xml' ]; then echo YES; else echo NO; fi");
+                "if [ -s '/data/adb/.gbak_" + safe + "/device_id.xml' ] || " +
+                "[ -s '/data/local/tmp/aurora_guest_bak_" + safe + "/device_id.xml' ] || " +
+                "[ -s '/data/local/tmp/aurora_guest_bak_" + safe + ".xml' ]; then echo YES; else echo NO; fi");
         return out.contains("YES");
     }
 
     /**
      * Resets the PUBG Mobile guest session for the selected package without deleting OBB/Paks:
-     * force-stops all game processes, auto-enables/auto-scopes Cryonex's Xposed hook via
+     * force-stops all game processes, auto-enables/auto-scopes Aurora's Xposed hook via
      * /data/adb/lspd/cli (Vector/LSPosed) when available, snapshots the previous guest identity,
-     * clears SDK/login caches, applies a fresh SSAID via .cx_ssaid (instant, zero reboot) or
-     * falls back to /data/system/users/0/settings_ssaid.xml rotation (reboot required), and writes
-     * a fresh 5-field device_id.xml owned by the target app UID with SELinux context restored.
+     * clears SDK/login caches, applies a fresh SSAID via .hud_ssaid (instant, zero reboot) or
+     * removes /data/system/users/0/settings_ssaid.xml for regeneration on boot, snapshots and
+     * restores the installed arm64 libs around the reset launch cycle, and writes a fresh
+     * device_id.xml owned by the target app UID with SELinux context restored.
      */
     public static GuestResetResult resetGuestAccount(String pkg) {
         return resetGuestAccount(pkg, null);
@@ -725,17 +724,17 @@ public final class RootShieldToolkit {
         final String newInstall = randomHex(16);
         final String newUuid = UUID.randomUUID().toString().toLowerCase(Locale.US);
         final String newSsaid = randomHex(16);
-        final String newUgId = sha256Hex(newSsaid + ":cx_xid", randomHex(64));
+        final String newUgId = sha256Hex(newSsaid + ":hud_xid", randomHex(64));
         final String newDeviceTag = randomHex(32);
         final String newGameDeviceId = newSsaid;
 
         StringBuilder script = new StringBuilder();
-        script.append("echo 'CX_STEP|8|Preparing environment...'; ");
+        script.append("echo 'SG_STEP|8|Preparing environment...'; ");
         script.append("PKG='").append(safe).append("'; ");
-        script.append("if [ -d /data/adb ]; then BAK_DIR=\"/data/adb/.cx_gbak_$PKG\"; ")
-              .append("else BAK_DIR=\"/data/local/tmp/cryonex_guest_bak_$PKG\"; fi; ");
+        script.append("if [ -d /data/adb ]; then BAK_DIR=\"/data/adb/.gbak_$PKG\"; ")
+              .append("else BAK_DIR=\"/data/local/tmp/aurora_guest_bak_$PKG\"; fi; ");
         script.append("DATA_DIR=\"/data/user/0/$PKG\"; [ -d \"$DATA_DIR\" ] || DATA_DIR=\"/data/data/$PKG\"; ");
-        script.append("if [ ! -d \"$DATA_DIR\" ]; then echo CX_GUEST_ERR_NODIR; exit 0; fi; ");
+        script.append("if [ ! -d \"$DATA_DIR\" ]; then echo SG_GUEST_ERR_NODIR; exit 0; fi; ");
         script.append("am force-stop \"$PKG\" >/dev/null 2>&1 || true; ");
         script.append("pkill -f \"^$PKG\" >/dev/null 2>&1 || true; ");
         script.append("sleep 0.3 2>/dev/null || sleep 1; ");
@@ -750,28 +749,28 @@ public final class RootShieldToolkit {
         script.append("fi; done; ");
         script.append("if [ -d /data/adb/lspd ]; then XP_INSTALLED=1; fi; ");
         script.append("if [ -x /data/adb/lspd/cli ]; then ");
-        script.append("CLI_ERR=$(/data/adb/lspd/cli modules enable com.cryonex.app 2>&1 || true); ");
+        script.append("CLI_ERR=$(/data/adb/lspd/cli modules enable com.aurora.hud 2>&1 || true); ");
         script.append("if echo \"$CLI_ERR\" | grep -Eiq 'Connection refused|Socket Failure|No such file'; then XP_CLI_DOWN=1; else ");
-        script.append("/data/adb/lspd/cli scope add com.cryonex.app \"$PKG/0\" >/dev/null 2>&1 || true; ");
+        script.append("/data/adb/lspd/cli scope add com.aurora.hud \"$PKG/0\" >/dev/null 2>&1 || true; ");
         script.append("MOD_OUT=$(/data/adb/lspd/cli --json modules ls 2>/dev/null | tr -d ' \\n\\r\\t'); ");
-        script.append("if echo \"$MOD_OUT\" | grep -Fq 'com.cryonex.app' && ")
+        script.append("if echo \"$MOD_OUT\" | grep -Fq 'com.aurora.hud' && ")
               .append("echo \"$MOD_OUT\" | grep -Eiq '\"STATUS\":\"enabled\"|\"enabled\":true' && ")
-              .append("/data/adb/lspd/cli scope ls com.cryonex.app 2>/dev/null | grep -Fq \"$PKG\"; then XP_ACTIVE=1; fi; ");
+              .append("/data/adb/lspd/cli scope ls com.aurora.hud 2>/dev/null | grep -Fq \"$PKG\"; then XP_ACTIVE=1; fi; ");
         script.append("fi; fi; ");
         // Standard LSPosed SQLite fallback when /data/adb/lspd/cli is absent or daemon is stopped
         script.append("if [ \"$XP_ACTIVE\" -eq 0 ] && [ -f /data/adb/lspd/config/modules_config.db ]; then ");
         script.append("SQLBIN=''; for SB in sqlite3 /system/bin/sqlite3 /system/xbin/sqlite3 /data/adb/ksu/bin/sqlite3 /data/adb/ap/bin/sqlite3 /data/adb/magisk/sqlite3; do ");
         script.append("if command -v \"$SB\" >/dev/null 2>&1 || [ -x \"$SB\" ]; then SQLBIN=\"$SB\"; break; fi; done; ");
         script.append("if [ -n \"$SQLBIN\" ]; then ");
-        script.append("\"$SQLBIN\" /data/adb/lspd/config/modules_config.db \"UPDATE modules SET enabled=1 WHERE module_pkg_name='com.cryonex.app';\" >/dev/null 2>&1 || true; ");
-        script.append("MID=$(\"$SQLBIN\" /data/adb/lspd/config/modules_config.db \"SELECT mid FROM modules WHERE module_pkg_name='com.cryonex.app' LIMIT 1;\" 2>/dev/null); ");
+        script.append("\"$SQLBIN\" /data/adb/lspd/config/modules_config.db \"UPDATE modules SET enabled=1 WHERE module_pkg_name='com.aurora.hud';\" >/dev/null 2>&1 || true; ");
+        script.append("MID=$(\"$SQLBIN\" /data/adb/lspd/config/modules_config.db \"SELECT mid FROM modules WHERE module_pkg_name='com.aurora.hud' LIMIT 1;\" 2>/dev/null); ");
         script.append("if [ -n \"$MID\" ]; then \"$SQLBIN\" /data/adb/lspd/config/modules_config.db \"INSERT OR IGNORE INTO scope (mid, app_pkg_name, user_id) VALUES ($MID, '$PKG', 0);\" >/dev/null 2>&1 && XP_DB_SCOPED=1; fi; ");
         script.append("fi; ");
         script.append("fi; ");
-        script.append("if [ \"$XP_ACTIVE\" -eq 0 ] && [ \"$XP_AUTO_ENABLED\" -eq 0 ] && [ \"$XP_CLI_DOWN\" -eq 0 ] && [ -f \"$DATA_DIR/cache/.cx_xp_ready\" ]; then XP_ACTIVE=1; fi; ");
+        script.append("if [ \"$XP_ACTIVE\" -eq 0 ] && [ \"$XP_AUTO_ENABLED\" -eq 0 ] && [ \"$XP_CLI_DOWN\" -eq 0 ] && [ -f \"$DATA_DIR/cache/.hud_xp_ready\" ]; then XP_ACTIVE=1; fi; ");
 
         // Snapshot previous guest session (reverse path)
-        script.append("echo 'CX_STEP|18|Saving guest snapshot...'; ");
+        script.append("echo 'SG_STEP|18|Saving guest snapshot...'; ");
         script.append("SSAID_FILE='/data/system/users/0/settings_ssaid.xml'; ");
         script.append("HAD_BAK=0; ");
         script.append("if [ -s \"$DATA_DIR/shared_prefs/device_id.xml\" ]; then ");
@@ -786,20 +785,53 @@ public final class RootShieldToolkit {
         script.append("elif [ -s \"/storage/emulated/0/Android/data/$PKG/files/login-identifier.txt\" ]; then cp -f \"/storage/emulated/0/Android/data/$PKG/files/login-identifier.txt\" \"$BAK_DIR/login-identifier.txt\" 2>/dev/null || true; fi; ");
         script.append("chmod 700 \"$BAK_DIR\" \"$BAK_DIR/shared_prefs\" \"$BAK_DIR/databases\" 2>/dev/null || true; ");
         script.append("for f in \"$BAK_DIR/device_id.xml\" \"$BAK_DIR/login-identifier.txt\" \"$BAK_DIR/shared_prefs/\"* \"$BAK_DIR/databases/\"*; do [ -f \"$f\" ] && chmod 600 \"$f\" 2>/dev/null || true; done; ");
-        script.append("if [ -d /data/adb ] && [ \"$HAD_BAK\" -eq 1 ]; then rm -rf \"/data/local/tmp/cryonex_guest_bak_$PKG\" \"/data/local/tmp/cryonex_guest_bak_$PKG.xml\" \"/data/local/tmp/cryonex_loginid_bak_$PKG.txt\" 2>/dev/null || true; fi; ");
+        script.append("if [ -d /data/adb ] && [ \"$HAD_BAK\" -eq 1 ]; then rm -rf \"/data/local/tmp/aurora_guest_bak_$PKG\" \"/data/local/tmp/aurora_guest_bak_$PKG.xml\" \"/data/local/tmp/aurora_loginid_bak_$PKG.txt\" 2>/dev/null || true; fi; ");
         script.append("fi; ");
+
+        // GuestResetSH sequence: snapshot the installed arm64 libs, remove them during the reset
+        // launch cycle, then restore them before exit. The EXIT trap restores libs/timezone on failure.
+        script.append("echo 'SG_STEP|24|Backing up game libraries...'; ");
+        script.append("mkdir -p \"$BAK_DIR\" 2>/dev/null || true; chmod 700 \"$BAK_DIR\" 2>/dev/null || true; ");
+        script.append("ORIG_TZ=$(getprop persist.sys.timezone 2>/dev/null); ");
+        script.append("LIB_DIR=$(find /data/app -type d -path \"*/$PKG-*/lib/arm64\" 2>/dev/null | head -n 1); ");
+        script.append("LIB_BAK=0; ");
+        script.append("if [ -n \"$LIB_DIR\" ] && [ -d \"$LIB_DIR\" ]; then ");
+        script.append("  rm -f \"$BAK_DIR/arm64.tar\" 2>/dev/null || true; ");
+        script.append("  if tar -cpf \"$BAK_DIR/arm64.tar\" -C \"$(dirname \"$LIB_DIR\")\" arm64 >/dev/null 2>&1 && [ -s \"$BAK_DIR/arm64.tar\" ]; then LIB_BAK=1; chmod 600 \"$BAK_DIR/arm64.tar\" 2>/dev/null || true; fi; ");
+        script.append("fi; ");
+        script.append("IPT_OUT=0; IPT_IN=0; ");
+        script.append("if [ \"$XP_ACTIVE\" -eq 0 ] && command -v iptables >/dev/null 2>&1; then ");
+        script.append("  if ! iptables -C OUTPUT -d cloud.vmp.onezapp.com -j REJECT >/dev/null 2>&1; then iptables -I OUTPUT -d cloud.vmp.onezapp.com -j REJECT >/dev/null 2>&1 && IPT_OUT=1 || true; fi; ");
+        script.append("  if ! iptables -C INPUT -s cloud.vmp.onezapp.com -j REJECT >/dev/null 2>&1; then iptables -I INPUT -s cloud.vmp.onezapp.com -j REJECT >/dev/null 2>&1 && IPT_IN=1 || true; fi; ");
+        script.append("fi; ");
+        script.append("restore_arm64_lib() { ");
+        script.append("  if [ \"$LIB_BAK\" -eq 1 ] && [ -s \"$BAK_DIR/arm64.tar\" ] && [ -n \"$LIB_DIR\" ]; then ");
+        script.append("    L_PARENT=$(dirname \"$LIB_DIR\"); mkdir -p \"$L_PARENT\" 2>/dev/null || true; ");
+        script.append("    rm -rf \"$LIB_DIR\" 2>/dev/null || true; ");
+        script.append("    tar -xpf \"$BAK_DIR/arm64.tar\" -C \"$L_PARENT\" >/dev/null 2>&1 || true; ");
+        script.append("    restorecon -R \"$LIB_DIR\" >/dev/null 2>&1 || true; ");
+        script.append("  fi; ");
+        script.append("}; ");
+        script.append("restore_tz() { if [ -n \"$ORIG_TZ\" ]; then setprop persist.sys.timezone \"$ORIG_TZ\" >/dev/null 2>&1 || true; fi; }; ");
+        script.append("restore_ipt() { ");
+        script.append("  if [ \"$IPT_OUT\" -eq 1 ]; then iptables -D OUTPUT -d cloud.vmp.onezapp.com -j REJECT >/dev/null 2>&1 || true; fi; ");
+        script.append("  if [ \"$IPT_IN\" -eq 1 ]; then iptables -D INPUT -s cloud.vmp.onezapp.com -j REJECT >/dev/null 2>&1 || true; fi; ");
+        script.append("}; ");
+        script.append("trap 'restore_arm64_lib; restore_tz; restore_ipt' EXIT; ");
+        script.append("if [ -n \"$ORIG_TZ\" ]; then setprop persist.sys.timezone Asia/Hong_Kong >/dev/null 2>&1 || true; fi; ");
 
         // Clear all SDK SharedPreferences, SQLite DBs, no_backup, caches, CrashSight/WebView, internal files/ (incl. dotfiles),
         // and external TGPA/, Intermediate/, SaveGames/*, MMKV/*, LightData/*, Gamelet/*, Pandora/*, file_cnf/* while preserving Paks/, Config/, and obb/
-        script.append("echo 'CX_STEP|32|Clearing SDK & session caches...'; ");
-        script.append("rm -f \"$DATA_DIR/shared_prefs/\"*.xml \"$DATA_DIR/shared_prefs/.cx_ssaid\" \"/data/user_de/0/$PKG/shared_prefs/\"*.xml 2>/dev/null || true; ");
-        script.append("rm -rf \"$DATA_DIR/databases/\"* \"$DATA_DIR/no_backup/\"* 2>/dev/null || true; ");
+        script.append("echo 'SG_STEP|32|Clearing SDK & session caches...'; ");
+        script.append("rm -rf \"$DATA_DIR/shared_prefs\" \"/data/user_de/0/$PKG/shared_prefs\" 2>/dev/null || true; ");
+        script.append("mkdir -p \"$DATA_DIR/shared_prefs\" 2>/dev/null || true; ");
+        script.append("rm -rf \"$DATA_DIR/databases\" \"$DATA_DIR/no_backup\" 2>/dev/null || true; ");
         script.append("rm -rf \"$DATA_DIR/cache/\"* \"$DATA_DIR/code_cache/\"* ")
               .append("\"$DATA_DIR/app_bugly/\"* \"$DATA_DIR/app_crashSight/\"* \"$DATA_DIR/app_crashrecord/\"* ")
               .append("\"$DATA_DIR/app_flutter/\"* ")
               .append("\"$DATA_DIR/app_webview/\"* \"$DATA_DIR/app_webview_\"*/* ")
               .append("2>/dev/null || true; ");
-        script.append("rm -rf \"$DATA_DIR/files/\"* \"$DATA_DIR/files/\".[!.]* \"$DATA_DIR/files/\"..?* 2>/dev/null || true; ");
+        script.append("rm -rf \"$DATA_DIR/files\" 2>/dev/null || true; ");
 
         script.append("for EXT_DIR in \"/data/media/0/Android/data/$PKG\" \"/storage/emulated/0/Android/data/$PKG\"; do ")
               .append("[ -d \"$EXT_DIR\" ] || continue; ")
@@ -812,9 +844,12 @@ public final class RootShieldToolkit {
               .append("\"$EXT_DIR/files/TGPA\" ")
               .append("\"$EXT_DIR/files/iMSDK\" ")
               .append("\"$EXT_DIR/files/conch\" ")
+              .append("\"$EXT_DIR/files/ProgramBinaryCache\" ")
               .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/Intermediate\" ")
               .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Intermediate\" ")
               .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/TGPA\" ")
+              .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/ODPakData.txt\" ")
+              .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/loginInfoFile.json\" ")
               .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/\"* ")
               .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/\".[!.]* ")
               .append("\"$EXT_DIR/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/\"..?* ")
@@ -831,63 +866,32 @@ public final class RootShieldToolkit {
               .append("done; ");
         script.append("rm -rf \"/data/media/0/.backups/$PKG\" \"/storage/emulated/0/.backups/$PKG\" 2>/dev/null || true; ");
 
-        // SSAID rotation: Vector/LSPosed .cx_ssaid (instant, zero reboot) -> settings_ssaid.xml fallback (reboot required)
-        // Note: Android 8+ derives SSAID deterministically via HMAC-SHA256(userKey, pkg + signingCert),
-        // so pm uninstall + reinstall preserves the exact same SSAID and is intentionally omitted.
+        // SSAID rotation: Vector/LSPosed .hud_ssaid (instant, zero reboot) -> delete settings_ssaid.xml
+        // so Android regenerates it on boot. pm uninstall + reinstall is intentionally omitted because
+        // Android 8+ derives SSAID deterministically from userKey + package + signing certificate.
         script.append("SSAID_OK=0; SSAID_MODE='NONE'; ");
         script.append("if [ \"$XP_ACTIVE\" -eq 1 ] || [ \"$XP_INSTALLED\" -eq 1 ]; then ");
-        script.append("echo 'CX_STEP|70|Applying virtual device profile...'; ");
+        script.append("echo 'SG_STEP|70|Applying virtual device profile...'; ");
         script.append("mkdir -p \"$DATA_DIR/shared_prefs\" 2>/dev/null || true; ");
-        script.append("printf '%s\\n' '").append(newSsaid).append("' > \"$DATA_DIR/shared_prefs/.cx_ssaid\"; ");
-        script.append("if [ -n \"$UID_GID\" ]; then chown \"$UID_GID\" \"$DATA_DIR/shared_prefs\" \"$DATA_DIR/shared_prefs/.cx_ssaid\" 2>/dev/null || true; fi; ");
+        script.append("printf '%s\\n' '").append(newSsaid).append("' > \"$DATA_DIR/shared_prefs/.hud_ssaid\"; ");
+        script.append("if [ -n \"$UID_GID\" ]; then chown \"$UID_GID\" \"$DATA_DIR/shared_prefs\" \"$DATA_DIR/shared_prefs/.hud_ssaid\" 2>/dev/null || true; fi; ");
         script.append("chmod 771 \"$DATA_DIR/shared_prefs\" 2>/dev/null || true; ");
-        script.append("chmod 600 \"$DATA_DIR/shared_prefs/.cx_ssaid\" 2>/dev/null || true; ");
+        script.append("chmod 600 \"$DATA_DIR/shared_prefs/.hud_ssaid\" 2>/dev/null || true; ");
         script.append("restorecon -RF \"$DATA_DIR/shared_prefs\" >/dev/null 2>&1 || true; ");
-        script.append("if [ \"$XP_ACTIVE\" -eq 1 ] && grep -Fq '").append(newSsaid).append("' \"$DATA_DIR/shared_prefs/.cx_ssaid\" 2>/dev/null; then SSAID_OK=1; SSAID_MODE='XPOSED'; fi; ");
+        script.append("if [ \"$XP_ACTIVE\" -eq 1 ] && grep -Fq '").append(newSsaid).append("' \"$DATA_DIR/shared_prefs/.hud_ssaid\" 2>/dev/null; then SSAID_OK=1; SSAID_MODE='XPOSED'; fi; ");
         script.append("fi; ");
 
-        // Fallback: rotate target package's 16-hex SSAID in /data/system/users/0/settings_ssaid.xml (requires reboot)
-        script.append("if [ \"$SSAID_OK\" -eq 0 ] && [ -s \"$SSAID_FILE\" ]; then ");
-        script.append("echo 'CX_STEP|70|Updating system device profile...'; ");
-        script.append("if [ -d \"$BAK_DIR\" ]; then cp -f \"$SSAID_FILE\" \"$BAK_DIR/settings_ssaid.xml\" 2>/dev/null && chmod 600 \"$BAK_DIR/settings_ssaid.xml\" 2>/dev/null || true; fi; ");
-        script.append("TMP_XML=\"/data/system/users/0/.cx_ssaid_in_$$.xml\"; ");
-        script.append("TMP_NEW=\"/data/system/users/0/.cx_ssaid_out_$$.xml\"; ");
-        script.append("TMP_BIN=\"/data/system/users/0/.cx_ssaid_bin_$$.xml\"; ");
-        script.append("IS_ABX=0; ");
-        script.append("if command -v abx2xml >/dev/null 2>&1 && command -v xml2abx >/dev/null 2>&1 && ")
-              .append("abx2xml \"$SSAID_FILE\" \"$TMP_XML\" >/dev/null 2>&1 && [ -s \"$TMP_XML\" ]; then ")
-              .append("IS_ABX=1; ")
-              .append("elif grep -q '<settings' \"$SSAID_FILE\" 2>/dev/null; then ")
-              .append("cp -f \"$SSAID_FILE\" \"$TMP_XML\" 2>/dev/null || true; fi; ");
-        script.append("if [ -s \"$TMP_XML\" ]; then ");
-        script.append("if awk -v pkg=\"$PKG\" -v nval='").append(newSsaid).append("' '")
-              .append("BEGIN { chg = 0 } ")
-              .append("{ n = split($0, p, \"<setting\"); out = p[1]; ")
-              .append("for (i = 2; i <= n; i++) { seg = \"<setting\" p[i]; ")
-              .append("if (index(seg, \"package=\\\"\" pkg \"\\\"\") > 0 || index(seg, \"name=\\\"\" pkg \"\\\"\") > 0) { ")
-              .append("if (match(seg, / value=\"[0-9a-fA-F]+\"/)) { sub(/ value=\"[0-9a-fA-F]+\"/, \" value=\\\"\" nval \"\\\"\", seg); chg = 1 } ")
-              .append("if (match(seg, / defaultValue=\"[0-9a-fA-F]+\"/)) { sub(/ defaultValue=\"[0-9a-fA-F]+\"/, \" defaultValue=\\\"\" nval \"\\\"\", seg) } ")
-              .append("} out = out seg } print out } END { if (!chg) exit 2 }' \"$TMP_XML\" > \"$TMP_NEW\" 2>/dev/null && [ -s \"$TMP_NEW\" ]; then ");
-        script.append("if [ \"$IS_ABX\" -eq 1 ]; then ");
-        script.append("if xml2abx \"$TMP_NEW\" \"$TMP_BIN\" >/dev/null 2>&1 && [ -s \"$TMP_BIN\" ] && ")
-              .append("abx2xml \"$TMP_BIN\" - 2>/dev/null | grep -Fq '").append(newSsaid).append("' && ")
-              .append("mv -f \"$TMP_BIN\" \"$SSAID_FILE\" 2>/dev/null; then SSAID_OK=1; SSAID_MODE='XML_REBOOT'; fi; ");
-        script.append("else ");
-        script.append("if grep -Fq '").append(newSsaid).append("' \"$TMP_NEW\" 2>/dev/null && ")
-              .append("grep -Fq '</settings>' \"$TMP_NEW\" 2>/dev/null && ")
-              .append("mv -f \"$TMP_NEW\" \"$SSAID_FILE\" 2>/dev/null; then SSAID_OK=1; SSAID_MODE='XML_REBOOT'; fi; ");
-        script.append("fi; ");
-        script.append("if [ \"$SSAID_OK\" -eq 1 ]; then ");
-        script.append("chown system:system \"$SSAID_FILE\" 2>/dev/null || chown 1000:1000 \"$SSAID_FILE\" 2>/dev/null || true; ");
-        script.append("chmod 600 \"$SSAID_FILE\" 2>/dev/null || true; ");
-        script.append("restorecon \"$SSAID_FILE\" >/dev/null 2>&1 || true; ");
-        script.append("fi; ");
-        script.append("fi; ");
-        script.append("fi; ");
-        script.append("rm -f \"$TMP_XML\" \"$TMP_NEW\" \"$TMP_BIN\" 2>/dev/null || true; ");
+        // Fallback from GuestResetSH: back up and remove settings_ssaid.xml. Android regenerates
+        // the SSAID on the next boot; the in-place ABX rewrite is unreliable on Android 10+.
+        script.append("if [ \"$SSAID_OK\" -eq 0 ] && [ -f \"$SSAID_FILE\" ]; then ");
+        script.append("echo 'SG_STEP|70|Resetting system device profile...'; ");
+        script.append("mkdir -p \"$BAK_DIR\" 2>/dev/null || true; ");
+        script.append("cp -f \"$SSAID_FILE\" \"$BAK_DIR/settings_ssaid.xml\" 2>/dev/null && chmod 600 \"$BAK_DIR/settings_ssaid.xml\" 2>/dev/null || true; ");
+        script.append("rm -f \"$SSAID_FILE\" 2>/dev/null || true; ");
+        script.append("if [ ! -e \"$SSAID_FILE\" ]; then SSAID_OK=1; SSAID_MODE='DELETE_REBOOT'; fi; ");
         script.append("fi; ");
 
-        script.append("echo 'CX_STEP|95|Writing fresh guest identity...'; ");
+        script.append("echo 'SG_STEP|95|Writing fresh guest identity...'; ");
         script.append("mkdir -p \"$DATA_DIR/shared_prefs\" 2>/dev/null || true; ");
         script.append("printf \"<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\\n<map>\\n")
               .append("    <string name=\\\"random\\\">%s</string>\\n")
@@ -914,11 +918,16 @@ public final class RootShieldToolkit {
         script.append("restorecon -RF \"$DATA_DIR/shared_prefs\" >/dev/null 2>&1 || true; ");
         script.append("if grep -Fq '").append(newUuid).append("' \"$DATA_DIR/shared_prefs/device_id.xml\" 2>/dev/null && ")
               .append("grep -Fq '").append(newUgId).append("' \"$DATA_DIR/shared_prefs/tgpa.xml\" 2>/dev/null; then ");
-        script.append("echo 'CX_STEP|100|Guest reset complete.'; ");
-        script.append("echo \"CX_GUEST_OK|BAK=$HAD_BAK|SSAID=$SSAID_OK|MODE=$SSAID_MODE|XPINST=$XP_INSTALLED|XPAUTO=$XP_AUTO_ENABLED|XPDB=$XP_DB_SCOPED|XPDOWN=$XP_CLI_DOWN\"; else echo CX_GUEST_ERR_WRITE; fi");
+        script.append("echo 'SG_STEP|97|Refreshing game session...'; ");
+        script.append("if [ \"$LIB_BAK\" -eq 1 ]; then rm -rf \"$LIB_DIR\" 2>/dev/null || true; fi; ");
+        script.append("for i in 1 2 3; do monkey -p \"$PKG\" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; sleep 2; am force-stop \"$PKG\" >/dev/null 2>&1 || true; done; ");
+        script.append("echo 'SG_STEP|99|Restoring game libraries...'; ");
+        script.append("restore_arm64_lib; restore_tz; restore_ipt; trap - 0 2>/dev/null || true; ");
+        script.append("echo 'SG_STEP|100|Guest reset complete.'; ");
+        script.append("echo \"SG_GUEST_OK|BAK=$HAD_BAK|SSAID=$SSAID_OK|MODE=$SSAID_MODE|XPINST=$XP_INSTALLED|XPAUTO=$XP_AUTO_ENABLED|XPDB=$XP_DB_SCOPED|XPDOWN=$XP_CLI_DOWN\"; else echo SG_GUEST_ERR_WRITE; fi");
 
         String out = runSu(script.toString(), listener);
-        if (out.contains("CX_GUEST_OK")) {
+        if (out.contains("SG_GUEST_OK")) {
             boolean hadBak = out.contains("BAK=1");
             boolean ssaidRotated = out.contains("SSAID=1");
             boolean isXposed = out.contains("MODE=XPOSED");
@@ -926,7 +935,8 @@ public final class RootShieldToolkit {
             boolean xpAutoEnabled = out.contains("XPAUTO=1");
             boolean xpDbScoped = out.contains("XPDB=1");
             boolean xpCliDown = out.contains("XPDOWN=1");
-            boolean offerReboot = xpAutoEnabled || xpCliDown;
+            boolean ssaidDeleted = out.contains("MODE=DELETE_REBOOT");
+            boolean offerReboot = !isXposed;
             boolean lsposedMissing = !xpInstalled;
             StringBuilder msg = new StringBuilder();
             msg.append("Guest session reset for ").append(safe).append(".\n\n")
@@ -936,23 +946,25 @@ public final class RootShieldToolkit {
                 msg.append("\n\nLSPosed / Vector auto-linked & instant ID rotation active — no reboot required. OBB, Paks & Config were preserved.");
             } else if (xpAutoEnabled || xpCliDown) {
                 msg.append("\n\nFresh TGPA XID & guest profile written.");
-                msg.append("\n\nIMPORTANT: LSPosed / Vector is installed on this device, but its service is not running yet (needs 1 reboot to activate). Tap REBOOT NOW once, then tap Reset Guest again for instant zero-reboot resets on both Global & FLASH.");
+                msg.append("\n\nIMPORTANT: LSPosed / Vector is installed on this device, but its service is not running yet. The system device profile was removed for regeneration. Tap REBOOT NOW once, then open PUBG and tap Guest.");
             } else if (lsposedMissing) {
-                msg.append("\n\nFresh TGPA XID & guest profile written. Keep Cryonex Shield ON before opening PUBG so TGPA does not restore your hardware XID.");
-                msg.append("\n\nRECOMMENDATION: No LSPosed / Vector module was detected on this device. For guaranteed zero-reboot Guest Reset across Global & FLASH, tap GET LSPOSED below to download & flash LSPosed (JingMatrix) in Magisk / KernelSU — Cryonex will auto-enable and auto-scope it on your next reset.");
+                msg.append("\n\nFresh TGPA XID & guest profile written. The system device profile was removed for regeneration. Tap REBOOT NOW before opening PUBG, and keep Aurora Shield ON so TGPA does not restore your hardware XID.");
+                msg.append("\n\nRECOMMENDATION: No LSPosed / Vector module was detected on this device. For guaranteed zero-reboot Guest Reset across Global & FLASH, install LSPosed (JingMatrix) in Magisk / KernelSU — Aurora will auto-enable and auto-scope it on your next reset.");
             } else if (xpDbScoped) {
-                msg.append("\n\nNew SSAID:\n").append(newSsaid);
-                msg.append("\n\nCryonex auto-enabled & auto-scoped itself in LSPosed for ").append(safe).append(". OBB, Paks & Config were preserved. Open PUBG and tap Guest.");
+                msg.append("\n\nAurora auto-enabled & auto-scoped itself in LSPosed for ").append(safe).append(". The system device profile was removed for regeneration; tap REBOOT NOW, then open PUBG and tap Guest.");
             } else {
-                msg.append("\n\nFresh TGPA XID & guest profile written (keep Cryonex Shield ON or enable Cryonex in LSPosed for ").append(safe).append("). OBB, Paks & Config were preserved.");
+                msg.append("\n\nFresh TGPA XID & guest profile written. The system device profile was removed for regeneration; tap REBOOT NOW before opening PUBG.");
+            }
+            if (ssaidDeleted) {
+                msg.append("\n\nSSAID will regenerate on the next boot.");
             }
             return new GuestResetResult(true, newUuid, hadBak, ssaidRotated, offerReboot, lsposedMissing, msg.toString());
         }
-        if (out.contains("CX_GUEST_ERR_NODIR")) {
+        if (out.contains("SG_GUEST_ERR_NODIR")) {
             return new GuestResetResult(false, "", false,
                     "App data directory for " + safe + " was not found. Launch PUBG once first.");
         }
-        if (out.contains("CX_GUEST_ERR_WRITE")) {
+        if (out.contains("SG_GUEST_ERR_WRITE")) {
             return new GuestResetResult(false, "", false,
                     "Failed to write new device_id.xml for " + safe + ". Check root permissions.");
         }
@@ -969,10 +981,10 @@ public final class RootShieldToolkit {
         if (safe.isEmpty()) {
             return new GuestResetResult(false, "", false, "No target game package selected.");
         }
-        String adbBakDir = "/data/adb/.cx_gbak_" + safe;
-        String tmpBakDir = "/data/local/tmp/cryonex_guest_bak_" + safe;
-        String legacyBakXml = "/data/local/tmp/cryonex_guest_bak_" + safe + ".xml";
-        String legacyBakLoginId = "/data/local/tmp/cryonex_loginid_bak_" + safe + ".txt";
+        String adbBakDir = "/data/adb/.gbak_" + safe;
+        String tmpBakDir = "/data/local/tmp/aurora_guest_bak_" + safe;
+        String legacyBakXml = "/data/local/tmp/aurora_guest_bak_" + safe + ".xml";
+        String legacyBakLoginId = "/data/local/tmp/aurora_loginid_bak_" + safe + ".txt";
 
         StringBuilder script = new StringBuilder();
         script.append("PKG='").append(safe).append("'; ");
@@ -981,25 +993,29 @@ public final class RootShieldToolkit {
         script.append("LEGACY_XML='").append(legacyBakXml).append("'; ");
         script.append("LEGACY_LID='").append(legacyBakLoginId).append("'; ");
         script.append("DATA_DIR=\"/data/user/0/$PKG\"; [ -d \"$DATA_DIR\" ] || DATA_DIR=\"/data/data/$PKG\"; ");
-        script.append("if [ ! -d \"$DATA_DIR\" ]; then echo CX_RESTORE_NODIR; exit 0; fi; ");
+        script.append("if [ ! -d \"$DATA_DIR\" ]; then echo SG_RESTORE_NODIR; exit 0; fi; ");
         script.append("BAK_DIR=''; ");
         script.append("if [ -s \"$ADB_BAK/device_id.xml\" ]; then BAK_DIR=\"$ADB_BAK\"; ");
         script.append("elif [ -s \"$TMP_BAK/device_id.xml\" ]; then BAK_DIR=\"$TMP_BAK\"; fi; ");
-        script.append("if [ -z \"$BAK_DIR\" ] && [ ! -s \"$LEGACY_XML\" ]; then echo CX_RESTORE_NOBAK; exit 0; fi; ");
+        script.append("if [ -z \"$BAK_DIR\" ] && [ ! -s \"$LEGACY_XML\" ]; then echo SG_RESTORE_NOBAK; exit 0; fi; ");
         script.append("am force-stop \"$PKG\" >/dev/null 2>&1 || true; ");
         script.append("pkill -f \"^$PKG\" >/dev/null 2>&1 || true; ");
         script.append("sleep 0.3 2>/dev/null || sleep 1; ");
         script.append("UID_GID=$(stat -c '%u:%g' \"$DATA_DIR\" 2>/dev/null); ");
         script.append("[ -n \"$UID_GID\" ] || UID_GID=$(ls -nd \"$DATA_DIR\" 2>/dev/null | awk '{print $3\":\"$4}'); ");
         script.append("mkdir -p \"$DATA_DIR/shared_prefs\" \"$DATA_DIR/databases\" 2>/dev/null || true; ");
+        script.append("if [ -n \"$BAK_DIR\" ] && [ -s \"$BAK_DIR/arm64.tar\" ]; then ");
+        script.append("LIB_DIR=$(find /data/app -type d -path \"*/$PKG-*/lib/arm64\" 2>/dev/null | head -n 1); ");
+        script.append("if [ -n \"$LIB_DIR\" ]; then L_PARENT=$(dirname \"$LIB_DIR\"); rm -rf \"$LIB_DIR\" 2>/dev/null || true; tar -xpf \"$BAK_DIR/arm64.tar\" -C \"$L_PARENT\" >/dev/null 2>&1 || true; restorecon -R \"$LIB_DIR\" >/dev/null 2>&1 || true; fi; ");
+        script.append("fi; ");
 
         script.append("SSAID_RST=0; ");
-        script.append("rm -f \"$DATA_DIR/shared_prefs/.cx_ssaid\" \"/data/user/0/$PKG/shared_prefs/.cx_ssaid\" \"/data/data/$PKG/shared_prefs/.cx_ssaid\" 2>/dev/null || true; ");
+        script.append("rm -f \"$DATA_DIR/shared_prefs/.hud_ssaid\" \"/data/user/0/$PKG/shared_prefs/.hud_ssaid\" \"/data/data/$PKG/shared_prefs/.hud_ssaid\" 2>/dev/null || true; ");
         script.append("if [ -n \"$BAK_DIR\" ]; then ");
         script.append("rm -f \"$DATA_DIR/shared_prefs/\"*.xml 2>/dev/null || true; ");
         script.append("rm -rf \"$DATA_DIR/databases/\"* 2>/dev/null || true; ");
         script.append("for f in \"$BAK_DIR/shared_prefs/\"*.xml; do [ -f \"$f\" ] && cp -f \"$f\" \"$DATA_DIR/shared_prefs/\" 2>/dev/null || true; done; ");
-        script.append("cp -f \"$BAK_DIR/device_id.xml\" \"$DATA_DIR/shared_prefs/device_id.xml\" 2>/dev/null || { echo CX_RESTORE_FAIL; exit 0; }; ");
+        script.append("cp -f \"$BAK_DIR/device_id.xml\" \"$DATA_DIR/shared_prefs/device_id.xml\" 2>/dev/null || { echo SG_RESTORE_FAIL; exit 0; }; ");
         script.append("for f in \"$BAK_DIR/databases/\"*; do [ -f \"$f\" ] && cp -f \"$f\" \"$DATA_DIR/databases/\" 2>/dev/null || true; done; ");
         script.append("if [ -s \"$BAK_DIR/login-identifier.txt\" ]; then ");
         script.append("mkdir -p \"$DATA_DIR/files\" 2>/dev/null || true; ");
@@ -1009,7 +1025,7 @@ public final class RootShieldToolkit {
         script.append("cp -f \"$BAK_DIR/login-identifier.txt\" \"$EXT_DIR/files/login-identifier.txt\" 2>/dev/null || true; done; ");
         script.append("fi; ");
         script.append("if [ -s \"$BAK_DIR/settings_ssaid.xml\" ]; then ");
-        script.append("TMP_RST=\"/data/system/users/0/.cx_ssaid_rst_$$.xml\"; ");
+        script.append("TMP_RST=\"/data/system/users/0/.hud_ssaid_rst_$$.xml\"; ");
         script.append("if cp -f \"$BAK_DIR/settings_ssaid.xml\" \"$TMP_RST\" 2>/dev/null && mv -f \"$TMP_RST\" /data/system/users/0/settings_ssaid.xml 2>/dev/null; then ");
         script.append("chown system:system /data/system/users/0/settings_ssaid.xml 2>/dev/null || chown 1000:1000 /data/system/users/0/settings_ssaid.xml 2>/dev/null || true; ");
         script.append("chmod 600 /data/system/users/0/settings_ssaid.xml 2>/dev/null || true; ");
@@ -1018,7 +1034,7 @@ public final class RootShieldToolkit {
         script.append("rm -f \"$TMP_RST\" 2>/dev/null || true; ");
         script.append("fi; ");
         script.append("else ");
-        script.append("cp -f \"$LEGACY_XML\" \"$DATA_DIR/shared_prefs/device_id.xml\" 2>/dev/null || { echo CX_RESTORE_FAIL; exit 0; }; ");
+        script.append("cp -f \"$LEGACY_XML\" \"$DATA_DIR/shared_prefs/device_id.xml\" 2>/dev/null || { echo SG_RESTORE_FAIL; exit 0; }; ");
         script.append("if [ -s \"$LEGACY_LID\" ]; then ");
         script.append("mkdir -p \"$DATA_DIR/files\" 2>/dev/null || true; ");
         script.append("cp -f \"$LEGACY_LID\" \"$DATA_DIR/files/login-identifier.txt\" 2>/dev/null || true; ");
@@ -1035,10 +1051,10 @@ public final class RootShieldToolkit {
         script.append("chmod 771 \"$DATA_DIR/shared_prefs\" \"$DATA_DIR/databases\" 2>/dev/null || true; ");
         script.append("for f in \"$DATA_DIR/shared_prefs/\"*.xml \"$DATA_DIR/databases/\"*; do [ -f \"$f\" ] && chmod 660 \"$f\" 2>/dev/null || true; done; ");
         script.append("restorecon -RF \"$DATA_DIR/shared_prefs\" \"$DATA_DIR/databases\" >/dev/null 2>&1 || true; ");
-        script.append("echo \"CX_RESTORE_OK|SSAID=$SSAID_RST\"");
+        script.append("echo \"SG_RESTORE_OK|SSAID=$SSAID_RST\"");
 
         String out = runSu(script.toString());
-        if (out.contains("CX_RESTORE_OK")) {
+        if (out.contains("SG_RESTORE_OK")) {
             boolean ssaidRestored = out.contains("SSAID=1");
             String msg = "Previous guest session snapshot restored for " + safe + ".";
             if (ssaidRestored) {
@@ -1046,11 +1062,11 @@ public final class RootShieldToolkit {
             }
             return new GuestResetResult(true, "", true, ssaidRestored, msg);
         }
-        if (out.contains("CX_RESTORE_NOBAK")) {
+        if (out.contains("SG_RESTORE_NOBAK")) {
             return new GuestResetResult(false, "", false,
                     "No previous guest backup found for " + safe + ".");
         }
-        if (out.contains("CX_RESTORE_NODIR")) {
+        if (out.contains("SG_RESTORE_NODIR")) {
             return new GuestResetResult(false, "", false,
                     "App data directory for " + safe + " was not found.");
         }

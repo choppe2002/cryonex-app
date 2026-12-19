@@ -37,7 +37,7 @@ public final class ArchiveExtractor {
             conn.setInstanceFollowRedirects(true);
             conn.setConnectTimeout(4500);
             conn.setReadTimeout(12000);
-            conn.setRequestProperty("User-Agent", "CryonexApp/" + com.cryonex.app.BuildConfig.VERSION_NAME);
+            conn.setRequestProperty("User-Agent", "AuroraApp/" + com.aurora.hud.BuildConfig.VERSION_NAME);
 
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) {
@@ -86,7 +86,7 @@ public final class ArchiveExtractor {
                 outFile.delete();
             }
             if (!tmpFile.renameTo(outFile)) {
-                throw new IOException("Failed to prepare Cryonex Engine");
+                throw new IOException("Failed to prepare Aurora Engine");
             }
             //noinspection ResultOfMethodCallIgnored
             outFile.setExecutable(true, false);

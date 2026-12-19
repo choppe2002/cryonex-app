@@ -14,7 +14,7 @@ import android.view.Choreographer;
 import android.view.Display;
 import android.view.View;
 
-import com.main.CryonexConfig;
+import com.main.AppConfig;
 
 public class ESPView extends View {
     private static final int BONE_COUNT = 18;
@@ -125,7 +125,7 @@ public class ESPView extends View {
             vsyncScheduled = false;
             if (!running) return;
             long nowMs = SystemClock.uptimeMillis();
-            int fps = CryonexConfig.targetFps;
+            int fps = AppConfig.targetFps;
             long minIntervalMs = (fps <= 35) ? 24L : (fps <= 65 ? 6L : 0L);
             long curSeq = com.main.Overlay.safeGetFrameSeq();
             boolean dirty = (curSeq != lastDrawnSeq) || (nowMs - lastDrawTimeMs >= 250L) || (activeCalibState != 0);
@@ -197,7 +197,7 @@ public class ESPView extends View {
 
     public ESPView(Context context) {
         super(context);
-        CryonexConfig.load(context);
+        AppConfig.load(context);
         viewDensity = getResources().getDisplayMetrics().density;
 
         boxPaint.setStyle(Paint.Style.STROKE);
@@ -312,11 +312,11 @@ public class ESPView extends View {
         float leftX = cx - totalW * 0.5f;
 
         pillRect.set(leftX, topY, leftX + totalW, topY + pillH);
-        hudBotPaint.setColor(CryonexConfig.colorHudBot);
+        hudBotPaint.setColor(AppConfig.colorHudBot);
         canvas.drawRoundRect(pillRect, 12f, 12f, hudBotPaint);
 
         // Zero-stencil left half fill (avoids GPU clipPath MSAA pass every frame)
-        hudPlyPaint.setColor(CryonexConfig.colorHudPly);
+        hudPlyPaint.setColor(AppConfig.colorHudPly);
         pillRect.set(leftX, topY, leftX + lw, topY + pillH);
         canvas.drawRoundRect(pillRect, 12f, 12f, hudPlyPaint);
         canvas.drawRect(leftX + lw - 12f, topY, leftX + lw, topY + pillH, hudPlyPaint);
@@ -329,7 +329,7 @@ public class ESPView extends View {
         hudTextPaint.setColor(COL_HUD_SUBTEXT);
         canvas.drawText(rightTxt, leftX + lw + 16f, topY + 27f, hudTextPaint);
 
-        if (CryonexConfig.fightMode) {
+        if (AppConfig.fightMode) {
             String badge = "FIGHT";
             hudTextPaint.setTextSize(15f);
             float bw = hudTextPaint.measureText(badge) + 20f;
@@ -345,9 +345,9 @@ public class ESPView extends View {
     }
 
     private void drawFooterAndCrosshair(Canvas canvas, float w, float h, float cx, float cy) {
-        if (CryonexConfig.showFps) {
+        if (AppConfig.showFps) {
             sb.setLength(0);
-            sb.append("CX V").append(com.cryonex.app.BuildConfig.VERSION_NAME).append("  •  ").append(mFps).append(" FPS");
+            sb.append("AURORA V").append(com.aurora.hud.BuildConfig.VERSION_NAME).append("  •  ").append(mFps).append(" FPS");
             int len = sb.length();
             hudTextPaint.setTextSize(19f);
             hudTextPaint.setColor(COL_FOOTER_TEXT);
@@ -360,9 +360,9 @@ public class ESPView extends View {
             canvas.drawText(sb, 0, len, fx + 13f, fy + 23f, hudTextPaint);
         }
 
-        if (CryonexConfig.showCrosshair) {
-            float sz = CryonexConfig.crosshairSize;
-            if (CryonexConfig.crosshairCross) {
+        if (AppConfig.showCrosshair) {
+            float sz = AppConfig.crosshairSize;
+            if (AppConfig.crosshairCross) {
                 float gap = Math.max(2f, sz * 0.28f);
                 crossPaint.setColor(Color.BLACK);
                 crossPaint.setStrokeWidth(4.0f);
@@ -371,7 +371,7 @@ public class ESPView extends View {
                 canvas.drawLine(cx, cy - sz, cx, cy - gap, crossPaint);
                 canvas.drawLine(cx, cy + gap, cx, cy + sz, crossPaint);
 
-                crossPaint.setColor(CryonexConfig.colorAccent);
+                crossPaint.setColor(AppConfig.colorAccent);
                 crossPaint.setStrokeWidth(2.2f);
                 canvas.drawLine(cx - sz, cy, cx - gap, cy, crossPaint);
                 canvas.drawLine(cx + gap, cy, cx + sz, cy, crossPaint);
@@ -379,7 +379,7 @@ public class ESPView extends View {
                 canvas.drawLine(cx, cy + gap, cx, cy + sz, crossPaint);
             } else {
                 crossPaint.setStyle(Paint.Style.FILL);
-                crossPaint.setColor(CryonexConfig.colorAccent);
+                crossPaint.setColor(AppConfig.colorAccent);
                 canvas.drawCircle(cx, cy, Math.max(3f, sz * 0.35f), crossPaint);
                 crossPaint.setStyle(Paint.Style.STROKE);
             }
@@ -443,15 +443,15 @@ public class ESPView extends View {
     }
 
     private void drawMiniRadar(Canvas canvas, float w, float h) {
-        if (!CryonexConfig.showRadar) return;
-        float size = Math.max(88f, Math.min(168f, CryonexConfig.radarSize)) * viewDensity;
+        if (!AppConfig.showRadar) return;
+        float size = Math.max(88f, Math.min(168f, AppConfig.radarSize)) * viewDensity;
         int sizePx = Math.max(64, Math.round(size));
         float r = sizePx * 0.5f;
         float cx = Math.max(16f * viewDensity, w * 0.022f) + r;
         float cy = Math.max(22f * viewDensity, h * 0.065f) + r;
-        float range = Math.max(50f, CryonexConfig.radarRange);
+        float range = Math.max(50f, AppConfig.radarRange);
 
-        ensureRadarBgCache(sizePx, Math.round(range), CryonexConfig.colorAccent);
+        ensureRadarBgCache(sizePx, Math.round(range), AppConfig.colorAccent);
         if (radarBgCache != null && !radarBgCache.isRecycled()) {
             canvas.drawBitmap(radarBgCache, cx - radarBgCache.getWidth() * 0.5f,
                     cy - radarBgCache.getHeight() * 0.5f, iconPaint);
@@ -473,18 +473,18 @@ public class ESPView extends View {
             float px = cx + nx;
             float py = cy + ny;
             if (radarIsBot[i]) {
-                radarFillPaint.setColor(CryonexConfig.colorBot);
-            } else if (radarIsVis[i] && CryonexConfig.showVisibleHighlight) {
-                radarFillPaint.setColor(CryonexConfig.colorVisible);
+                radarFillPaint.setColor(AppConfig.colorBot);
+            } else if (radarIsVis[i] && AppConfig.showVisibleHighlight) {
+                radarFillPaint.setColor(AppConfig.colorVisible);
             } else {
-                radarFillPaint.setColor(CryonexConfig.colorAlert);
+                radarFillPaint.setColor(AppConfig.colorAlert);
             }
             canvas.drawCircle(px, py, radarIsBot[i] ? 4.2f : 5.2f, radarFillPaint);
         }
     }
 
     private void drawGrenadeDangerBanner(Canvas canvas, float cx, float topY) {
-        if (!hasDangerGrenade || !CryonexConfig.showGrenadeBanner) return;
+        if (!hasDangerGrenade || !AppConfig.showGrenadeBanner) return;
         boolean pulse = ((SystemClock.uptimeMillis() / 220L) % 2L) == 0L;
         sb.setLength(0);
         sb.append("⚠ ").append(nearestGrenadeLabel).append(" INCOMING • ").append(Math.round(nearestGrenadeDist)).append("m ⚠");
@@ -503,7 +503,7 @@ public class ESPView extends View {
     }
 
     private void drawAimingAtYouBanner(Canvas canvas, float cx, float topY) {
-        if (aimingAtMeCount <= 0 || !CryonexConfig.showAimingAtYou) return;
+        if (aimingAtMeCount <= 0 || !AppConfig.showAimingAtYou) return;
         boolean pulse = ((SystemClock.uptimeMillis() / 240L) % 2L) == 0L;
         sb.setLength(0);
         sb.append("⚠ AIMING AT YOU");
@@ -562,14 +562,14 @@ public class ESPView extends View {
         try {
             com.main.Overlay.DrawOn(this, canvas);
         } catch (Throwable ignored) {}
-        if (hasHudFrame && CryonexConfig.showHudTop) {
+        if (hasHudFrame && AppConfig.showHudTop) {
             String leftTxt;
             if (hudStatus == 0) {
                 leftTxt = "PLY " + hudRealPlayers;
             } else if (hudStatus == 1) {
                 leftTxt = "SCAN OFFSETS FIRST";
             } else if (hudStatus == 2) {
-                leftTxt = "WAITING " + CryonexConfig.getGameLabel(CryonexConfig.gameVersion).toUpperCase();
+                leftTxt = "WAITING " + AppConfig.getGameLabel(AppConfig.gameVersion).toUpperCase();
             } else if (hudStatus == 3) {
                 leftTxt = "LOADING UE4";
             } else if (hudStatus == 4) {
@@ -588,7 +588,7 @@ public class ESPView extends View {
         }
         drawMiniRadar(canvas, w, h);
         float bannerY = hudTopY + 50f;
-        if (hasDangerGrenade && CryonexConfig.showGrenadeBanner) {
+        if (hasDangerGrenade && AppConfig.showGrenadeBanner) {
             drawGrenadeDangerBanner(canvas, cx, bannerY);
             bannerY += 40f;
         }
@@ -611,28 +611,28 @@ public class ESPView extends View {
         float top = y;
         float bottom = y + h;
 
-        boolean highlightVis = isVisible && CryonexConfig.showVisibleHighlight && !isBot && !isKnocked;
-        int entityColor = (isKnocked || health < 25f) ? CryonexConfig.colorAlert
-                : (isBot ? CryonexConfig.colorBot
-                : (highlightVis ? CryonexConfig.colorVisible : CryonexConfig.colorBox));
+        boolean highlightVis = isVisible && AppConfig.showVisibleHighlight && !isBot && !isKnocked;
+        int entityColor = (isKnocked || health < 25f) ? AppConfig.colorAlert
+                : (isBot ? AppConfig.colorBot
+                : (highlightVis ? AppConfig.colorVisible : AppConfig.colorBox));
 
-        if (CryonexConfig.showLine && !(isBot && CryonexConfig.ignoreBotLine)) {
-            linePaint.setColor(isBot ? CryonexConfig.colorBot
-                    : (highlightVis ? CryonexConfig.colorVisible : CryonexConfig.colorLine));
+        if (AppConfig.showLine && !(isBot && AppConfig.ignoreBotLine)) {
+            linePaint.setColor(isBot ? AppConfig.colorBot
+                    : (highlightVis ? AppConfig.colorVisible : AppConfig.colorLine));
             linePaint.setStrokeWidth(Math.max(1.2f, 1.6f * distFactor));
-            float targetY = CryonexConfig.lineFromBottom ? bottom
-                    : (CryonexConfig.lineFromMiddle ? (top + h * 0.5f) : top);
+            float targetY = AppConfig.lineFromBottom ? bottom
+                    : (AppConfig.lineFromMiddle ? (top + h * 0.5f) : top);
             canvas.drawLine(lineOriginX, lineOriginY, x, targetY, linePaint);
         }
 
-        if (CryonexConfig.showBox && !(isBot && CryonexConfig.ignoreBotBox)) {
-            if (CryonexConfig.boxFill) {
+        if (AppConfig.showBox && !(isBot && AppConfig.ignoreBotBox)) {
+            if (AppConfig.boxFill) {
                 healthPaint.setColor((entityColor & 0x00FFFFFF) | 0x24000000);
                 canvas.drawRect(left, top, right, bottom, healthPaint);
             }
             boxPaint.setColor(entityColor);
             boxPaint.setStrokeWidth(strokeW);
-            if (CryonexConfig.cornerBox) {
+            if (AppConfig.cornerBox) {
                 float cLen = Math.min(boxW, h) * 0.28f;
                 int n = 0;
                 lineBatch[n++] = left;  lineBatch[n++] = top;    lineBatch[n++] = left + cLen;  lineBatch[n++] = top;
@@ -649,8 +649,8 @@ public class ESPView extends View {
             }
         }
 
-        if (CryonexConfig.showSkeleton && !(isBot && CryonexConfig.ignoreBotSkeleton)) {
-            skelPaint.setColor(highlightVis ? CryonexConfig.colorVisible : CryonexConfig.colorSkeleton);
+        if (AppConfig.showSkeleton && !(isBot && AppConfig.ignoreBotSkeleton)) {
+            skelPaint.setColor(highlightVis ? AppConfig.colorVisible : AppConfig.colorSkeleton);
             skelPaint.setStrokeWidth(Math.max(1.4f, 2.2f * distFactor));
             if (currentDrawPlayer != null && currentDrawPlayer.hasBones && currentDrawPlayer.boneMask != 0) {
                 float[] bx = currentDrawPlayer.boneX;
@@ -686,9 +686,9 @@ public class ESPView extends View {
                 }
                 if (n > 0) canvas.drawLines(lineBatch, 0, n, skelPaint);
                 // Crisp bone joint dots (matching Image 2 skeleton joint markers)
-                if (CryonexConfig.showBoneJoints) {
+                if (AppConfig.showBoneJoints) {
                     float dotR = Math.max(2.2f, 3.2f * distFactor);
-                    int jointCol = highlightVis ? CryonexConfig.colorVisible : CryonexConfig.colorSkeleton;
+                    int jointCol = highlightVis ? AppConfig.colorVisible : AppConfig.colorSkeleton;
                     for (int bi = 1; bi < BONE_COUNT; bi++) {
                         if ((mask & (1 << bi)) == 0) continue;
                         if (!isValidJoint(bx[bi], by[bi], vw, vh, jMinX, jMinY, jMaxX, jMaxY)) continue;
@@ -719,8 +719,8 @@ public class ESPView extends View {
             }
         }
 
-        if (CryonexConfig.showHead) {
-            headPaint.setColor(highlightVis ? CryonexConfig.colorVisible : CryonexConfig.colorHead);
+        if (AppConfig.showHead) {
+            headPaint.setColor(highlightVis ? AppConfig.colorVisible : AppConfig.colorHead);
             headPaint.setStrokeWidth(Math.max(1.5f, 2.2f * distFactor));
             float headR = Math.max(3.5f, h * 0.085f);
             if (currentDrawPlayer != null && currentDrawPlayer.hasBones && (currentDrawPlayer.boneMask & 1) != 0) {
@@ -730,19 +730,19 @@ public class ESPView extends View {
             }
         }
 
-        if (CryonexConfig.showHealth && !(isBot && CryonexConfig.ignoreBotHealth)) {
+        if (AppConfig.showHealth && !(isBot && AppConfig.ignoreBotHealth)) {
             float hpRatio = Math.max(0f, Math.min(1f, health / 100f));
             int hpInt = Math.max(0, Math.min(100, Math.round(health)));
-            int hpCol = hpRatio > 0.5f ? CryonexConfig.colorBot
-                    : (hpRatio > 0.25f ? COL_HP_MID : CryonexConfig.colorAlert);
+            int hpCol = hpRatio > 0.5f ? AppConfig.colorBot
+                    : (hpRatio > 0.25f ? COL_HP_MID : AppConfig.colorAlert);
             healthPaint.setColor(hpCol);
-            if (CryonexConfig.hpBarTop) {
+            if (AppConfig.hpBarTop) {
                 float barH = 6f;
                 float barBot = top - 6f;
                 float barTop = barBot - barH;
                 canvas.drawRect(left, barTop, right, barBot, healthBgPaint);
                 canvas.drawRect(left, barTop, left + (boxW * hpRatio), barBot, healthPaint);
-                if (CryonexConfig.showHpNumber) {
+                if (AppConfig.showHpNumber) {
                     textPaint.setTextAlign(Paint.Align.LEFT);
                     textPaint.setTextSize(Math.max(12f, textSize * 0.68f));
                     textPaint.setColor(hpCol);
@@ -755,7 +755,7 @@ public class ESPView extends View {
                 float barRight = left - 4f;
                 canvas.drawRect(barLeft, top, barRight, bottom, healthBgPaint);
                 canvas.drawRect(barLeft, bottom - (h * hpRatio), barRight, bottom, healthPaint);
-                if (CryonexConfig.showHpNumber) {
+                if (AppConfig.showHpNumber) {
                     textPaint.setTextAlign(Paint.Align.LEFT);
                     textPaint.setTextSize(Math.max(12.5f, textSize * 0.72f));
                     textPaint.setColor(hpCol);
@@ -768,7 +768,7 @@ public class ESPView extends View {
             }
         }
 
-        if (CryonexConfig.showPlayerName) {
+        if (AppConfig.showPlayerName) {
             boolean inVeh = (currentDrawPlayer != null && currentDrawPlayer.pose == 3);
             sb.setLength(0);
             if (isBot) {
@@ -781,12 +781,12 @@ public class ESPView extends View {
             textPaint.setTextAlign(Paint.Align.LEFT);
             textPaint.setTextSize(textSize * 0.88f);
             float tw = topLabel.isEmpty() ? 0f : textPaint.measureText(topLabel);
-            float nameY = (CryonexConfig.showHealth && CryonexConfig.hpBarTop) ? (top - 16f) : (top - 8f);
+            float nameY = (AppConfig.showHealth && AppConfig.hpBarTop) ? (top - 16f) : (top - 8f);
 
             // Optional Squad/Team color badge pill left of player name
             float badgeW = 0f;
             String teamTxt = null;
-            if (CryonexConfig.showTeamBadge && team > 0 && !isBot) {
+            if (AppConfig.showTeamBadge && team > 0 && !isBot) {
                 teamTxt = "T" + team;
                 hudTextPaint.setTextSize(textSize * 0.72f);
                 badgeW = hudTextPaint.measureText(teamTxt) + 12f;
@@ -814,22 +814,22 @@ public class ESPView extends View {
                 }
 
                 if (!topLabel.isEmpty()) {
-                    textPaint.setColor(isKnocked ? CryonexConfig.colorAlert
-                            : (isBot ? CryonexConfig.colorBot
-                            : (inVeh ? CryonexConfig.colorVehicle
-                            : (highlightVis ? CryonexConfig.colorVisible : CryonexConfig.colorText))));
+                    textPaint.setColor(isKnocked ? AppConfig.colorAlert
+                            : (isBot ? AppConfig.colorBot
+                            : (inVeh ? AppConfig.colorVehicle
+                            : (highlightVis ? AppConfig.colorVisible : AppConfig.colorText))));
                     drawCrispText(canvas, topLabel, startX, nameY, textPaint);
                 }
             }
         }
 
         float footerBottomY = bottom;
-        if (CryonexConfig.showDistance && dist > 0f) {
+        if (AppConfig.showDistance && dist > 0f) {
             textPaint.setTextAlign(Paint.Align.LEFT);
-            textPaint.setColor(CryonexConfig.colorText);
+            textPaint.setColor(AppConfig.colorText);
             textPaint.setTextSize(textSize * 0.92f);
             sb.setLength(0);
-            if (CryonexConfig.showEnemyWeapon && currentDrawPlayer != null
+            if (AppConfig.showEnemyWeapon && currentDrawPlayer != null
                     && currentDrawPlayer.weapon != null && !currentDrawPlayer.weapon.isEmpty()) {
                 sb.append(currentDrawPlayer.weapon);
                 if (currentDrawPlayer.weaponAmmo >= 0) {
@@ -846,7 +846,7 @@ public class ESPView extends View {
         }
 
         // Sleek Pose & LOS VIS status pill (e.g. "VEHICLE • VIS", "STAND • VIS", "CROUCH • VIS") matching Image 2
-        if (CryonexConfig.showEnemyStatus && currentDrawPlayer != null) {
+        if (AppConfig.showEnemyStatus && currentDrawPlayer != null) {
             String poseTag;
             if (isKnocked) poseTag = "KNOCKED";
             else if (currentDrawPlayer.pose == 3) poseTag = "VEHICLE";
@@ -857,7 +857,7 @@ public class ESPView extends View {
             else if (currentDrawPlayer.pose == 4) poseTag = "WALK";
             else poseTag = "STAND";
 
-            boolean aimingMe = CryonexConfig.showAimingAtYou && currentDrawPlayer.aimingAtMe;
+            boolean aimingMe = AppConfig.showAimingAtYou && currentDrawPlayer.aimingAtMe;
             float pillTextSz = Math.max(12.5f, textSize * 0.72f);
             hudTextPaint.setTextSize(pillTextSz);
             String prefixTxt = aimingMe ? "AIMING" : poseTag;
@@ -888,10 +888,10 @@ public class ESPView extends View {
 
     // --- Visual Aiming / Target Acquisition & Smooth Tracking Overlay ---
     private boolean isAimTriggerSatisfied() {
-        if (CryonexConfig.touchAimEnabled && CryonexConfig.aimQuickIconEnabled && !CryonexConfig.aimQuickIconArmed) {
+        if (AppConfig.touchAimEnabled && AppConfig.aimQuickIconEnabled && !AppConfig.aimQuickIconArmed) {
             return false;
         }
-        int trig = CryonexConfig.aimTriggerMode;
+        int trig = AppConfig.aimTriggerMode;
         if (trig == 0) return true; // Always
         boolean firing = (currentFrameFlags & FLAG_LOCAL_FIRING) != 0;
         boolean ads    = (currentFrameFlags & FLAG_LOCAL_ADS) != 0;
@@ -904,18 +904,18 @@ public class ESPView extends View {
                                    boolean isBot, boolean isKnocked, boolean isVisible, String name,
                                    float[] boneX, float[] boneY, int boneMask,
                                    float leadX, float leadY, boolean daemonLocked) {
-        if (!CryonexConfig.aimVisualEnabled && !CryonexConfig.touchAimEnabled) return;
+        if (!AppConfig.aimVisualEnabled && !AppConfig.touchAimEnabled) return;
         if (!daemonLocked) {
             if (hasDaemonLockedTarget) return; // Authoritative daemon sticky lock takes strict precedence
-            if (dist > CryonexConfig.aimMaxDist) return;
-            if (CryonexConfig.aimVisibleOnly && !isVisible) return;
-            if (CryonexConfig.aimIgnoreKnocked && isKnocked) return;
-            if (CryonexConfig.aimIgnoreBots && isBot) return;
+            if (dist > AppConfig.aimMaxDist) return;
+            if (AppConfig.aimVisibleOnly && !isVisible) return;
+            if (AppConfig.aimIgnoreKnocked && isKnocked) return;
+            if (AppConfig.aimIgnoreBots && isBot) return;
         }
 
         float tx = x;
         float ty;
-        int mode = CryonexConfig.aimTargetBone;
+        int mode = AppConfig.aimTargetBone;
         if (mode == 0) { // HEAD (bone 0)
             if (boneX != null && boneY != null && (boneMask & 1) != 0) {
                 tx = boneX[0]; ty = boneY[0];
@@ -964,13 +964,13 @@ public class ESPView extends View {
         float dx = tx - cx;
         float dy = ty - cy;
         float d2 = dx * dx + dy * dy;
-        float r = CryonexConfig.aimFovRadius;
+        float r = AppConfig.aimFovRadius;
         if (d2 > r * r) return;
 
         float score;
-        if (CryonexConfig.aimPriority == 1) {
+        if (AppConfig.aimPriority == 1) {
             score = dist; // Closest world distance
-        } else if (CryonexConfig.aimPriority == 2) {
+        } else if (AppConfig.aimPriority == 2) {
             score = Math.max(1f, health) * 10f + dist; // Lowest HP
         } else {
             score = d2; // Closest to crosshair
@@ -993,7 +993,7 @@ public class ESPView extends View {
     }
 
     private void drawFovTargetOverlay(Canvas canvas) {
-        if (!CryonexConfig.aimVisualEnabled && !CryonexConfig.touchAimEnabled) {
+        if (!AppConfig.aimVisualEnabled && !AppConfig.touchAimEnabled) {
             reticleInitialized = false;
             return;
         }
@@ -1007,27 +1007,27 @@ public class ESPView extends View {
             reticleInitialized = true;
         }
 
-        if (CryonexConfig.aimShowFov) {
+        if (AppConfig.aimShowFov) {
             int ringCol = (!triggerActive) ? COL_FOV_STANDBY
                     : (hasFovTarget ? COL_FOV_LOCKED : COL_FOV_IDLE);
             headPaint.setColor(ringCol);
             headPaint.setStrokeWidth(hasFovTarget && triggerActive ? 2.6f : 2.0f);
-            canvas.drawCircle(cx, cy, CryonexConfig.aimFovRadius, headPaint);
+            canvas.drawCircle(cx, cy, AppConfig.aimFovRadius, headPaint);
         }
 
         float goalX = cx;
         float goalY = cy;
         if (hasFovTarget && triggerActive) {
-            boolean useLead = CryonexConfig.aimShowLead && bestHasLead;
+            boolean useLead = AppConfig.aimShowLead && bestHasLead;
             goalX = useLead ? bestLeadX : bestTargetX;
             goalY = useLead ? bestLeadY : bestTargetY;
 
-            // Smooth kinematic tracking step controlled by CryonexConfig.aimSmoothness (1..20)
-            float alpha = 1.0f / Math.max(1f, (float) CryonexConfig.aimSmoothness * 0.65f);
+            // Smooth kinematic tracking step controlled by AppConfig.aimSmoothness (1..20)
+            float alpha = 1.0f / Math.max(1f, (float) AppConfig.aimSmoothness * 0.65f);
             smoothReticleX += (goalX - smoothReticleX) * alpha;
             smoothReticleY += (goalY - smoothReticleY) * alpha;
 
-            if (CryonexConfig.aimShowLine) {
+            if (AppConfig.aimShowLine) {
                 float lockEndX = useLead ? bestLeadX : bestTargetX;
                 float lockEndY = useLead ? bestLeadY : bestTargetY;
                 linePaint.setColor(COL_LOCK_LINE);
@@ -1069,11 +1069,11 @@ public class ESPView extends View {
         }
 
         // Compact Target Lock Telemetry Pill below FOV circle
-        if (CryonexConfig.aimShowTelemetry && (hasFovTarget || !triggerActive)) {
-            int bIdx = Math.max(0, Math.min(BONE_LABELS.length - 1, CryonexConfig.aimTargetBone));
+        if (AppConfig.aimShowTelemetry && (hasFovTarget || !triggerActive)) {
+            int bIdx = Math.max(0, Math.min(BONE_LABELS.length - 1, AppConfig.aimTargetBone));
             sb.setLength(0);
             if (!triggerActive) {
-                if (CryonexConfig.touchAimEnabled && CryonexConfig.aimQuickIconEnabled && !CryonexConfig.aimQuickIconArmed) {
+                if (AppConfig.touchAimEnabled && AppConfig.aimQuickIconEnabled && !AppConfig.aimQuickIconArmed) {
                     sb.append("AIM PAUSED • TAP ⊕");
                 } else {
                     sb.append("AIM STANDBY • ").append(BONE_LABELS[bIdx]);
@@ -1091,7 +1091,7 @@ public class ESPView extends View {
             float tw = hudTextPaint.measureText(tel);
             float pw = tw + 22f;
             float px = cx - pw * 0.5f;
-            float py = Math.min(getHeight() - 48f, cy + CryonexConfig.aimFovRadius + 12f);
+            float py = Math.min(getHeight() - 48f, cy + AppConfig.aimFovRadius + 12f);
             pillRect.set(px, py, px + pw, py + 28f);
             canvas.drawRoundRect(pillRect, 8f, 8f, hudBgPaint);
             canvas.drawRoundRect(pillRect, 8f, 8f, hudBorderPaint);
@@ -1104,11 +1104,11 @@ public class ESPView extends View {
         if (com.main.FloatLogo.isTouchZoneMoving) return;
         int cState = activeCalibState;
         boolean calibActive = (cState == 1 || cState == 2 || cState == 3 || cState == 8);
-        if (!CryonexConfig.touchShowZone && !calibActive) return;
+        if (!AppConfig.touchShowZone && !calibActive) return;
 
-        float ax = Math.max(0.12f, Math.min(0.92f, CryonexConfig.touchAnchorX)) * w;
-        float ay = Math.max(0.15f, Math.min(0.88f, CryonexConfig.touchAnchorY)) * h;
-        float rad = Math.max(50f, Math.min(280f, CryonexConfig.touchDragRadius));
+        float ax = Math.max(0.12f, Math.min(0.92f, AppConfig.touchAnchorX)) * w;
+        float ay = Math.max(0.15f, Math.min(0.88f, AppConfig.touchAnchorY)) * h;
+        float rad = Math.max(50f, Math.min(280f, AppConfig.touchDragRadius));
 
         int fillCol = calibActive ? 0x26FACC15 : 0x1E38BDF8;
         int ringCol = calibActive ? 0xEEFACC15 : 0xCC38BDF8;
@@ -1149,7 +1149,7 @@ public class ESPView extends View {
         canvas.drawText(label, px + 11f, py + 19f, hudTextPaint);
     }
 
-    // --- JNI-callable V1.6 Canvas rendering callbacks (exact signatures verified with jni/cryonex_jni.cpp) ---
+    // --- JNI-callable V1.6 Canvas rendering callbacks (exact signatures verified with jni/aurora_jni.cpp) ---
 
     public void DrawHud(Canvas canvas, int status, int realPlayers, int bots, int frameFlags) {
         currentFrameFlags = frameFlags;
@@ -1167,17 +1167,17 @@ public class ESPView extends View {
         addRadarPoint(radarX, radarY, isBot, isVisible);
         boolean daemonLocked = (boneMask & 0x40000000) != 0;
         boolean aimingAtMe   = (boneMask & 0x20000000) != 0;
-        if (aimingAtMe && dist <= CryonexConfig.maxDistance) {
+        if (aimingAtMe && dist <= AppConfig.maxDistance) {
             aimingAtMeCount++;
             if (dist < nearestAimingDist) nearestAimingDist = dist;
         }
-        if (!daemonLocked && dist > CryonexConfig.maxDistance) return;
+        if (!daemonLocked && dist > AppConfig.maxDistance) return;
         float w = getWidth();
         float sh = getHeight();
         float hudTopY = Math.max(20f, sh * 0.048f);
         float lineOriginX = w * 0.5f;
-        float lineOriginY = CryonexConfig.lineFromBottom ? sh
-                : (CryonexConfig.lineFromMiddle ? sh * 0.5f : (hudTopY + 46f));
+        float lineOriginY = AppConfig.lineFromBottom ? sh
+                : (AppConfig.lineFromMiddle ? sh * 0.5f : (hudTopY + 46f));
 
         jniTempPlayer.x = x;
         jniTempPlayer.y = y;
@@ -1204,7 +1204,7 @@ public class ESPView extends View {
             System.arraycopy(boneY, 0, jniTempPlayer.boneY, 0, n);
         }
 
-        if (dist <= CryonexConfig.maxDistance) {
+        if (dist <= AppConfig.maxDistance) {
             float mX = w * 0.14f;
             float mY = sh * 0.14f;
             boolean bodyVisible = (x >= -mX && x <= w + mX && (y + h) >= -mY && y <= sh + mY);
@@ -1222,7 +1222,7 @@ public class ESPView extends View {
     public void DrawAlert360(Canvas canvas, float x, float y, float dist, boolean isBot, boolean isBehind,
                              float radarX, float radarY) {
         addRadarPoint(radarX, radarY, isBot, false);
-        if (!CryonexConfig.showAlert360 || dist > CryonexConfig.maxDistance) return;
+        if (!AppConfig.showAlert360 || dist > AppConfig.maxDistance) return;
         float w = getWidth();
         float sh = getHeight();
         boolean isLeft = (x < w * 0.5f);
@@ -1277,22 +1277,22 @@ public class ESPView extends View {
 
     public void DrawVehicle(Canvas canvas, String label, float dist, float x, float y,
                             float hp, float fuel, int passengers, int maxSeats) {
-        if (CryonexConfig.fightMode || !CryonexConfig.showVehicles || dist > CryonexConfig.vehicleMaxDistance) return;
+        if (AppConfig.fightMode || !AppConfig.showVehicles || dist > AppConfig.vehicleMaxDistance) return;
         itemPaint.setTextAlign(Paint.Align.LEFT);
         itemPaint.setTextSize(16.5f);
-        itemPaint.setColor(CryonexConfig.colorVehicle);
+        itemPaint.setColor(AppConfig.colorVehicle);
 
         sb.setLength(0);
         sb.append(label != null ? label : "Vehicle").append(" • ").append(Math.round(dist)).append('m');
-        if (CryonexConfig.showPassengerCount && maxSeats > 0) {
+        if (AppConfig.showPassengerCount && maxSeats > 0) {
             sb.append(" [").append(passengers).append('/').append(maxSeats).append(']');
         }
-        if (CryonexConfig.showVehicleStatus && hp >= 0f) {
+        if (AppConfig.showVehicleStatus && hp >= 0f) {
             sb.append(" HP:").append(Math.round(hp)).append('%');
             if (fuel >= 0f) sb.append(" F:").append(Math.round(fuel)).append('%');
         }
 
-        Bitmap icon = CryonexConfig.showItemIcons ? ItemIconCache.getVehicleIcon(getContext(), label) : null;
+        Bitmap icon = AppConfig.showItemIcons ? ItemIconCache.getVehicleIcon(getContext(), label) : null;
         float textX = x - 36f;
         if (icon != null) {
             canvas.drawBitmap(icon, x - icon.getWidth() - 4f, y - icon.getHeight() * 0.72f, iconPaint);
@@ -1302,27 +1302,27 @@ public class ESPView extends View {
     }
 
     public void DrawItem(Canvas canvas, String label, int itemId, int category, float dist, float x, float y) {
-        if (CryonexConfig.fightMode || !CryonexConfig.showItems || dist > CryonexConfig.itemMaxDistance) return;
+        if (AppConfig.fightMode || !AppConfig.showItems || dist > AppConfig.itemMaxDistance) return;
         if (itemsDrawnThisFrame >= 40) return;
-        if (!CryonexConfig.showItemIcons && !CryonexConfig.showItemNames) return;
-        if (category == 0 && !CryonexConfig.showWeapons) return;
-        if (category == 1 && !CryonexConfig.showRareItems) return;
-        if (category == 2 && !CryonexConfig.showMeds) return;
-        if (category == 3 && !CryonexConfig.showArmor) return;
+        if (!AppConfig.showItemIcons && !AppConfig.showItemNames) return;
+        if (category == 0 && !AppConfig.showWeapons) return;
+        if (category == 1 && !AppConfig.showRareItems) return;
+        if (category == 2 && !AppConfig.showMeds) return;
+        if (category == 3 && !AppConfig.showArmor) return;
         if (x < -24f || x > getWidth() + 24f || y < -24f || y > getHeight() + 24f) return;
         itemsDrawnThisFrame++;
 
-        int col = (category == 1) ? CryonexConfig.colorRare
-                : (category == 2) ? CryonexConfig.colorBot
-                : (category == 3) ? Color.WHITE : CryonexConfig.colorItem;
+        int col = (category == 1) ? AppConfig.colorRare
+                : (category == 2) ? AppConfig.colorBot
+                : (category == 3) ? Color.WHITE : AppConfig.colorItem;
         itemPaint.setTextAlign(Paint.Align.LEFT);
         itemPaint.setTextSize(14.5f);
         itemPaint.setColor(col);
 
-        Bitmap icon = CryonexConfig.showItemIcons
+        Bitmap icon = AppConfig.showItemIcons
                 ? ItemIconCache.getIcon(getContext(), itemId, label)
                 : null;
-        if (CryonexConfig.showItemNames) {
+        if (AppConfig.showItemNames) {
             float textX = x - 20f;
             if (icon != null) {
                 canvas.drawBitmap(icon, x - icon.getWidth() - 3f, y - icon.getHeight() * 0.72f, iconPaint);

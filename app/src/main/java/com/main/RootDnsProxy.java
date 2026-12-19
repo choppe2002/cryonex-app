@@ -1,4 +1,4 @@
-// CryonexApp/app/src/main/java/com/main/RootDnsProxy.java
+// AuroraApp/app/src/main/java/com/main/RootDnsProxy.java
 package com.main;
 
 import java.net.DatagramPacket;
@@ -14,15 +14,20 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Local Root-mode UDP/53 DNS filter proxy (127.0.0.1:15353) fed via iptables nat REDIRECT
- * for ONLY the target game UID. Eliminates xt_string and read-only /system/etc/hosts limits
+ * Local Root-mode UDP/53 DNS filter proxy on a per-session randomized loopback port
+ * (127.0.0.1:LISTEN_PORT) fed via iptables nat REDIRECT for ONLY the target game UID. Eliminates xt_string and read-only /system/etc/hosts limits
  * with zero VPN TUN overhead on gameplay traffic:
  *  - Blocked ACE / telemetry domains receive instant NXDOMAIN (RCODE=3)
  *  - AAAA (QTYPE=28) queries receive empty NOERROR when IPv6 Leak Guard is enabled
  *  - Allowed queries forward upstream (1.1.1.1 / 8.8.8.8) and cache resolved A records
  */
 public final class RootDnsProxy {
-    public static final int LISTEN_PORT = 15353;
+    // Ephemeral per-process port; firewall rules read this same value so both sides agree.
+    public static final int LISTEN_PORT = pickListenPort();
+    private static int pickListenPort() {
+        java.security.SecureRandom rng = new java.security.SecureRandom();
+        return 30000 + rng.nextInt(25000);
+    }
 
     private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
     private static final Object LIFECYCLE_LOCK = new Object();
@@ -67,13 +72,13 @@ public final class RootDnsProxy {
                 sock.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), LISTEN_PORT));
                 serverSocket = sock;
                 workers = Executors.newFixedThreadPool(4, r -> {
-                    Thread wt = new Thread(r, "cx-dns-w");
+                    Thread wt = new Thread(r, "hud-dns-w");
                     wt.setDaemon(true);
                     wt.setPriority(Thread.MIN_PRIORITY);
                     return wt;
                 });
                 RUNNING.set(true);
-                Thread t = new Thread(() -> runLoop(sock), "cx-dns-proxy");
+                Thread t = new Thread(() -> runLoop(sock), "hud-dns-proxy");
                 t.setDaemon(true);
                 t.setPriority(Thread.MIN_PRIORITY);
                 acceptThread = t;

@@ -1,4 +1,4 @@
-// CryonexApp/jni/cryonex_jni.cpp — Cryonex V1.6 JNI bridge (thread-safe lifecycle, zero-leak cached arrays, sanitized UTF-8, instant ClientRequest sync)
+// AuroraApp/jni/aurora_jni.cpp — Aurora V1.6 JNI bridge (thread-safe lifecycle, zero-leak cached arrays, sanitized UTF-8, instant ClientRequest sync)
 #include <jni.h>
 #include <android/log.h>
 #include <sys/socket.h>
@@ -21,8 +21,8 @@
 #include "../daemon/Protocol.h"
 #include "auth_crypto.h"
 
-#ifdef CRYONEX_DEBUG_LOG
-#define LOG_TAG "CryonexJNI"
+#ifdef ENABLE_DEBUG_LOGS
+#define LOG_TAG "AuroraJNI"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #else
 #define LOGI(...) ((void)0)
@@ -967,6 +967,18 @@ Java_com_main_SplashActivity_telegram(JNIEnv* env, jclass) {
 JNIEXPORT jstring JNICALL
 Java_com_main_SplashActivity_website(JNIEnv* env, jclass) {
     std::string url = AuthConfig::GetWebsiteUrl();
+    return env->NewStringUTF(url.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_main_SplashActivity_updateManifestUrl(JNIEnv* env, jclass) {
+    std::string url = AuthConfig::GetUpdateManifestUrl();
+    return env->NewStringUTF(url.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_main_SplashActivity_apkDownloadUrl(JNIEnv* env, jclass) {
+    std::string url = AuthConfig::GetApkDownloadUrl();
     return env->NewStringUTF(url.c_str());
 }
 

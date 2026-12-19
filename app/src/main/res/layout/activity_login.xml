@@ -51,9 +51,9 @@
                         android:id="@+id/imgLoginLogo"
                         android:layout_width="match_parent"
                         android:layout_height="match_parent"
-                        android:contentDescription="Cryonex Logo"
+                        android:contentDescription="Aurora Logo"
                         android:scaleType="centerCrop"
-                        android:src="@drawable/cx_logo" />
+                        android:src="@drawable/hero_logo" />
                 </FrameLayout>
 
                 <TextView
@@ -63,8 +63,8 @@
                     android:layout_gravity="center_horizontal"
                     android:layout_marginTop="12dp"
                     android:letterSpacing="0.12"
-                    android:text="CRYONEX V1.8.5"
-                    android:textColor="@color/cx_white"
+                    android:text="AURORA V1.8.5"
+                    android:textColor="@color/hud_white"
                     android:textSize="21sp"
                     android:textStyle="bold" />
 
@@ -74,7 +74,7 @@
                     android:layout_gravity="center_horizontal"
                     android:layout_marginTop="3dp"
                     android:text="Enter your license key to continue"
-                    android:textColor="@color/cx_muted"
+                    android:textColor="@color/hud_muted"
                     android:textSize="12sp" />
 
                 <!-- Encrypted Session Pill Badge -->
@@ -104,7 +104,7 @@
                         android:fontFamily="monospace"
                         android:letterSpacing="0.08"
                         android:text="KEY ACCESS"
-                        android:textColor="@color/cx_silver"
+                        android:textColor="@color/hud_silver"
                         android:textSize="9.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
@@ -116,7 +116,7 @@
                     android:layout_marginTop="20dp"
                     android:letterSpacing="0.12"
                     android:text="LICENSE KEY"
-                    android:textColor="@color/cx_muted"
+                    android:textColor="@color/hud_muted"
                     android:textSize="10.5sp"
                     android:textStyle="bold" />
 
@@ -147,11 +147,11 @@
                         android:layout_weight="1"
                         android:background="@android:color/transparent"
                         android:fontFamily="monospace"
-                        android:hint="CX-XXXX-XXXX-XXXX"
+                        android:hint="XXXX-XXXX-XXXX-XXXX"
                         android:inputType="textCapCharacters|textNoSuggestions"
                         android:singleLine="true"
-                        android:textColor="@color/cx_white"
-                        android:textColorHint="@color/cx_muted"
+                        android:textColor="@color/hud_white"
+                        android:textColorHint="@color/hud_muted"
                         android:textSize="14sp" />
 
                     <TextView
@@ -165,7 +165,7 @@
                         android:paddingStart="10dp"
                         android:paddingEnd="10dp"
                         android:text="PASTE"
-                        android:textColor="@color/cx_cyan"
+                        android:textColor="@color/hud_cyan"
                         android:textSize="10.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
@@ -182,12 +182,12 @@
                         android:id="@+id/cbRememberKey"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:buttonTint="@color/cx_violet"
+                        android:buttonTint="@color/hud_violet"
                         android:checked="true"
                         android:minHeight="0dp"
                         android:paddingStart="4dp"
                         android:text="Remember key"
-                        android:textColor="@color/cx_silver"
+                        android:textColor="@color/hud_silver"
                         android:textSize="12sp" />
                 </LinearLayout>
 
@@ -196,7 +196,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:textColor="@color/cx_err"
+                    android:textColor="@color/hud_err"
                     android:textSize="12sp"
                     android:visibility="gone" />
 
@@ -211,7 +211,7 @@
                     android:letterSpacing="0.06"
                     android:text="UNLOCK ACCESS  →"
                     android:textAllCaps="false"
-                    android:textColor="@color/cx_white"
+                    android:textColor="@color/hud_white"
                     android:textSize="14.5sp"
                     android:textStyle="bold" />
 
@@ -221,7 +221,7 @@
                     android:layout_height="28dp"
                     android:layout_gravity="center_horizontal"
                     android:layout_marginTop="10dp"
-                    android:indeterminateTint="@color/cx_violet"
+                    android:indeterminateTint="@color/hud_violet"
                     android:visibility="gone" />
 
                 <!-- Support & Purchase Divider -->
@@ -245,7 +245,7 @@
                         android:paddingStart="10dp"
                         android:paddingEnd="10dp"
                         android:text="SUPPORT &amp; KEYS"
-                        android:textColor="@color/cx_muted"
+                        android:textColor="@color/hud_muted"
                         android:textSize="9.5sp"
                         android:textStyle="bold" />
 
@@ -286,7 +286,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="Telegram"
-                            android:textColor="@color/cx_white"
+                            android:textColor="@color/hud_white"
                             android:textSize="13sp"
                             android:textStyle="bold" />
                     </LinearLayout>
@@ -314,7 +314,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="Get Key"
-                            android:textColor="@color/cx_white"
+                            android:textColor="@color/hud_white"
                             android:textSize="13sp"
                             android:textStyle="bold" />
                     </LinearLayout>
@@ -340,7 +340,7 @@
                     android:gravity="center"
                     android:letterSpacing="0.08"
                     android:text="KEY EXPIRED"
-                    android:textColor="@color/cx_err"
+                    android:textColor="@color/hud_err"
                     android:textSize="15sp"
                     android:textStyle="bold" />
 
@@ -351,7 +351,7 @@
                     android:layout_marginTop="8dp"
                     android:gravity="center"
                     android:text="This key is no longer active. Contact admin on Telegram for a new key."
-                    android:textColor="@color/cx_silver"
+                    android:textColor="@color/hud_silver"
                     android:textSize="12.5sp" />
 
                 <TextView
@@ -364,7 +364,7 @@
                     android:gravity="center"
                     android:padding="10dp"
                     android:text="Key: —"
-                    android:textColor="@color/cx_cyan"
+                    android:textColor="@color/hud_cyan"
                     android:textSize="13sp"
                     android:textStyle="bold" />
 
@@ -375,8 +375,8 @@
                     android:layout_marginTop="14dp"
                     android:background="@drawable/btn_telegram_glass"
                     android:letterSpacing="0.06"
-                    android:text="TELEGRAM  •  @CryonexPubg"
-                    android:textColor="@color/cx_white"
+                    android:text="TELEGRAM  •  @AuroraPubg"
+                    android:textColor="@color/hud_white"
                     android:textSize="13sp"
                     android:textStyle="bold" />
 
@@ -394,7 +394,7 @@
                         android:layout_weight="1"
                         android:background="@drawable/btn_outline_cyan"
                         android:text="COPY KEY"
-                        android:textColor="@color/cx_silver"
+                        android:textColor="@color/hud_silver"
                         android:textSize="12sp"
                         android:textStyle="bold" />
 
@@ -406,7 +406,7 @@
                         android:layout_weight="1"
                         android:background="@drawable/btn_primary"
                         android:text="RETRY"
-                        android:textColor="@color/cx_white"
+                        android:textColor="@color/hud_white"
                         android:textSize="12sp"
                         android:textStyle="bold" />
                 </LinearLayout>
@@ -419,7 +419,7 @@
                     android:gravity="center"
                     android:padding="6dp"
                     android:text="Use Another Key"
-                    android:textColor="@color/cx_muted"
+                    android:textColor="@color/hud_muted"
                     android:textSize="12sp" />
             </LinearLayout>
 
@@ -430,7 +430,7 @@
                 android:layout_marginTop="14dp"
                 android:gravity="center"
                 android:text="Device ID: —"
-                android:textColor="@color/cx_muted"
+                android:textColor="@color/hud_muted"
                 android:textSize="10.5sp" />
 
         </LinearLayout>

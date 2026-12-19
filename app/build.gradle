@@ -3,16 +3,21 @@ plugins {
 }
 
 android {
-    namespace 'com.cryonex.app'
+    namespace 'com.aurora.hud'
     compileSdk 34
 
     defaultConfig {
-        applicationId "com.cryonex.app"
+        applicationId "com.aurora.hud"
         minSdk 23
         targetSdk 29
-        versionCode 82
-        versionName "2.0.7"
+        versionCode 83
+        versionName "2.0.8"
         buildConfigField "String", "RELEASE_TAG", "\"v2.0\""
+        // Feature gates: release keeps optional detection-surface features compiled out.
+        buildConfigField "boolean", "ENABLE_WEB_RADAR", "false"
+        buildConfigField "boolean", "ENABLE_XPOSED", "false"
+        buildConfigField "boolean", "ENABLE_DEBUG_LOGS", "false"
+        buildConfigField "boolean", "ENABLE_ENUM_AUDIT", "false"
 
         ndk {
             abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'
@@ -50,6 +55,8 @@ android {
     buildTypes {
         debug {
             signingConfig signingConfigs.cryonex
+            buildConfigField "boolean", "ENABLE_XPOSED", "true"
+            buildConfigField "boolean", "ENABLE_DEBUG_LOGS", "true"
         }
         release {
             minifyEnabled true
@@ -72,7 +79,7 @@ android {
 }
 
 dependencies {
-    compileOnly project(':xposed-api')
+    debugCompileOnly project(':xposed-api')
     implementation 'androidx.appcompat:appcompat:1.6.1'
     implementation 'com.google.android.material:material:1.11.0'
     implementation 'androidx.cardview:cardview:1.0.0'

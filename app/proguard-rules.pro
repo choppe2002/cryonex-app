@@ -1,4 +1,4 @@
-# CryonexApp R8 / ProGuard release build configuration
+# AuroraApp R8 / ProGuard release build configuration
 
 # Preserve JNI native method signatures
 -keepclasseswithmembernames,includedescriptorclasses class * {
@@ -45,15 +45,12 @@
 -keep public class * extends android.content.ContentProvider
 -keep public class * extends android.content.BroadcastReceiver
 
--keep class com.main.CryonexApplication { *; }
+-keep class com.main.AppShell { *; }
 -keep class com.main.VirtualSpaceManager { *; }
 -keep class com.main.FirewallRuleStore { *; }
 -keep class com.main.ShieldRulesStore { *; }
 -keep class com.main.RootIptablesFirewall { *; }
 -keep class com.main.RootShieldToolkit { *; }
--keep class com.main.CryonexXposedHook { *; }
--keep class com.main.CryonexXposedHook$* { *; }
--dontwarn de.robv.android.xposed.**
 
 # Strip verbose debug log calls in release builds
 -assumenosideeffects class android.util.Log {

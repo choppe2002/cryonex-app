@@ -6,7 +6,7 @@ import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.SystemClock;
 
-import com.cryonex.app.BuildConfig;
+import com.aurora.hud.BuildConfig;
 
 import org.json.JSONObject;
 
@@ -34,14 +34,14 @@ import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 
 /**
- * Cryonex v1.8.5 Key-Based Auth & Remote Config Manager.
- * - All session tokens are Ed25519 / HMAC-SHA256 verified inside stripped native C++ (libcryonex.so)
+ * Aurora v1.8.5 Key-Based Auth & Remote Config Manager.
+ * - All session tokens are Ed25519 / HMAC-SHA256 verified inside stripped native C++ (libaurora.so)
  * - Uses kernel CLOCK_MONOTONIC deadline so device clock rollback cannot extend keys
  */
 public final class AuthManager {
     static {
         try {
-            System.loadLibrary("cryonex");
+            System.loadLibrary("hudcore");
         } catch (UnsatisfiedLinkError ignored) {}
     }
 
@@ -50,8 +50,8 @@ public final class AuthManager {
     public static native void nativeClearAuth();
     public static native String nativeGetAuthUrl();
 
-    private static final String PREFS = "cryonex_auth_session";
-    private static final String CFG_PREFS = "cryonex_app_config";
+    private static final String PREFS = "session_store";
+    private static final String CFG_PREFS = "remote_cfg";
 
     public static volatile String currentKey = "";
     public static volatile String currentKeyType = "";
@@ -74,12 +74,12 @@ public final class AuthManager {
 
         public boolean isGameUnlocked(int gameId) {
             switch (gameId) {
-                case CryonexConfig.GAME_GLOBAL: return gameGlobal;
-                case CryonexConfig.GAME_FLASH:  return gameFlash;
-                case CryonexConfig.GAME_KR:     return gameKr;
-                case CryonexConfig.GAME_BGMI:   return gameBgmi;
-                case CryonexConfig.GAME_VN:     return gameVn;
-                case CryonexConfig.GAME_TW:     return gameTw;
+                case AppConfig.GAME_GLOBAL: return gameGlobal;
+                case AppConfig.GAME_FLASH:  return gameFlash;
+                case AppConfig.GAME_KR:     return gameKr;
+                case AppConfig.GAME_BGMI:   return gameBgmi;
+                case AppConfig.GAME_VN:     return gameVn;
+                case AppConfig.GAME_TW:     return gameTw;
                 default: return false;
             }
         }
@@ -152,7 +152,7 @@ public final class AuthManager {
                 conn.setReadTimeout(attempt == 1 ? 8000 : 12000);
                 conn.setUseCaches(false);
                 conn.setRequestProperty("Connection", "close");
-                conn.setRequestProperty("User-Agent", "CryonexApp/" + BuildConfig.VERSION_NAME);
+                conn.setRequestProperty("User-Agent", "AuroraApp/" + BuildConfig.VERSION_NAME);
                 int code = conn.getResponseCode();
                 if (code >= 200 && code < 300) {
                     StringBuilder raw = new StringBuilder();
@@ -273,7 +273,7 @@ public final class AuthManager {
     public static void enforceOrStopServices(Context ctx) {
         if (!isAuthorized()) {
             try {
-                ctx.getSharedPreferences("cryonex_prefs", Context.MODE_PRIVATE)
+                ctx.getSharedPreferences("ui_prefs", Context.MODE_PRIVATE)
                         .edit().putBoolean("overlayShouldRun", false).apply();
                 ctx.stopService(new Intent(ctx, Overlay.class));
                 ctx.stopService(new Intent(ctx, FloatLogo.class));
@@ -368,7 +368,7 @@ public final class AuthManager {
                 conn.setDoOutput(true);
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
                 conn.setRequestProperty("Connection", "close");
-                conn.setRequestProperty("User-Agent", "CryonexApp/" + BuildConfig.VERSION_NAME);
+                conn.setRequestProperty("User-Agent", "AuroraApp/" + BuildConfig.VERSION_NAME);
 
                 try (OutputStream os = conn.getOutputStream()) {
                     os.write(body.toString().getBytes(StandardCharsets.UTF_8));
@@ -546,7 +546,7 @@ public final class AuthManager {
                 conn.setDoOutput(true);
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
                 conn.setRequestProperty("Connection", "close");
-                conn.setRequestProperty("User-Agent", "CryonexApp/" + BuildConfig.VERSION_NAME);
+                conn.setRequestProperty("User-Agent", "AuroraApp/" + BuildConfig.VERSION_NAME);
 
                 try (OutputStream os = conn.getOutputStream()) {
                     os.write(body.toString().getBytes(StandardCharsets.UTF_8));

@@ -27,8 +27,8 @@ import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.AppCompatButton;
 
-import com.cryonex.app.BuildConfig;
-import com.cryonex.app.R;
+import com.aurora.hud.BuildConfig;
+import com.aurora.hud.R;
 
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -36,7 +36,7 @@ import java.net.URL;
 public class SplashActivity extends AppCompatActivity {
     static {
         try {
-            System.loadLibrary("cryonex");
+            System.loadLibrary("hudcore");
         } catch (UnsatisfiedLinkError ignored) {}
     }
 
@@ -45,6 +45,8 @@ public class SplashActivity extends AppCompatActivity {
     public static native String daemonBaseURL();
     public static native String telegram();
     public static native String website();
+    public static native String updateManifestUrl();
+    public static native String apkDownloadUrl();
 
     private TextView statusText;
     private AnimatorSet logoPulseAnim;
@@ -88,7 +90,7 @@ public class SplashActivity extends AppCompatActivity {
         logoHalo.setPadding(haloPad, haloPad, haloPad, haloPad);
 
         ImageView logo = new ImageView(this);
-        logo.setImageResource(R.drawable.cx_logo);
+        logo.setImageResource(R.drawable.hero_logo);
         logo.setScaleType(ImageView.ScaleType.CENTER_CROP);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             logo.setOutlineProvider(new ViewOutlineProvider() {
@@ -117,7 +119,7 @@ public class SplashActivity extends AppCompatActivity {
         logoPulseAnim.start();
 
         TextView title = new TextView(this);
-        title.setText("CRYONEX V" + BuildConfig.VERSION_NAME);
+        title.setText("AURORA V" + BuildConfig.VERSION_NAME);
         title.setTextColor(Color.parseColor("#FFF8FAFC"));
         title.setTextSize(23f);
         title.setTypeface(null, Typeface.BOLD);

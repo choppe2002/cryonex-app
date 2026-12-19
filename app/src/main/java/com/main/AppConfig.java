@@ -7,16 +7,16 @@ import android.graphics.Color;
 import org.json.JSONObject;
 
 /**
- * Cryonex V1.6 central configuration — persisted in SharedPreferences.
+ * Aurora V1.6 central configuration — persisted in SharedPreferences.
  */
-public final class CryonexConfig {
-    private static final String PREFS = "cryonex_v14_cfg";
+public final class AppConfig {
+    private static final String PREFS = "ui_cfg";
 
     // Execution mode (Root Daemon only)
     public static final int MODE_ROOT    = 0;
     public static final int MODE_VM      = 1;
 
-    // Cryonex Shield preset profiles
+    // Aurora Shield preset profiles
     public static final int SHIELD_PROFILE_BALANCED = 0;
     public static final int SHIELD_PROFILE_STRICT   = 1;
     public static final int SHIELD_PROFILE_CUSTOM   = 2;
@@ -239,7 +239,7 @@ public final class CryonexConfig {
             Color.parseColor("#FF94A3B8")  // Slate Silver
     };
 
-    private CryonexConfig() {}
+    private AppConfig() {}
 
     public static void load(Context ctx) {
         SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);

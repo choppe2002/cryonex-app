@@ -31,8 +31,8 @@ import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.AppCompatButton;
 
-import com.cryonex.app.BuildConfig;
-import com.cryonex.app.R;
+import com.aurora.hud.BuildConfig;
+import com.aurora.hud.R;
 
 import java.util.Locale;
 
@@ -61,7 +61,7 @@ public class LoginActivity extends AppCompatActivity {
 
         TextView txtLoginTitle = findViewById(R.id.txtLoginTitle);
         if (txtLoginTitle != null) {
-            String left = "CRYONEX ";
+            String left = "AURORA ";
             String right = "V" + BuildConfig.VERSION_NAME;
             SpannableString ss = new SpannableString(left + right);
             ss.setSpan(new ForegroundColorSpan(Color.parseColor("#FFF8FAFC")),
@@ -107,7 +107,7 @@ public class LoginActivity extends AppCompatActivity {
         String devId = DeviceIdHelper.getDeviceId(this);
         txtDeviceIdFoot.setText("Device ID: " + devId.substring(0, Math.min(16, devId.length())).toUpperCase(Locale.US));
 
-        SharedPreferences uiPrefs = getSharedPreferences("cryonex_prefs", MODE_PRIVATE);
+        SharedPreferences uiPrefs = getSharedPreferences("ui_prefs", MODE_PRIVATE);
         boolean remember = uiPrefs.getBoolean("rememberKey", true);
         if (cbRememberKey != null) {
             cbRememberKey.setChecked(remember);
@@ -160,7 +160,7 @@ public class LoginActivity extends AppCompatActivity {
             String k = !lastRejectedKey.isEmpty() ? lastRejectedKey : etLicenseKey.getText().toString().trim();
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm != null && !k.isEmpty()) {
-                cm.setPrimaryClip(ClipData.newPlainText("Cryonex Key", k));
+                cm.setPrimaryClip(ClipData.newPlainText("Aurora Key", k));
                 AppUpdater.showBanner(this, "Key copied", AppUpdater.BANNER_SUCCESS);
             }
         });
@@ -198,7 +198,7 @@ public class LoginActivity extends AppCompatActivity {
                 return;
             }
         } catch (Exception ignored) {}
-        AppUpdater.showBanner(this, "Telegram: @CryonexPubg", AppUpdater.BANNER_INFO);
+        AppUpdater.showBanner(this, "Telegram: @AuroraPubg", AppUpdater.BANNER_INFO);
     }
 
     private void bindInputFocusHighlight(EditText editText, LinearLayout container) {
@@ -333,7 +333,7 @@ public class LoginActivity extends AppCompatActivity {
             showError("Enter a valid license key.");
             return;
         }
-        SharedPreferences uiPrefs = getSharedPreferences("cryonex_prefs", MODE_PRIVATE);
+        SharedPreferences uiPrefs = getSharedPreferences("ui_prefs", MODE_PRIVATE);
         if (cbRememberKey != null && cbRememberKey.isChecked()) {
             uiPrefs.edit().putString("rememberedKeyText", key).apply();
         }

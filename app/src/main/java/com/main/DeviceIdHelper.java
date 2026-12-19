@@ -36,13 +36,13 @@ public final class DeviceIdHelper {
            .append(safe(Build.MANUFACTURER)).append('/')
            .append(safe(Build.MODEL)).append('|');
 
-        // 2. Hardware-backed Widevine DRM Unique ID (stable with fixed Cryonex signing key)
+        // 2. Hardware-backed Widevine DRM Unique ID (stable with fixed Aurora signing key)
         String drmHex = readWidevineId();
         if (drmHex != null && !drmHex.isEmpty()) {
             raw.append("drm:").append(drmHex).append('|');
         }
 
-        // 3. Android SSAID (stable across uninstall/reinstall/updates with fixed Cryonex signing key)
+        // 3. Android SSAID (stable across uninstall/reinstall/updates with fixed Aurora signing key)
         String androidId = readAndroidId(ctx);
         if (androidId != null && !androidId.isEmpty()) {
             raw.append("aid:").append(androidId);

@@ -1,4 +1,4 @@
-// CryonexApp/daemon/Protocol.h — Omega Request/Response layout + Cryonex V1.6 binary IPC protocol
+// AuroraApp/daemon/Protocol.h — Omega Request/Response layout + Aurora V1.6 binary IPC protocol
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -133,12 +133,13 @@ namespace OmegaProto {
     static_assert(sizeof(Response)    == 0x10698, "OmegaProto::Response must be 67,224 bytes");
 }
 
-// Cryonex V1.6 active frame protocol over per-session randomized abstract Unix Domain Socket
+// Session frame protocol over a per-session randomized abstract Unix Domain Socket.
+// The wire tags are opaque build constants shared by the JNI bridge and the daemon.
 namespace Proto {
-    inline constexpr const char* UNIX_SOCKET_NAME = "a9c4e71b3d08f2";
+    inline constexpr const char* UNIX_SOCKET_NAME = "3f7c1a9e5b2d48";
     inline constexpr uint16_t PORT = 27015;
-    inline constexpr uint32_t MAGIC = 0x43583136; // "CX16"
-    inline constexpr uint32_t AUTH_MAGIC = 0x43584155; // "CXAU"
+    inline constexpr uint32_t MAGIC = 0x7A3D91C5;
+    inline constexpr uint32_t AUTH_MAGIC = 0x5E2B84F1;
     inline constexpr int MAX_PLAYERS  = 64;
     inline constexpr int MAX_VEHICLES = 32;
     inline constexpr int MAX_ITEMS    = 160;
@@ -244,7 +245,7 @@ namespace Proto {
     }; // 32 bytes
 
     struct AuthHandshake {
-        uint32_t magic;      // AUTH_MAGIC ("CXAU")
+        uint32_t magic;      // AUTH_MAGIC
         uint16_t tokenLen;
         uint16_t deviceLen;
         char     token[256];

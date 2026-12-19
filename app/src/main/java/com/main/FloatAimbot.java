@@ -22,12 +22,12 @@ import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 
-import com.cryonex.app.R;
+import com.aurora.hud.R;
 
 public class FloatAimbot extends Service {
     static {
         try {
-            System.loadLibrary("cryonex");
+            System.loadLibrary("hudcore");
         } catch (UnsatisfiedLinkError ignored) {}
     }
 
@@ -67,7 +67,7 @@ public class FloatAimbot extends Service {
         inst.floatingView.post(() -> {
             if (inst.floatingView == null || inst.windowManager == null || inst.params == null) return;
             Overlay.rebindWindowWithPrivacy(inst.windowManager, inst.floatingView, inst.params,
-                    hide, CryonexConfig.trustedOverlay);
+                    hide, AppConfig.trustedOverlay);
         });
     }
 
@@ -75,21 +75,21 @@ public class FloatAimbot extends Service {
         if (syncingUi) return;
         syncingUi = true;
         try {
-            if (swTouchAim != null) swTouchAim.setChecked(CryonexConfig.touchAimEnabled);
-            if (swFov != null) swFov.setChecked(CryonexConfig.aimVisualEnabled);
-            if (swLead != null) swLead.setChecked(CryonexConfig.aimShowLead);
-            int curBone = Math.max(0, Math.min(3, CryonexConfig.aimTargetBone));
+            if (swTouchAim != null) swTouchAim.setChecked(AppConfig.touchAimEnabled);
+            if (swFov != null) swFov.setChecked(AppConfig.aimVisualEnabled);
+            if (swLead != null) swLead.setChecked(AppConfig.aimShowLead);
+            int curBone = Math.max(0, Math.min(3, AppConfig.aimTargetBone));
             if (boneBtn != null) boneBtn.setText("BONE: " + BONE_NAMES[curBone] + "  ↻");
             if (calibBtn != null) {
-                calibBtn.setText(CryonexConfig.touchCalibrated ? "RECALIBRATE TOUCH ✓" : "AUTO CALIBRATE TOUCH");
+                calibBtn.setText(AppConfig.touchCalibrated ? "RECALIBRATE TOUCH ✓" : "AUTO CALIBRATE TOUCH");
             }
             if (moveZoneBtn != null) {
                 moveZoneBtn.setText(FloatLogo.isTouchZoneMoving ? "LOCK TOUCH ZONE ✓" : "MOVE TOUCH ZONE");
             }
-            int fov = Math.max(40, Math.min(400, (int) CryonexConfig.aimFovRadius));
+            int fov = Math.max(40, Math.min(400, (int) AppConfig.aimFovRadius));
             if (txtFov != null) txtFov.setText("FOV Radius: " + fov + "px");
             if (sbFov != null) sbFov.setProgress(fov - 40);
-            int sm = Math.max(1, Math.min(20, CryonexConfig.aimSmoothness));
+            int sm = Math.max(1, Math.min(20, AppConfig.aimSmoothness));
             if (txtSm != null) txtSm.setText("Smoothness: " + sm);
             if (sbSm != null) sbSm.setProgress(sm - 1);
         } finally {
@@ -119,7 +119,7 @@ public class FloatAimbot extends Service {
             return;
         }
         try {
-            CryonexConfig.load(this);
+            AppConfig.load(this);
             windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
 
             LinearLayout container = new LinearLayout(this);
@@ -144,7 +144,7 @@ public class FloatAimbot extends Service {
             int mPad = dp(3);
             miniHalo.setPadding(mPad, mPad, mPad, mPad);
             ImageView miniLogo = new ImageView(this);
-            miniLogo.setImageResource(R.drawable.cx_logo);
+            miniLogo.setImageResource(R.drawable.hero_logo);
             miniLogo.setScaleType(ImageView.ScaleType.CENTER_CROP);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 miniLogo.setOutlineProvider(new ViewOutlineProvider() {
@@ -184,12 +184,12 @@ public class FloatAimbot extends Service {
             swTouchAim.setText("Touch Aimbot");
             swTouchAim.setTextColor(Color.parseColor("#FF4ADE80"));
             swTouchAim.setTextSize(11.5f);
-            swTouchAim.setChecked(CryonexConfig.touchAimEnabled);
+            swTouchAim.setChecked(AppConfig.touchAimEnabled);
             swTouchAim.setOnCheckedChangeListener((b, checked) -> {
                 if (syncingUi) return;
-                CryonexConfig.touchAimEnabled = checked;
-                if (!checked) CryonexConfig.aimQuickIconArmed = false;
-                CryonexConfig.save(this);
+                AppConfig.touchAimEnabled = checked;
+                if (!checked) AppConfig.aimQuickIconArmed = false;
+                AppConfig.save(this);
                 FloatLogo.syncTouchAimToNative();
                 FloatLogo.syncAimFromConfig();
             });
@@ -200,11 +200,11 @@ public class FloatAimbot extends Service {
             swFov.setText("Target Overlay");
             swFov.setTextColor(Color.parseColor("#FFE2E8F0"));
             swFov.setTextSize(11.5f);
-            swFov.setChecked(CryonexConfig.aimVisualEnabled);
+            swFov.setChecked(AppConfig.aimVisualEnabled);
             swFov.setOnCheckedChangeListener((b, checked) -> {
                 if (syncingUi) return;
-                CryonexConfig.aimVisualEnabled = checked;
-                CryonexConfig.save(this);
+                AppConfig.aimVisualEnabled = checked;
+                AppConfig.save(this);
                 try { FloatLogo.SettingValue(12, checked); } catch (Throwable ignored) {}
                 FloatLogo.syncAimFromConfig();
             });
@@ -215,11 +215,11 @@ public class FloatAimbot extends Service {
             swLead.setText("Velocity Lead");
             swLead.setTextColor(Color.parseColor("#FFCBD5E1"));
             swLead.setTextSize(11f);
-            swLead.setChecked(CryonexConfig.aimShowLead);
+            swLead.setChecked(AppConfig.aimShowLead);
             swLead.setOnCheckedChangeListener((b, checked) -> {
                 if (syncingUi) return;
-                CryonexConfig.aimShowLead = checked;
-                CryonexConfig.save(this);
+                AppConfig.aimShowLead = checked;
+                AppConfig.save(this);
                 FloatLogo.syncTouchAimToNative();
                 FloatLogo.syncAimFromConfig();
             });
@@ -227,7 +227,7 @@ public class FloatAimbot extends Service {
 
             // One-Tap Touch Auto-Calibration Pill
             calibBtn = new TextView(this);
-            calibBtn.setText(CryonexConfig.touchCalibrated ? "RECALIBRATE TOUCH ✓" : "AUTO CALIBRATE TOUCH");
+            calibBtn.setText(AppConfig.touchCalibrated ? "RECALIBRATE TOUCH ✓" : "AUTO CALIBRATE TOUCH");
             calibBtn.setTextColor(Color.parseColor("#FFFACC15"));
             calibBtn.setTextSize(10f);
             calibBtn.setTypeface(null, Typeface.BOLD);
@@ -267,7 +267,7 @@ public class FloatAimbot extends Service {
 
             // Quick Bone Cycle Pill
             boneBtn = new TextView(this);
-            int curBone = Math.max(0, Math.min(3, CryonexConfig.aimTargetBone));
+            int curBone = Math.max(0, Math.min(3, AppConfig.aimTargetBone));
             boneBtn.setText("BONE: " + BONE_NAMES[curBone] + "  ↻");
             boneBtn.setTextColor(Color.parseColor("#FFF8FAFC"));
             boneBtn.setTextSize(10.5f);
@@ -285,16 +285,16 @@ public class FloatAimbot extends Service {
             bLp.bottomMargin = dp(6);
             boneBtn.setLayoutParams(bLp);
             boneBtn.setOnClickListener(v -> {
-                CryonexConfig.aimTargetBone = (CryonexConfig.aimTargetBone + 1) % 4;
-                boneBtn.setText("BONE: " + BONE_NAMES[CryonexConfig.aimTargetBone] + "  ↻");
-                CryonexConfig.save(this);
-                try { FloatLogo.Target(CryonexConfig.aimTargetBone); } catch (Throwable ignored) {}
+                AppConfig.aimTargetBone = (AppConfig.aimTargetBone + 1) % 4;
+                boneBtn.setText("BONE: " + BONE_NAMES[AppConfig.aimTargetBone] + "  ↻");
+                AppConfig.save(this);
+                try { FloatLogo.Target(AppConfig.aimTargetBone); } catch (Throwable ignored) {}
                 FloatLogo.syncAimFromConfig();
             });
             container.addView(boneBtn);
 
             // Synchronized FOV Radius Slider (shared live with Menu Aiming Tab!)
-            int initFov = Math.max(40, Math.min(400, (int) CryonexConfig.aimFovRadius));
+            int initFov = Math.max(40, Math.min(400, (int) AppConfig.aimFovRadius));
             txtFov = new TextView(this);
             txtFov.setText("FOV Radius: " + initFov + "px");
             txtFov.setTextColor(Color.parseColor("#FF94A3B8"));
@@ -311,20 +311,20 @@ public class FloatAimbot extends Service {
                     int val = 40 + progress;
                     txtFov.setText("FOV Radius: " + val + "px");
                     if (syncingUi || !fromUser) return;
-                    CryonexConfig.aimFovRadius = val;
+                    AppConfig.aimFovRadius = val;
                     try { AimbotPOV(val); } catch (Throwable ignored) {}
                     FloatLogo.syncAimFromConfig();
                 }
                 @Override public void onStartTrackingTouch(SeekBar seekBar) {}
                 @Override
                 public void onStopTrackingTouch(SeekBar seekBar) {
-                    CryonexConfig.save(FloatAimbot.this);
+                    AppConfig.save(FloatAimbot.this);
                 }
             });
             container.addView(sbFov);
 
             // Synchronized Smoothness Slider
-            int initSm = Math.max(1, Math.min(20, CryonexConfig.aimSmoothness));
+            int initSm = Math.max(1, Math.min(20, AppConfig.aimSmoothness));
             txtSm = new TextView(this);
             txtSm.setText("Smoothness: " + initSm);
             txtSm.setTextColor(Color.parseColor("#FF94A3B8"));
@@ -342,14 +342,14 @@ public class FloatAimbot extends Service {
                     int val = 1 + progress;
                     txtSm.setText("Smoothness: " + val);
                     if (syncingUi || !fromUser) return;
-                    CryonexConfig.aimSmoothness = val;
+                    AppConfig.aimSmoothness = val;
                     FloatLogo.syncTouchAimToNative();
                     FloatLogo.syncAimFromConfig();
                 }
                 @Override public void onStartTrackingTouch(SeekBar seekBar) {}
                 @Override
                 public void onStopTrackingTouch(SeekBar seekBar) {
-                    CryonexConfig.save(FloatAimbot.this);
+                    AppConfig.save(FloatAimbot.this);
                 }
             });
             container.addView(sbSm);
@@ -360,7 +360,7 @@ public class FloatAimbot extends Service {
 
             int wmFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                     | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
-            if (CryonexConfig.hideFromCapture) {
+            if (AppConfig.hideFromCapture) {
                 wmFlags |= WindowManager.LayoutParams.FLAG_SECURE;
             }
             params = new WindowManager.LayoutParams(
@@ -371,8 +371,8 @@ public class FloatAimbot extends Service {
                     PixelFormat.TRANSLUCENT
             );
             params.dimAmount = 0f;
-            params.setTitle("PointerCalibration");
-            Overlay.configureLayoutParamsPrivacy(params, CryonexConfig.hideFromCapture, CryonexConfig.trustedOverlay);
+            params.setTitle("input_layer");
+            Overlay.configureLayoutParamsPrivacy(params, AppConfig.hideFromCapture, AppConfig.trustedOverlay);
             params.gravity = Gravity.TOP | Gravity.END;
             params.x = dp(14);
             params.y = dp(90);

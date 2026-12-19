@@ -14,5 +14,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "CryonexApp"
+rootProject.name = "AuroraApp"
 include(":app", ":xposed-api")

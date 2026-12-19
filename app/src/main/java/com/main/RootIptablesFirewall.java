@@ -31,13 +31,13 @@ import java.util.concurrent.atomic.AtomicLong;
  *  - Layer 4: Per-UID TCP (tcp-reset) & UDP (DROP) port rules
  *  - Layer 6: TLS SNI string-match filter (xt_string on TCP/443 when kernel supports it)
  *  - Layer 7: DNS UDP/53 string-match + writable hosts sinkhole for blocked telemetry domains
- *  - Watchdog: Automatically re-applies CRYONEX_FW if Android netd flushes rules on WiFi <-> 4G+ switch
+ *  - Watchdog: Automatically re-applies NET_FW if Android netd flushes rules on WiFi <-> 4G+ switch
  */
 public final class RootIptablesFirewall {
-    private static final String CHAIN = "CRYONEX_FW";
-    private static final String DNS_CHAIN = "CRYONEX_DNS";
-    private static final String HOSTS_BEGIN = "# CRYONEX_SHIELD_BEGIN";
-    private static final String HOSTS_END   = "# CRYONEX_SHIELD_END";
+    private static final String CHAIN = "NET_FW";
+    private static final String DNS_CHAIN = "NET_DNS";
+    private static final String HOSTS_BEGIN = "# AURORA_SHIELD_BEGIN";
+    private static final String HOSTS_END   = "# AURORA_SHIELD_END";
     private static final String[] ACE_CHANNEL_10012_TARGETS = {
             "150.109.0.38",
             "150.109.0.45",
@@ -252,7 +252,7 @@ public final class RootIptablesFirewall {
                 + "iptables -t nat -N " + DNS_CHAIN + " 2>/dev/null || iptables -t nat -F " + DNS_CHAIN + "; "
                 + "(" + redir + ") && "
                 + "iptables -t nat -I OUTPUT 1 -m owner --uid-owner " + uid + " -j " + DNS_CHAIN
-                + " 2>/dev/null && echo CX_DNS_NAT_OK; ";
+                + " 2>/dev/null && echo SG_DNS_NAT_OK; ";
     }
 
     private static String buildApplySnippet(String bin, int uid,
@@ -275,7 +275,7 @@ public final class RootIptablesFirewall {
             sb.append(bin).append(" -A ").append(CHAIN).append(" -d ::1 -j RETURN; ");
             sb.append(bin).append(" -A ").append(CHAIN).append(" -j DROP; ");
             sb.append(bin).append(" -I OUTPUT 1 -m owner --uid-owner ").append(uid).append(" -j ").append(CHAIN);
-            sb.append(" 2>/dev/null && echo CX_IPT6_OK; ");
+            sb.append(" 2>/dev/null && echo SG_IPT6_OK; ");
             return sb.toString();
         }
 
@@ -349,7 +349,7 @@ public final class RootIptablesFirewall {
         }
 
         // Layer 6 (TLS SNI on TCP/443) & Layer 7 (HTTP Host on TCP/80 + wire-format DNS QNAME on UDP/TCP 53)
-        // When RootDnsProxy (nat:15353) is active, it handles all 128+ UDP/53 domains with instant NXDOMAIN,
+        // When RootDnsProxy (randomized nat loopback port) is active, it handles all 128+ UDP/53 domains with instant NXDOMAIN,
         // so cap kernel xt_string Boyer-Moore scans to top 12 ACE-critical hosts to eliminate per-packet game jitter.
         if (blockedDomains != null && !blockedDomains.isEmpty()) {
             int maxDomains = Math.min(blockedDomains.size(), dnsProxyReady ? 12 : 36);
@@ -410,9 +410,9 @@ public final class RootIptablesFirewall {
         }
         sb.append(bin).append(" -I OUTPUT 1 -m owner --uid-owner ").append(uid).append(" -j ").append(CHAIN);
         if (!ipv6) {
-            sb.append(" && echo CX_IPT_OK");
+            sb.append(" && echo SG_IPT_OK");
         } else {
-            sb.append(" 2>/dev/null && echo CX_IPT6_OK");
+            sb.append(" 2>/dev/null && echo SG_IPT6_OK");
         }
         sb.append("; ");
         return sb.toString();
@@ -422,19 +422,19 @@ public final class RootIptablesFirewall {
         // Prefer KernelSU/Magisk systemless writable hosts paths; verify actual writability (erofs/ro /system fails touch)
         StringBuilder sb = new StringBuilder();
         sb.append("HFILE=''; ");
-        sb.append("for f in /data/adb/modules/bindhosts/system/etc/hosts /data/adb/modules/hosts/system/etc/hosts /data/adb/modules/cryonex_hosts/system/etc/hosts /system/etc/hosts; do ");
+        sb.append("for f in /data/adb/modules/bindhosts/system/etc/hosts /data/adb/modules/hosts/system/etc/hosts /data/adb/modules/hosts_guard/system/etc/hosts /system/etc/hosts; do ");
         sb.append("if [ -f \"$f\" ] && (cat \"$f\" >/dev/null 2>&1) && (touch \"$f\" 2>/dev/null); then HFILE=\"$f\"; break; fi; done; ");
         // /system is read-only on every modern device and no hosts module may be installed yet, which
         // used to leave HFILE empty and the sinkhole permanently in STANDBY. First use creates a
         // systemless module of its own; KernelSU overlays it on /system/etc/hosts at next boot.
         sb.append("if [ -z \"$HFILE\" ] && [ -d /data/adb/modules ]; then ");
-        sb.append("HM=/data/adb/modules/cryonex_hosts; ");
+        sb.append("HM=/data/adb/modules/hosts_guard; ");
         sb.append("mkdir -p \"$HM/system/etc\" 2>/dev/null; ");
         sb.append("if [ ! -f \"$HM/system/etc/hosts\" ]; then ");
         sb.append("cp /system/etc/hosts \"$HM/system/etc/hosts\" 2>/dev/null || printf '127.0.0.1 localhost\\n::1 ip6-localhost\\n' > \"$HM/system/etc/hosts\"; ");
         sb.append("fi; ");
         sb.append("if [ ! -f \"$HM/module.prop\" ]; then ");
-        sb.append("printf 'id=cryonex_hosts\\nname=Cryonex Hosts Sinkhole\\nversion=1\\nversionCode=1\\nauthor=Cryonex\\ndescription=Systemless hosts sinkhole for Cryonex Shield\\n' > \"$HM/module.prop\"; ");
+        sb.append("printf 'id=hosts_guard\\nname=Aurora Hosts Sinkhole\\nversion=1\\nversionCode=1\\nauthor=Aurora\\ndescription=Systemless hosts sinkhole for Aurora Shield\\n' > \"$HM/module.prop\"; ");
         sb.append("fi; ");
         sb.append("if touch \"$HM/system/etc/hosts\" 2>/dev/null; then HFILE=\"$HM/system/etc/hosts\"; fi; ");
         sb.append("fi; ");
@@ -449,7 +449,7 @@ public final class RootIptablesFirewall {
                     sb.append(":: ").append(clean).append("\\n");
                 }
             }
-            sb.append(HOSTS_END).append("\\n' >> \"$HFILE\" 2>/dev/null && echo CX_HOSTS_OK; ");
+            sb.append(HOSTS_END).append("\\n' >> \"$HFILE\" 2>/dev/null && echo SG_HOSTS_OK; ");
         }
         sb.append("fi; ");
         return sb.toString();
@@ -481,21 +481,21 @@ public final class RootIptablesFirewall {
         List<String> userBlockedIps = ShieldRulesStore.loadBlockedIps(ctx);
         List<ShieldRulesStore.IpPortRule> extraIpPorts = ShieldRulesStore.loadBlockedIpPorts(ctx);
         List<String> blockedDomains = ShieldRulesStore.loadBlockedDomains(ctx);
-        boolean blockDotQuic = CryonexConfig.shieldBlockDotQuic
-                || CryonexConfig.shieldProfile == CryonexConfig.SHIELD_PROFILE_STRICT;
-        boolean blockIpv6Leak = CryonexConfig.shieldBlockIpv6Leak
-                || CryonexConfig.shieldProfile == CryonexConfig.SHIELD_PROFILE_STRICT;
+        boolean blockDotQuic = AppConfig.shieldBlockDotQuic
+                || AppConfig.shieldProfile == AppConfig.SHIELD_PROFILE_STRICT;
+        boolean blockIpv6Leak = AppConfig.shieldBlockIpv6Leak
+                || AppConfig.shieldProfile == AppConfig.SHIELD_PROFILE_STRICT;
 
         // Wipe stale ACE MRPCS / tss_tmp bytecode cache before fresh arming (skip on watchdog re-apply)
         if (!preserveCounters) {
             RootShieldToolkit.cleanAceRuntimeCache(targetPkg);
         }
 
-        // Start local Root DNS filter proxy (127.0.0.1:15353) so UDP/53 blocks work even without xt_string or bindhosts
+        // Start local Root DNS filter proxy (127.0.0.1 ephemeral port) so UDP/53 blocks work even without xt_string or bindhosts
         boolean dnsProxyReady = RootDnsProxy.start(blockedDomains, blockIpv6Leak);
 
         // Resolve ONLY dedicated ACE/crash-only domains to raw L3 IPs (never resolve all 128 cloud/qq/igamecj domains
-        // into unscoped IP DROPs, which collide with shared Tencent Cloud gameplay VIPs and bloat CRYONEX_FW!).
+        // into unscoped IP DROPs, which collide with shared Tencent Cloud gameplay VIPs and bloat NET_FW!).
         // All 128+ domains remain blocked cleanly at L7 via RootDnsProxy (NXDOMAIN) + hosts sinkhole.
         List<String> resolvedDomIps;
         if (preserveCounters && !cachedResolvedDomIps.isEmpty()) {
@@ -518,10 +518,10 @@ public final class RootIptablesFirewall {
                 + "ss -K dst 150.109.0.38 2>/dev/null || true; ";
 
         String out = runSu(script);
-        boolean ok = out.contains("CX_IPT_OK");
-        ipv6ChainSupported = out.contains("CX_IPT6_OK");
-        hostsSinkholeActive = out.contains("CX_HOSTS_OK");
-        dnsNatActive = dnsProxyReady && out.contains("CX_DNS_NAT_OK");
+        boolean ok = out.contains("SG_IPT_OK");
+        ipv6ChainSupported = out.contains("SG_IPT6_OK");
+        hostsSinkholeActive = out.contains("SG_HOSTS_OK");
+        dnsNatActive = dnsProxyReady && out.contains("SG_DNS_NAT_OK");
         if (!dnsNatActive && dnsProxyReady) {
             RootDnsProxy.stop();
         }
@@ -544,7 +544,7 @@ public final class RootIptablesFirewall {
             }
             isRunning.set(true);
             startWatchdog(ctx);
-            String profile = CryonexConfig.getShieldProfileLabel(CryonexConfig.shieldProfile);
+            String profile = AppConfig.getShieldProfileLabel(AppConfig.shieldProfile);
             return new ApplyResult(true, "Kernel Shield active (" + profile + ", UID " + uid + ")", uid);
         } else {
             RootDnsProxy.stop();
@@ -613,7 +613,7 @@ public final class RootIptablesFirewall {
                     applyInternal(ctx, pkg, true);
                 }
             }
-        }, "cx-fw-netcb").start();
+        }, "hud-fw-netcb").start();
     }
 
     private static void registerNetworkCallback(Context ctx) {
@@ -682,7 +682,7 @@ public final class RootIptablesFirewall {
                 }
             }
             watchdogRunning.set(false);
-        }, "cx-fw-watchdog");
+        }, "hud-fw-watchdog");
         t.setDaemon(true);
         t.start();
     }
@@ -693,7 +693,7 @@ public final class RootIptablesFirewall {
     }
 
     /**
-     * Re-attaches to an already-live CRYONEX_FW kernel chain after an OS process restart
+     * Re-attaches to an already-live NET_FW kernel chain after an OS process restart
      * without flushing or zeroing live blocked/allowed counters, and restores RootDnsProxy if needed.
      */
     public static boolean reattachOrRefresh(Context ctx, String targetPkg) {
@@ -710,7 +710,7 @@ public final class RootIptablesFirewall {
                     + "NAT=$(iptables -t nat -L OUTPUT -n 2>/dev/null | grep -c " + DNS_CHAIN + "); "
                     + "QUIC=$(iptables -L " + CHAIN + " -n 2>/dev/null | grep -E -c 'udp dpt:443'); "
                     + "IPV6DROP=$(ip6tables -L " + CHAIN + " -n 2>/dev/null | grep -E -c 'DROP'); "
-                    + "HOSTS=$(grep -Fq '" + HOSTS_BEGIN + "' /system/etc/hosts /data/adb/modules/cryonex_hosts/system/etc/hosts /data/adb/modules/hosts/system/etc/hosts 2>/dev/null && echo 1 || echo 0); "
+                    + "HOSTS=$(grep -Fq '" + HOSTS_BEGIN + "' /system/etc/hosts /data/adb/modules/hosts_guard/system/etc/hosts /data/adb/modules/hosts/system/etc/hosts 2>/dev/null && echo 1 || echo 0); "
                     + "echo ${V6:-0}:${NAT:-0}:${QUIC:-0}:${IPV6DROP:-0}:${HOSTS:-0}");
             String[] p = probe.trim().split(":");
             int v6 = 0, nat = 0, quic = 0, ipv6Drop = 0, hosts = 0;
@@ -728,15 +728,15 @@ public final class RootIptablesFirewall {
             if (nat > 0) {
                 if (!RootDnsProxy.isRunning() && ctx != null) {
                     Context appCtx = ctx.getApplicationContext();
-                    CryonexConfig.load(appCtx);
+                    AppConfig.load(appCtx);
                     List<String> doms = ShieldRulesStore.loadBlockedDomains(appCtx);
                     if (!doms.isEmpty()) {
-                        RootDnsProxy.start(doms, CryonexConfig.shieldBlockIpv6Leak);
+                        RootDnsProxy.start(doms, AppConfig.shieldBlockIpv6Leak);
                     }
                 }
                 dnsNatActive = RootDnsProxy.isRunning();
                 if (!dnsNatActive) {
-                    // Never leave CRYONEX_DNS redirecting UID UDP/53 to a closed listener port
+                    // Never leave NET_DNS redirecting UID UDP/53 to a closed listener port
                     runSu(buildNatDnsCleanupSnippet() + "true");
                 }
             } else {

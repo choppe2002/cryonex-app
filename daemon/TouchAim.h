@@ -1,4 +1,4 @@
-// CryonexApp/daemon/TouchAim.h — Hardened Hardware-Cloned EVIOCGRAB Multi-Touch Proxy + Angle-Based Calibrator
+// AuroraApp/daemon/TouchAim.h — Hardened Hardware-Cloned EVIOCGRAB Multi-Touch Proxy + Angle-Based Calibrator
 #pragma once
 
 #include "Math.h"
@@ -834,7 +834,6 @@ public:
     }
 
     void FillTelemetry(Proto::TouchTelemetry& out) {
-        ProbePanelOnce();
         out.calibState = mCalibState;
         out.touchReady = (mBackend != BACKEND_NONE) ? 1 : 0;
         out.backendType = mBackend;
@@ -954,7 +953,7 @@ private:
             char devName[128]{};
             if (ioctl(fd, EVIOCGNAME(sizeof(devName) - 1), devName) >= 0) {
                 if (strstr(devName, "fts_ts_aux") != nullptr ||
-                    strstr(devName, "cryonex") != nullptr) {
+                    strstr(devName, "aurora") != nullptr) {
                     close(fd);
                     continue;
                 }

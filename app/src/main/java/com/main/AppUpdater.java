@@ -41,8 +41,8 @@ import android.widget.TextView;
 import androidx.appcompat.widget.AppCompatButton;
 import androidx.core.content.FileProvider;
 
-import com.cryonex.app.BuildConfig;
-import com.cryonex.app.R;
+import com.aurora.hud.BuildConfig;
+import com.aurora.hud.R;
 
 import org.json.JSONObject;
 
@@ -65,10 +65,23 @@ import java.util.Locale;
  * - Launches Android Package Installer via FileProvider for seamless in-place updates
  */
 public final class AppUpdater {
-    private static final String MANIFEST_URL =
-            "https://github.com/choppe2002/cryonex-app/releases/latest/download/update.json";
-    private static final String FALLBACK_APK_URL =
-            "https://github.com/choppe2002/cryonex-app/releases/latest/download/Cryonex.apk";
+    private static String manifestUrl() {
+        try {
+            String u = SplashActivity.updateManifestUrl();
+            return (u != null && !u.isEmpty()) ? u : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static String fallbackApkUrl() {
+        try {
+            String u = SplashActivity.apkDownloadUrl();
+            return (u != null && !u.isEmpty()) ? u : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
 
     public static final int BANNER_INFO    = 0;
     public static final int BANNER_SUCCESS = 1;
@@ -170,7 +183,7 @@ public final class AppUpdater {
         int pad = dp(act, Math.max(9f, sizeDp * 0.16f));
         logoWrap.setPadding(pad, pad, pad, pad);
         ImageView iv = new ImageView(act);
-        iv.setImageResource(R.drawable.cx_logo);
+        iv.setImageResource(R.drawable.hero_logo);
         iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             iv.setOutlineProvider(new ViewOutlineProvider() {
@@ -270,7 +283,7 @@ public final class AppUpdater {
         else accentColor = Color.parseColor("#FF8B5CF6");
 
         LinearLayout pill = new LinearLayout(ctx);
-        pill.setTag("cx_floating_banner");
+        pill.setTag("hud_floating_banner");
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
         GradientDrawable bg = new GradientDrawable(
@@ -284,13 +297,13 @@ public final class AppUpdater {
             pill.setElevation(dpCtx(ctx, 10));
         }
 
-        // Mini circular glowing Cryonex logo badge
+        // Mini circular glowing Aurora logo badge
         FrameLayout miniHalo = new FrameLayout(ctx);
         miniHalo.setBackgroundResource(R.drawable.logo_glow_circle);
         int mPad = dpCtx(ctx, 3);
         miniHalo.setPadding(mPad, mPad, mPad, mPad);
         ImageView miniLogo = new ImageView(ctx);
-        miniLogo.setImageResource(R.drawable.cx_logo);
+        miniLogo.setImageResource(R.drawable.hero_logo);
         miniLogo.setScaleType(ImageView.ScaleType.CENTER_CROP);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             miniLogo.setOutlineProvider(new ViewOutlineProvider() {
@@ -352,7 +365,7 @@ public final class AppUpdater {
                 MAIN_HANDLER.removeCallbacks(pendingBannerDismiss);
                 pendingBannerDismiss = null;
             }
-            View old = parent.findViewWithTag("cx_floating_banner");
+            View old = parent.findViewWithTag("hud_floating_banner");
             if (old != null) parent.removeView(old);
 
             LinearLayout pill = buildAuroraBannerPill(activity, message, type);
@@ -435,7 +448,7 @@ public final class AppUpdater {
                 int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
-                if (CryonexConfig.hideFromCapture) {
+                if (AppConfig.hideFromCapture) {
                     flags |= WindowManager.LayoutParams.FLAG_SECURE;
                 }
                 WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
@@ -445,7 +458,7 @@ public final class AppUpdater {
                         flags,
                         PixelFormat.TRANSLUCENT);
                 lp.dimAmount = 0f;
-                lp.setTitle("StatusBanner");
+                lp.setTitle("status_layer");
                 lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
                 lp.y = dpCtx(appCtx, 38);
 
@@ -499,7 +512,7 @@ public final class AppUpdater {
         int p = dp(activity, 22);
         card.setPadding(p, p, p, p);
 
-        // Pulsing Circular Cryonex Logo Badge
+        // Pulsing Circular Aurora Logo Badge
         FrameLayout logoWrap = buildCircularLogoBadge(activity, 68);
         card.addView(logoWrap, new LinearLayout.LayoutParams(dp(activity, 68), dp(activity, 68)));
         ObjectAnimator pulseAnim = startPulseAnimation(logoWrap);
@@ -1027,7 +1040,7 @@ public final class AppUpdater {
         card.addView(logoWrap, new LinearLayout.LayoutParams(dp(activity, 58), dp(activity, 58)));
 
         TextView tvTitle = new TextView(activity);
-        tvTitle.setText("Cryonex Shield Activity");
+        tvTitle.setText("Aurora Shield Activity");
         tvTitle.setTextColor(Color.parseColor("#FFF8FAFC"));
         tvTitle.setTextSize(18f);
         tvTitle.setTypeface(null, android.graphics.Typeface.BOLD);
@@ -1190,7 +1203,7 @@ public final class AppUpdater {
             conn.setConnectTimeout(connectMs);
             conn.setReadTimeout(readMs);
             conn.setUseCaches(false);
-            conn.setRequestProperty("User-Agent", "CryonexApp/" + BuildConfig.VERSION_NAME);
+            conn.setRequestProperty("User-Agent", "AuroraApp/" + BuildConfig.VERSION_NAME);
             conn.setRequestProperty("Connection", "close");
 
             int code = conn.getResponseCode();
@@ -1214,7 +1227,9 @@ public final class AppUpdater {
     private static UpdateInfo fetchLatestManifest() throws Exception {
         HttpURLConnection conn = null;
         try {
-            conn = openFollowingRedirects(MANIFEST_URL, 10000, 12000);
+            String manifest = manifestUrl();
+            if (manifest.isEmpty()) throw new IOException("Update endpoint unavailable");
+            conn = openFollowingRedirects(manifest, 10000, 12000);
             int code = conn.getResponseCode();
             if (code != 200) {
                 throw new IOException("HTTP " + code);
@@ -1230,9 +1245,10 @@ public final class AppUpdater {
             info.tag = obj.optString("tag", "");
             info.versionCode = obj.optInt("versionCode", 0);
             info.versionName = obj.optString("versionName", info.tag);
-            info.apkUrl = obj.optString("apkUrl", FALLBACK_APK_URL);
+            String fallbackApk = fallbackApkUrl();
+            info.apkUrl = obj.optString("apkUrl", fallbackApk);
             info.changelog = obj.optString("changelog", "");
-            if (info.apkUrl.isEmpty()) info.apkUrl = FALLBACK_APK_URL;
+            if (info.apkUrl.isEmpty()) info.apkUrl = fallbackApk;
             return info;
         } finally {
             if (conn != null) conn.disconnect();
@@ -1358,7 +1374,7 @@ public final class AppUpdater {
         if (raw == null || raw.trim().isEmpty()) return fallback;
         String cleaned = raw.trim();
         int colonIdx = cleaned.indexOf(':');
-        if (colonIdx > 0 && colonIdx < 40 && cleaned.substring(0, colonIdx).toLowerCase(Locale.US).contains("cryonex")) {
+        if (colonIdx > 0 && colonIdx < 40 && cleaned.substring(0, colonIdx).toLowerCase(Locale.US).contains("aurora")) {
             cleaned = cleaned.substring(colonIdx + 1).trim();
         }
         String[] parts = cleaned.contains("\n")
@@ -1381,8 +1397,8 @@ public final class AppUpdater {
         final boolean[] cancelled = {false};
         final StyledProgressHandle prog = showStyledProgressDialog(
                 activity,
-                "Updating Cryonex",
-                "Cryonex v" + info.versionName,
+                "Updating Aurora",
+                "Aurora v" + info.versionName,
                 "Connecting to server...",
                 true,
                 () -> cancelled[0] = true);
@@ -1391,8 +1407,8 @@ public final class AppUpdater {
         new Thread(() -> {
             File outDir = new File(activity.getCacheDir(), "updates");
             if (!outDir.exists()) outDir.mkdirs();
-            File tmpFile = new File(outDir, "Cryonex-update.apk.part");
-            File apkFile = new File(outDir, "Cryonex-update.apk");
+            File tmpFile = new File(outDir, "Aurora-update.apk.part");
+            File apkFile = new File(outDir, "Aurora-update.apk");
 
             HttpURLConnection conn = null;
             try {
@@ -1483,14 +1499,14 @@ public final class AppUpdater {
     }
 
     /**
-     * Silently installs the downloaded Cryonex APK via root using pm install-create + piped
+     * Silently installs the downloaded Aurora APK via root using pm install-create + piped
      * pm install-write (avoiding SELinux Binder FD rejection) and commits + relaunches SplashActivity
      * in a detached root subshell so self-kill during package replacement doesn't abort the relaunch.
      */
     private static boolean tryRootAutoInstallAndRelaunch(String pkgName, File apkFile) {
         if (apkFile == null || !apkFile.exists() || apkFile.length() < 100_000L) return false;
-        String safePkg = (pkgName != null ? pkgName : "com.cryonex.app").replaceAll("[^a-zA-Z0-9._-]", "");
-        if (safePkg.isEmpty()) safePkg = "com.cryonex.app";
+        String safePkg = (pkgName != null ? pkgName : "com.aurora.hud").replaceAll("[^a-zA-Z0-9._-]", "");
+        if (safePkg.isEmpty()) safePkg = "com.aurora.hud";
         String safePath = apkFile.getAbsolutePath().replace("'", "'\"'\"'");
         long size = apkFile.length();
         String script =
@@ -1500,9 +1516,9 @@ public final class AppUpdater {
                 "SID=$(pm install-create -r -g --user 0 2>/dev/null | sed -n 's/.*\\[\\([0-9]*\\)\\].*/\\1/p' | head -n 1); " +
                 "[ -n \"$SID\" ] || SID=$(pm install-create -r -g 2>/dev/null | sed -n 's/.*\\[\\([0-9]*\\)\\].*/\\1/p' | head -n 1); " +
                 "[ -n \"$SID\" ] || SID=$(pm install-create -r 2>/dev/null | sed -n 's/.*\\[\\([0-9]*\\)\\].*/\\1/p' | head -n 1); " +
-                "if [ -z \"$SID\" ]; then echo CX_OTA_FAIL; exit 0; fi; " +
+                "if [ -z \"$SID\" ]; then echo SG_OTA_FAIL; exit 0; fi; " +
                 "if ! cat \"$APK\" | pm install-write -S \"$SZ\" \"$SID\" base.apk - >/dev/null 2>&1; then " +
-                "  pm install-abandon \"$SID\" >/dev/null 2>&1 || true; echo CX_OTA_FAIL; exit 0; " +
+                "  pm install-abandon \"$SID\" >/dev/null 2>&1 || true; echo SG_OTA_FAIL; exit 0; " +
                 "fi; " +
                 "COMMIT_CMD=\"if pm install-commit $SID >/dev/null 2>&1; then " +
                 "rm -f '$APK' 2>/dev/null || true; sleep 0.7; " +
@@ -1511,7 +1527,7 @@ public final class AppUpdater {
                 "else pm install-abandon $SID >/dev/null 2>&1 || true; fi\"; " +
                 "if command -v setsid >/dev/null 2>&1; then setsid sh -c \"$COMMIT_CMD\" </dev/null >/dev/null 2>&1 & " +
                 "else nohup sh -c \"$COMMIT_CMD\" </dev/null >/dev/null 2>&1 & fi; " +
-                "echo CX_OTA_COMMITTING";
+                "echo SG_OTA_COMMITTING";
         Process p = null;
         try {
             p = Runtime.getRuntime().exec(new String[]{"su", "-c", script});
@@ -1521,7 +1537,7 @@ public final class AppUpdater {
                 while ((line = br.readLine()) != null) out.append(line).append('\n');
             }
             p.waitFor();
-            return out.toString().contains("CX_OTA_COMMITTING");
+            return out.toString().contains("SG_OTA_COMMITTING");
         } catch (Throwable ignored) {
             return false;
         } finally {
@@ -1555,7 +1571,7 @@ public final class AppUpdater {
             card.addView(tvTitle, tlp);
 
             TextView tvMsg = new TextView(activity);
-            tvMsg.setText("Enable 'Allow from this source' for Cryonex so updates can install directly inside the app.");
+            tvMsg.setText("Enable 'Allow from this source' for Aurora so updates can install directly inside the app.");
             tvMsg.setTextColor(Color.parseColor("#FFCBD5E1"));
             tvMsg.setTextSize(13f);
             tvMsg.setGravity(Gravity.CENTER);
@@ -1600,7 +1616,7 @@ public final class AppUpdater {
                             Uri.parse("package:" + activity.getPackageName()));
                     activity.startActivity(i);
                 } catch (Exception e) {
-                    showBanner(activity, "Open Settings -> Install unknown apps -> Cryonex", BANNER_INFO);
+                    showBanner(activity, "Open Settings -> Install unknown apps -> Aurora", BANNER_INFO);
                 }
             });
             permDlg.show();

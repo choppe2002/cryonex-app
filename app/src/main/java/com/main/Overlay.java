@@ -16,8 +16,8 @@ import android.view.SurfaceControl;
 import android.view.View;
 import android.view.WindowManager;
 
-import com.cryonex.app.BuildConfig;
-import com.cryonex.app.R;
+import com.aurora.hud.BuildConfig;
+import com.aurora.hud.R;
 import com.esp.ESPView;
 
 import java.io.File;
@@ -27,7 +27,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Cryonex V1.6 Overlay Window Service.
+ * Aurora V1.6 Overlay Window Service.
  * - Serializes daemon start/stop lifecycle via single-thread executor + session generation guard
  * - Properly tracks and cleans up non-root child processes (zero zombie daemon leaks)
  * - Strictly quotes shell paths and enforces native HMAC-SHA256 authorization
@@ -35,7 +35,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class Overlay extends Service {
     static {
         try {
-            System.loadLibrary("cryonex");
+            System.loadLibrary("hudcore");
         } catch (UnsatisfiedLinkError ignored) {}
     }
 
@@ -50,7 +50,7 @@ public class Overlay extends Service {
     public static volatile boolean isRunning = false;
     private static volatile Overlay instance = null;
 
-    private static final String FG_CHANNEL_ID = "cryonex_overlay_channel";
+    private static final String FG_CHANNEL_ID = "sync_channel";
     private static final int FG_NOTIF_ID = 4108;
 
     private static final ExecutorService DAEMON_EXEC = Executors.newSingleThreadExecutor();
@@ -147,7 +147,7 @@ public class Overlay extends Service {
         inst.overlayView.post(() -> {
             if (inst.overlayView == null || inst.windowManager == null || inst.overlayParams == null) return;
             rebindWindowWithPrivacy(inst.windowManager, inst.overlayView, inst.overlayParams,
-                    hide, CryonexConfig.trustedOverlay);
+                    hide, AppConfig.trustedOverlay);
         });
     }
 
@@ -167,27 +167,16 @@ public class Overlay extends Service {
 
     private static String buildKillDaemonsCmd(String filesDirPath, String pidFilePath,
                                               String extraBin, boolean removeDebugLogs) {
-        String svcPrefix = filesDirPath + "/svc_";
         StringBuilder cmd = new StringBuilder();
-        if (removeDebugLogs) {
-            cmd.append("rm -f /storage/emulated/0/Cryonex_log.txt /storage/emulated/0/Cryonex_classes.txt 2>/dev/null; ");
-        }
         cmd.append("if [ -f ").append(shellQuote(pidFilePath)).append(" ]; then kill -9 $(cat ")
            .append(shellQuote(pidFilePath)).append(") 2>/dev/null; rm -f ")
            .append(shellQuote(pidFilePath)).append(" 2>/dev/null; fi; ");
-        // Single ls invocation avoids 1000+ /system/bin/readlink forks through KernelSU su hooks.
-        // `memfd:jit-cache` (and the older memfd:code_cache) is the ghosted image (GhostImage.h): its
-        // exe link never names svc_*, so a ghosted daemon with a lost pid file is only reachable
-        // through that pattern.
-        cmd.append("ls -l /proc/[0-9]*/exe 2>/dev/null | while IFS= read -r l; do "
-                + "case \"$l\" in *svc_*|*memfd:jit-cache*|*memfd:code_cache*|*libsock*|*sock64*|*sock_x86*|*com.cryonex.app/files/*) "
-                + "l=\"${l#*/proc/}\"; p=\"${l%%/*}\"; "
-                + "case \"$p\" in ''|*[!0-9]*) ;; *) [ \"$p\" -ne \"$$\" ] && kill -9 \"$p\" 2>/dev/null;; esac;; "
-                + "esac; done; ");
-        cmd.append("pkill -9 -f '[k]worker.*game' 2>/dev/null; ");
-        cmd.append("pkill -9 -f ").append(shellQuote(svcPrefix.replace("/svc_", "/[s]vc_"))).append(" 2>/dev/null; ");
-        cmd.append("pkill -9 -f '[s]ock64' 2>/dev/null; killall -9 sock64 sock_x86_64 libsock.so libsock64.so 2>/dev/null; ");
-        cmd.append("rm -f ").append(shellQuote(filesDirPath)).append("/svc_* 2>/dev/null; ");
+        // The app-private files directory is the only path that names a live daemon image.
+        cmd.append("ls -l /proc/[0-9]*/exe 2>/dev/null | while IFS= read -r l; do ")
+           .append("case \"$l\" in *").append(filesDirPath).append("/*) ")
+           .append("p=\"${l#*/proc/}\"; p=\"${p%%/*}\"; ")
+           .append("case \"$p\" in ''|*[!0-9]*) ;; *) [ \"$p\" -ne \"$$\" ] && kill -9 \"$p\" 2>/dev/null;; esac;; ")
+           .append("esac; done; ");
         if (extraBin != null && !extraBin.isEmpty()) {
             String bn = new File(extraBin).getName();
             if (isSafeToken(bn)) {
@@ -271,7 +260,7 @@ public class Overlay extends Service {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm != null) {
                 NotificationChannel ch = new NotificationChannel(
                         FG_CHANNEL_ID,
-                        "Display Sync",
+                        "Background Sync",
                         NotificationManager.IMPORTANCE_MIN
                 );
                 ch.setShowBadge(false);
@@ -282,8 +271,8 @@ public class Overlay extends Service {
                     ? new Notification.Builder(this, FG_CHANNEL_ID)
                     : new Notification.Builder(this);
             Notification notif = b.setSmallIcon(R.mipmap.ic_launcher)
-                    .setContentTitle("Display Overlay")
-                    .setContentText("Display layer active")
+                    .setContentTitle("System Service")
+                    .setContentText("Running")
                     .setOngoing(true)
                     .build();
             startForeground(FG_NOTIF_ID, notif);
@@ -299,8 +288,8 @@ public class Overlay extends Service {
             return;
         }
         try {
-            CryonexConfig.load(this);
-            getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
+            AppConfig.load(this);
+            getSharedPreferences("ui_prefs", MODE_PRIVATE)
                     .edit().putBoolean("overlayShouldRun", true).apply();
             RootShieldToolkit.protectProcessFromLmk(this);
             windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
@@ -316,7 +305,7 @@ public class Overlay extends Service {
                     | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                     | WindowManager.LayoutParams.FLAG_FULLSCREEN
                     | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
-            if (CryonexConfig.hideFromCapture) {
+            if (AppConfig.hideFromCapture) {
                 flags |= WindowManager.LayoutParams.FLAG_SECURE;
             }
 
@@ -328,15 +317,15 @@ public class Overlay extends Service {
                     PixelFormat.TRANSLUCENT
             );
             overlayParams.dimAmount = 0f;
-            overlayParams.setTitle("SurfaceOverlay");
-            configureLayoutParamsPrivacy(overlayParams, CryonexConfig.hideFromCapture, CryonexConfig.trustedOverlay);
+            overlayParams.setTitle("sync_layer");
+            configureLayoutParamsPrivacy(overlayParams, AppConfig.hideFromCapture, AppConfig.trustedOverlay);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 overlayParams.layoutInDisplayCutoutMode =
                         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             }
             overlayParams.gravity = Gravity.TOP | Gravity.START;
             safeAddOverlayView(windowManager, overlayView, overlayParams);
-            overlayView.post(() -> applySurfaceControlPrivacy(overlayView, CryonexConfig.trustedOverlay));
+            overlayView.post(() -> applySurfaceControlPrivacy(overlayView, AppConfig.trustedOverlay));
             instance = this;
             isRunning = true;
 
@@ -347,23 +336,23 @@ public class Overlay extends Service {
             final int w = Math.max(dm.widthPixels, dm.heightPixels);
             final int h = Math.min(dm.widthPixels, dm.heightPixels);
 
-            SharedPreferences prefs = getSharedPreferences("cryonex_prefs", MODE_PRIVATE);
+            SharedPreferences prefs = getSharedPreferences("ui_prefs", MODE_PRIVATE);
             File bundledBin = LoaderActivity.resolveBundledDaemon(this);
             String savedPath = (bundledBin != null && bundledBin.exists())
                     ? bundledBin.getAbsolutePath()
                     : prefs.getString("daemonPath", MainActivity.daemonPath);
             if (savedPath == null || savedPath.isEmpty() || !new File(savedPath).exists()) {
-                savedPath = new File(getApplicationInfo().nativeLibraryDir, "libsock.so").getAbsolutePath();
+                savedPath = new File(getApplicationInfo().nativeLibraryDir, "libhudsvc.so").getAbsolutePath();
             }
             final String daemonPath = savedPath;
             final String sessionSock = randomHex(14);
-            final int targetGame = CryonexConfig.gameVersion;
+            final int targetGame = AppConfig.gameVersion;
             final String prevActiveBin = prefs.getString("activeDaemonBin", "");
             final String prevSessionSock = prefs.getString("activeSessionSock", "");
             final int prevSessionGame = prefs.getInt("activeSessionGame", -1);
             final int prevSessionVer = prefs.getInt("activeSessionVer", 0);
-            final String pidFilePath = new File(getFilesDir(), "daemon.pid").getAbsolutePath();
-            final String newRandBin = new File(getFilesDir(), "svc_" + randomHex(8)).getAbsolutePath();
+            final String pidFilePath = new File(getFilesDir(), "run.pid").getAbsolutePath();
+            final String newRandBin = new File(getFilesDir(), randomHex(12)).getAbsolutePath();
             final int myGen = SESSION_GEN.incrementAndGet();
 
             DAEMON_EXEC.execute(() -> {
@@ -405,7 +394,7 @@ public class Overlay extends Service {
                             .putInt("activeSessionGame", targetGame)
                             .putInt("activeSessionVer", BuildConfig.VERSION_CODE)
                             .apply();
-                    final String offsetsCfgPath = new File(getFilesDir(), "cryonex_offsets.cfg").getAbsolutePath();
+                    final String offsetsCfgPath = new File(getFilesDir(), "offsets.cfg").getAbsolutePath();
                     String launchCmd = "cp " + shellQuote(daemonPath) + " " + shellQuote(newRandBin)
                             + " && chmod 755 " + shellQuote(newRandBin)
                             + " && (" + shellQuote(newRandBin) + " " + w + " " + h + " " + shellQuote(sessionSock)
@@ -452,9 +441,9 @@ public class Overlay extends Service {
             overlayView = null;
         }
 
-        SharedPreferences prefs = getSharedPreferences("cryonex_prefs", MODE_PRIVATE);
+        SharedPreferences prefs = getSharedPreferences("ui_prefs", MODE_PRIVATE);
         final String activeBin = prefs.getString("activeDaemonBin", "");
-        final String pidFilePath = new File(getFilesDir(), "daemon.pid").getAbsolutePath();
+        final String pidFilePath = new File(getFilesDir(), "run.pid").getAbsolutePath();
         prefs.edit().remove("activeSessionSock").remove("activeSessionGame").remove("activeSessionVer").apply();
 
         DAEMON_EXEC.execute(() -> {

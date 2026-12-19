@@ -21,21 +21,21 @@
     </queries>
 
     <application
-        android:name="com.main.CryonexApplication"
+        android:name="com.main.AppShell"
         android:allowBackup="false"
         android:networkSecurityConfig="@xml/network_security_config"
         android:icon="@mipmap/ic_launcher"
-        android:label="Cryonex"
+        android:label="Aurora"
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Cryonex">
+        android:theme="@style/Theme.Aurora">
 
         <meta-data
             android:name="xposedmodule"
             android:value="true" />
         <meta-data
             android:name="xposeddescription"
-            android:value="Cryonex Instant Guest ID Module" />
+            android:value="Aurora Instant Guest ID Module" />
         <meta-data
             android:name="xposedminversion"
             android:value="82" />

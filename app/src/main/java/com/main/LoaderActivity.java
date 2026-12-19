@@ -31,8 +31,8 @@ import android.widget.TextView;
 
 import androidx.appcompat.app.AppCompatActivity;
 
-import com.cryonex.app.BuildConfig;
-import com.cryonex.app.R;
+import com.aurora.hud.BuildConfig;
+import com.aurora.hud.R;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -52,25 +52,25 @@ public class LoaderActivity extends AppCompatActivity {
     }
 
     public static String getDaemonNameForAbi() {
-        return "libsock.so";
+        return "libhudsvc.so";
     }
 
     /**
-     * Resolves the APK-bundled Cryonex daemon (`libsock.so`).
-     * 1) Fast path: `applicationInfo.nativeLibraryDir/libsock.so` (extracted on install with useLegacyPackaging=true).
-     * 2) Fallback: extracts `lib/<abi>/libsock.so` from the installed APK zip into `filesDir/sock`.
+     * Resolves the APK-bundled Aurora daemon (`libhudsvc.so`).
+     * 1) Fast path: `applicationInfo.nativeLibraryDir/libhudsvc.so` (extracted on install with useLegacyPackaging=true).
+     * 2) Fallback: extracts `lib/<abi>/libhudsvc.so` from the installed APK zip into `filesDir/core.bin`.
      */
     public static File resolveBundledDaemon(Context ctx) {
         if (ctx == null) return null;
         ApplicationInfo ai = ctx.getApplicationInfo();
         if (ai != null && ai.nativeLibraryDir != null) {
-            File nativeLib = new File(ai.nativeLibraryDir, "libsock.so");
+            File nativeLib = new File(ai.nativeLibraryDir, "libhudsvc.so");
             if (nativeLib.exists() && nativeLib.length() > 1024) {
                 return nativeLib;
             }
         }
-        File outFile = new File(ctx.getFilesDir(), "sock");
-        SharedPreferences prefs = ctx.getSharedPreferences("cryonex_prefs", Context.MODE_PRIVATE);
+        File outFile = new File(ctx.getFilesDir(), "core.bin");
+        SharedPreferences prefs = ctx.getSharedPreferences("ui_prefs", Context.MODE_PRIVATE);
         String expectedStamp = "bundled_b" + BuildConfig.VERSION_CODE;
         if (expectedStamp.equals(prefs.getString("daemonVersion", ""))
                 && outFile.exists() && outFile.length() > 1024) {
@@ -81,11 +81,11 @@ public class LoaderActivity extends AppCompatActivity {
         if (ai == null || ai.sourceDir == null) return null;
         String[] abis = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0)
                 ? Build.SUPPORTED_ABIS : new String[]{"arm64-v8a", "armeabi-v7a", "x86_64", "x86"};
-        File tmpFile = new File(ctx.getFilesDir(), "sock.tmp");
+        File tmpFile = new File(ctx.getFilesDir(), "core.tmp");
         try (ZipFile zf = new ZipFile(ai.sourceDir)) {
             ZipEntry entry = null;
             for (String abi : abis) {
-                entry = zf.getEntry("lib/" + abi + "/libsock.so");
+                entry = zf.getEntry("lib/" + abi + "/libhudsvc.so");
                 if (entry != null) break;
             }
             if (entry == null) return null;
@@ -181,7 +181,7 @@ public class LoaderActivity extends AppCompatActivity {
         logoHalo.setPadding(haloPad, haloPad, haloPad, haloPad);
 
         ImageView logo = new ImageView(this);
-        logo.setImageResource(R.drawable.cx_logo);
+        logo.setImageResource(R.drawable.hero_logo);
         logo.setScaleType(ImageView.ScaleType.CENTER_CROP);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             logo.setOutlineProvider(new ViewOutlineProvider() {
@@ -210,7 +210,7 @@ public class LoaderActivity extends AppCompatActivity {
         logoPulseAnim.start();
 
         TextView title = new TextView(this);
-        title.setText("CRYONEX V" + BuildConfig.VERSION_NAME);
+        title.setText("AURORA V" + BuildConfig.VERSION_NAME);
         title.setTextColor(Color.parseColor("#FFF8FAFC"));
         title.setTextSize(21f);
         title.setTypeface(null, Typeface.BOLD);
@@ -265,7 +265,7 @@ public class LoaderActivity extends AppCompatActivity {
 
     private void prepareDaemonAndLaunch() {
         String buildStamp = "bundled_b" + BuildConfig.VERSION_CODE;
-        SharedPreferences prefs = getSharedPreferences("cryonex_prefs", MODE_PRIVATE);
+        SharedPreferences prefs = getSharedPreferences("ui_prefs", MODE_PRIVATE);
 
         setStatus("Preparing Bundled Engine...");
         File bundled = resolveBundledDaemon(this);
@@ -273,16 +273,6 @@ public class LoaderActivity extends AppCompatActivity {
         String sourceTag = ready ? ("Bundled (v" + BuildConfig.VERSION_NAME + ")") : "Missing";
         if (ready) {
             MainActivity.daemonPath = bundled.getAbsolutePath();
-        }
-
-        // Remove any legacy remotely-downloaded daemon files left over from older versions
-        String[] legacyNames = { "sock64", "sock_x86_64", "sock_x86" };
-        for (String legacy : legacyNames) {
-            File lf = new File(getFilesDir(), legacy);
-            if (lf.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                lf.delete();
-            }
         }
 
         prefs.edit()

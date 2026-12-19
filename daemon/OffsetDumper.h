@@ -1,4 +1,4 @@
-// CryonexApp/daemon/OffsetDumper.h — Root One-Tap Live UE4 Offset & Lua C-API Symbol Scanner
+// AuroraApp/daemon/OffsetDumper.h — Root One-Tap Live UE4 Offset & Lua C-API Symbol Scanner
 #pragma once
 
 #include "Memory.h"
@@ -267,7 +267,7 @@ inline bool VerifyGEngineAtAddr(pid_t pid, uintptr_t candidateAddr) {
 }
 
 inline int RunDumpOffsets(int requestedGameId, const std::string& requestedPkg, const std::string& outCfgPath = "") {
-    printf("=== CRYONEX ROOT LIVE OFFSET & SYMBOL SCANNER ===\n");
+    printf("=== AURORA ROOT LIVE OFFSET & SYMBOL SCANNER ===\n");
 
     pid_t pid = -1;
     std::string detectedPkg;
@@ -423,15 +423,15 @@ inline int RunDumpOffsets(int requestedGameId, const std::string& requestedPkg, 
                static_cast<unsigned long long>(foundGEngine),
                static_cast<unsigned long long>(foundGObjects),
                static_cast<unsigned long long>(foundGNames));
-        printf("CX_OFFSET_PKG=%s\n", detectedPkg.c_str());
-        printf("CX_OFFSET_GENGINE=0x%08llX\n", static_cast<unsigned long long>(foundGEngine));
-        printf("CX_OFFSET_GOBJECTS=0x%08llX\n", static_cast<unsigned long long>(foundGObjects));
-        printf("CX_OFFSET_GNAMES=0x%08llX\n", static_cast<unsigned long long>(foundGNames));
+        printf("SG_OFFSET_PKG=%s\n", detectedPkg.c_str());
+        printf("SG_OFFSET_GENGINE=0x%08llX\n", static_cast<unsigned long long>(foundGEngine));
+        printf("SG_OFFSET_GOBJECTS=0x%08llX\n", static_cast<unsigned long long>(foundGObjects));
+        printf("SG_OFFSET_GNAMES=0x%08llX\n", static_cast<unsigned long long>(foundGNames));
     }
 
-    // Persist verified triple to app-private --offsets path (or legacy /data/local/tmp fallback) so daemon uses it immediately without rebuild
+    // Persist the verified triple to the app-private config path (or the --offsets path supplied at runtime).
     if (foundGEngine && foundGObjects && foundGNames && !detectedPkg.empty() && detectedPkg[0] != '(') {
-        const char* defaultCfgPath = "/data/local/tmp/cryonex_offsets.cfg";
+        const char* defaultCfgPath = "/data/data/com.aurora.hud/files/offsets.cfg";
         const std::string cfgPathStr = !outCfgPath.empty() ? outCfgPath : std::string(defaultCfgPath);
         const char* cfgPath = cfgPathStr.c_str();
         std::vector<std::string> keepLines;
@@ -455,9 +455,6 @@ inline int RunDumpOffsets(int requestedGameId, const std::string& requestedPkg, 
             }
         };
         readExisting(cfgPath);
-        if (cfgPathStr != defaultCfgPath) {
-            readExisting(defaultCfgPath);
-        }
         char entry[256];
         snprintf(entry, sizeof(entry), "pkg=%s|gengine=0x%08llX|gobjects=0x%08llX|gnames=0x%08llX",
                  detectedPkg.c_str(),
@@ -482,9 +479,6 @@ inline int RunDumpOffsets(int requestedGameId, const std::string& requestedPkg, 
             }
             if (!mirroredUid) {
                 chmod(cfgPath, 0644);
-            }
-            if (cfgPathStr != defaultCfgPath) {
-                unlink(defaultCfgPath);
             }
             printf("LOCAL_OVERRIDE_SAVED=%s\n", cfgPath);
         }

@@ -6,10 +6,10 @@ import android.content.ComponentCallbacks2;
 import com.esp.ItemIconCache;
 
 /**
- * Cryonex Root-Only Application entrypoint.
+ * Aurora Root-Only Application entrypoint.
  * Lightweight with zero virtual-container background process overhead.
  */
-public class CryonexApplication extends Application {
+public class AppShell extends Application {
     @Override
     public void onCreate() {
         super.onCreate();

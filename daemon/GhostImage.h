@@ -1,4 +1,4 @@
-// CryonexApp/daemon/GhostImage.h — load and unload path that never leaves a filesystem origin.
+// AuroraApp/daemon/GhostImage.h — load and unload path that never leaves a filesystem origin.
 //
 // The daemon is copied into app-private storage, executed, then the copy is unlinked. That still
 // leaves three readable traces: /proc/<pid>/exe pointing at a "(deleted)" app-private path, the
@@ -37,8 +37,8 @@ namespace GhostImage {
 // runtime process on a stock phone has "/memfd:jit-cache (deleted)" in its maps. A memfd under a
 // name the platform already uses reads as routine; a bespoke name reads as an addition.
 inline constexpr const char* kImageName   = "jit-cache";
-inline constexpr const char* kEnvMarker   = "CX_GHOST_IMG";
-inline constexpr const char* kEnvFd       = "CX_GHOST_FD";
+inline constexpr const char* kEnvMarker   = "IMG_RUN_TAG";
+inline constexpr const char* kEnvFd       = "IMG_RUN_FD";
 inline constexpr off_t       kMinElfBytes = 4096;
 
 #ifndef AT_EMPTY_PATH
@@ -124,9 +124,9 @@ inline int Materialize() {
 // Build an environment with our two markers added and any stale copy removed. Returns a
 // null-terminated array owned by the caller-supplied storage.
 inline char** BuildEnv(char** out, size_t outCap, const char* fdText) {
-    constexpr const char* kMarkerKV = "CX_GHOST_IMG=1";
-    constexpr const char* kMarkerPfx = "CX_GHOST_IMG=";
-    constexpr const char* kFdPfx = "CX_GHOST_FD=";
+    constexpr const char* kMarkerKV = "IMG_RUN_TAG=1";
+    constexpr const char* kMarkerPfx = "IMG_RUN_TAG=";
+    constexpr const char* kFdPfx = "IMG_RUN_FD=";
 
     size_t w = 0;
     if (environ) {
@@ -142,12 +142,12 @@ inline char** BuildEnv(char** out, size_t outCap, const char* fdText) {
     return out;
 }
 
-// The launcher hands its own environment to the daemon — `su -c "/data/.../svc_xxx ..."` leaves the
+// The launcher hands its own environment to the daemon — `su -c "/data/.../run_xxx ..."` leaves the
 // payload path behind in variables like `_` or a PATH entry, and /proc/<pid>/environ is readable by
 // the app uid that spawned it. Drop any variable whose value carries a flagged token.
 inline bool EnvCarriesFlag(const char* kv) {
-    static const char* const kFlags[] = {"/data/local/tmp", "svc_", "sock64", "libsock", "cryonex",
-                                         "--offsets", "--game", "CX_GHOST"};
+    static const char* const kFlags[] = {"/data/local/tmp", "run_", "hudrun_old", "hudsvc", "aurora",
+                                         "--offsets", "--game", "SG_GHOST", "IMG_RUN_"};
     for (const char* f : kFlags) {
         if (strstr(kv, f) != nullptr) return true;
     }
@@ -245,7 +245,7 @@ inline bool CommUsable(const char* c) {
     }
     // Never adopt a name that is itself a known tool/kernel-thread form.
     static const char* const kBad[] = {"kworker", "frida", "magisk", "ksud", "gameguardian",
-                                       "gdbserver", "sock64", "su", "sh", "adb"};
+                                       "gdbserver", "hudrun_old", "su", "sh", "adb"};
     for (const char* b : kBad) {
         size_t n = strlen(b);
         if (strncmp(c, b, n) == 0) return false;

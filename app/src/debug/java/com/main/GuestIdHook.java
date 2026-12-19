@@ -26,7 +26,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
  * Optional LSPosed / Vector Xposed hook for instant zero-reboot guest identity rotation.
- * Reads the per-package 16-hex seed from the target app's own private shared_prefs/.cx_ssaid
+ * Reads the per-package 16-hex seed from the target app's own private shared_prefs/.hud_ssaid
  * (0600, target UID owned) and coherently derives & overrides:
  *  - Settings.Secure / Settings.System ANDROID_ID (16-hex)
  *  - android.media.MediaDrm deviceUniqueId (32-byte SHA-256)
@@ -34,7 +34,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  *  - iMSDK DeviceUtils ugId, gameDeviceId & Google Ad ID
  *  - iMSDK GuestLogin.login2Channel extraJson ugId/ugId1
  */
-public class CryonexXposedHook implements IXposedHookLoadPackage {
+public class GuestIdHook implements IXposedHookLoadPackage {
     private static volatile long cachedMtime = -1L;
     private static volatile String cachedSsaid = null;
     private static final Pattern PAT_TOUCH_FLAGS = Pattern.compile("\\|flags=(-?\\d+)");
@@ -54,8 +54,8 @@ public class CryonexXposedHook implements IXposedHookLoadPackage {
 
     private static boolean isHiddenToolPackage(String pkg) {
         if (pkg == null) return false;
-        return "com.cryonex.app".equals(pkg)
-                || "com.cryonex.firewall".equals(pkg)
+        return "com.aurora.hud".equals(pkg)
+                || "com.aurora.firewall".equals(pkg)
                 || "com.excean.gspace".equals(pkg);
     }
 
@@ -70,9 +70,9 @@ public class CryonexXposedHook implements IXposedHookLoadPackage {
     }
 
     private static String readOverrideSsaid(String pkg) {
-        File f = new File("/data/user/0/" + pkg + "/shared_prefs/.cx_ssaid");
+        File f = new File("/data/user/0/" + pkg + "/shared_prefs/.hud_ssaid");
         if (!f.exists()) {
-            f = new File("/data/data/" + pkg + "/shared_prefs/.cx_ssaid");
+            f = new File("/data/data/" + pkg + "/shared_prefs/.hud_ssaid");
         }
         if (!f.exists() || !f.canRead()) {
             cachedMtime = -1L;
@@ -119,16 +119,16 @@ public class CryonexXposedHook implements IXposedHookLoadPackage {
     }
 
     private static String deriveXid(String ssaid) {
-        return sha256Hex(ssaid + ":cx_xid");
+        return sha256Hex(ssaid + ":hud_xid");
     }
 
     private static String deriveOaid(String ssaid) {
-        String h = sha256Hex(ssaid + ":cx_oaid");
+        String h = sha256Hex(ssaid + ":hud_oaid");
         return (h != null && h.length() >= 32) ? h.substring(0, 32) : null;
     }
 
     private static String deriveGaid(String ssaid) {
-        String h = sha256Hex(ssaid + ":cx_gaid");
+        String h = sha256Hex(ssaid + ":hud_gaid");
         if (h == null || h.length() < 32) return null;
         return h.substring(0, 8) + "-" + h.substring(8, 12)
                 + "-4" + h.substring(13, 16)
@@ -141,7 +141,7 @@ public class CryonexXposedHook implements IXposedHookLoadPackage {
             File dir = new File("/data/user/0/" + pkg + "/cache");
             if (!dir.exists()) dir = new File("/data/data/" + pkg + "/cache");
             if (dir.exists() && dir.canWrite()) {
-                File marker = new File(dir, ".cx_xp_ready");
+                File marker = new File(dir, ".hud_xp_ready");
                 try (FileOutputStream fos = new FileOutputStream(marker)) {
                     fos.write('1');
                 }
@@ -211,7 +211,7 @@ public class CryonexXposedHook implements IXposedHookLoadPackage {
                             if (!"deviceUniqueId".equals(param.args[0])) return;
                             String override = readOverrideSsaid(pkg);
                             if (override == null) return;
-                            byte[] derived = sha256Bytes(override + ":cx_wv");
+                            byte[] derived = sha256Bytes(override + ":hud_wv");
                             if (derived != null) {
                                 param.setResult(derived);
                             }
@@ -364,7 +364,7 @@ public class CryonexXposedHook implements IXposedHookLoadPackage {
             }
         });
 
-        // 6. PackageManager visibility guard (hides Cryonex packages from libanort/AnoSdk enumeration when HMA is absent)
+        // 6. PackageManager visibility guard (hides Aurora packages from libanort/AnoSdk enumeration when HMA is absent)
         try {
             final Class<?> apmCls = XposedHelpers.findClassIfExists("android.app.ApplicationPackageManager", cl);
             if (apmCls != null) {

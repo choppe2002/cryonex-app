@@ -39,11 +39,11 @@ public final class VirtualSpaceManager {
      * Resolves the best installed package name for a game ID (handles TW dual package names).
      */
     public static String resolveInstalledPackage(Context ctx, int gameId) {
-        String primary = CryonexConfig.getGamePackage(gameId);
+        String primary = AppConfig.getGamePackage(gameId);
         if (isHostInstalled(ctx, primary)) {
             return primary;
         }
-        if (gameId == CryonexConfig.GAME_TW) {
+        if (gameId == AppConfig.GAME_TW) {
             String alt = "com.rekoo.pubg";
             if (isHostInstalled(ctx, alt)) {
                 return alt;

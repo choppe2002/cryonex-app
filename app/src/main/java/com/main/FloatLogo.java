@@ -37,7 +37,7 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import com.cryonex.app.R;
+import com.aurora.hud.R;
 import com.esp.ESPView;
 
 import java.io.BufferedReader;
@@ -53,7 +53,7 @@ import java.util.Locale;
 public class FloatLogo extends Service {
     static {
         try {
-            System.loadLibrary("cryonex");
+            System.loadLibrary("hudcore");
         } catch (UnsatisfiedLinkError ignored) {}
     }
 
@@ -172,7 +172,7 @@ public class FloatLogo extends Service {
             float cx = w * 0.5f;
             float cy = h * 0.5f;
             float r = Math.min(w, h) * 0.5f - dp(3);
-            boolean armed = CryonexConfig.aimQuickIconArmed;
+            boolean armed = AppConfig.aimQuickIconArmed;
 
             // Circular Aurora Glass dark background + status border ring
             bgPaint.setColor(armed ? 0xE8240A12 : 0xDE0E1424);
@@ -213,7 +213,7 @@ public class FloatLogo extends Service {
 
     private void updateAimQuickIconVisibility() {
         if (windowManager == null) return;
-        boolean shouldShow = CryonexConfig.touchAimEnabled && CryonexConfig.aimQuickIconEnabled;
+        boolean shouldShow = AppConfig.touchAimEnabled && AppConfig.aimQuickIconEnabled;
         if (!shouldShow) {
             if (aimQuickIconView != null) {
                 try { windowManager.removeView(aimQuickIconView); } catch (Throwable ignored) {}
@@ -233,21 +233,21 @@ public class FloatLogo extends Service {
                 : WindowManager.LayoutParams.TYPE_PHONE;
         int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
-        if (CryonexConfig.hideFromCapture) {
+        if (AppConfig.hideFromCapture) {
             flags |= WindowManager.LayoutParams.FLAG_SECURE;
         }
         aimQuickIconParams = new WindowManager.LayoutParams(
                 sz, sz, layoutType, flags, PixelFormat.TRANSLUCENT);
         aimQuickIconParams.dimAmount = 0f;
-        aimQuickIconParams.setTitle("AimQuickToggle");
-        Overlay.configureLayoutParamsPrivacy(aimQuickIconParams, CryonexConfig.hideFromCapture, CryonexConfig.trustedOverlay);
+        aimQuickIconParams.setTitle("quick_toggle");
+        Overlay.configureLayoutParamsPrivacy(aimQuickIconParams, AppConfig.hideFromCapture, AppConfig.trustedOverlay);
         aimQuickIconParams.gravity = Gravity.TOP | Gravity.START;
         DisplayMetrics dm = new DisplayMetrics();
         windowManager.getDefaultDisplay().getRealMetrics(dm);
         int defX = Math.max(dp(18), dm.widthPixels - sz - dp(24));
         int defY = Math.max(dp(72), dm.heightPixels / 2 - sz / 2);
-        aimQuickIconParams.x = (CryonexConfig.aimQuickIconX >= 0) ? CryonexConfig.aimQuickIconX : defX;
-        aimQuickIconParams.y = (CryonexConfig.aimQuickIconY >= 0) ? CryonexConfig.aimQuickIconY : defY;
+        aimQuickIconParams.x = (AppConfig.aimQuickIconX >= 0) ? AppConfig.aimQuickIconX : defX;
+        aimQuickIconParams.y = (AppConfig.aimQuickIconY >= 0) ? AppConfig.aimQuickIconY : defY;
 
         aimQuickIconView.setOnTouchListener(new View.OnTouchListener() {
             private int initX, initY;
@@ -276,12 +276,12 @@ public class FloatLogo extends Service {
                         return true;
                     case MotionEvent.ACTION_UP:
                         if (!dragged) {
-                            CryonexConfig.aimQuickIconArmed = !CryonexConfig.aimQuickIconArmed;
+                            AppConfig.aimQuickIconArmed = !AppConfig.aimQuickIconArmed;
                             aimQuickIconView.invalidate();
                             syncTouchAimToNative();
                         } else {
-                            CryonexConfig.aimQuickIconX = aimQuickIconParams.x;
-                            CryonexConfig.aimQuickIconY = aimQuickIconParams.y;
+                            AppConfig.aimQuickIconX = aimQuickIconParams.x;
+                            AppConfig.aimQuickIconY = aimQuickIconParams.y;
                             save();
                         }
                         return true;
@@ -335,7 +335,7 @@ public class FloatLogo extends Service {
         windowManager.getDefaultDisplay().getRealMetrics(dm);
         final int realW = Math.max(320, dm.widthPixels);
         final int realH = Math.max(320, dm.heightPixels);
-        final int radPx = Math.max(50, Math.min(280, Math.round(CryonexConfig.touchDragRadius)));
+        final int radPx = Math.max(50, Math.min(280, Math.round(AppConfig.touchDragRadius)));
         final int diam = radPx * 2;
 
         FrameLayout circle = new FrameLayout(this);
@@ -393,7 +393,7 @@ public class FloatLogo extends Service {
                 | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 | WindowManager.LayoutParams.FLAG_FULLSCREEN;
-        if (CryonexConfig.hideFromCapture) {
+        if (AppConfig.hideFromCapture) {
             tzFlags |= WindowManager.LayoutParams.FLAG_SECURE;
         }
         touchZoneParams = new WindowManager.LayoutParams(
@@ -403,15 +403,15 @@ public class FloatLogo extends Service {
                 PixelFormat.TRANSLUCENT
         );
         touchZoneParams.dimAmount = 0f;
-        touchZoneParams.setTitle("TouchCalibration");
-        Overlay.configureLayoutParamsPrivacy(touchZoneParams, CryonexConfig.hideFromCapture, CryonexConfig.trustedOverlay);
+        touchZoneParams.setTitle("input_layer");
+        Overlay.configureLayoutParamsPrivacy(touchZoneParams, AppConfig.hideFromCapture, AppConfig.trustedOverlay);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             touchZoneParams.layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         }
         touchZoneParams.gravity = Gravity.TOP | Gravity.START;
-        int cxPx = Math.round(Math.max(0.12f, Math.min(0.92f, CryonexConfig.touchAnchorX)) * realW);
-        int cyPx = Math.round(Math.max(0.15f, Math.min(0.88f, CryonexConfig.touchAnchorY)) * realH);
+        int cxPx = Math.round(Math.max(0.12f, Math.min(0.92f, AppConfig.touchAnchorX)) * realW);
+        int cyPx = Math.round(Math.max(0.15f, Math.min(0.88f, AppConfig.touchAnchorY)) * realH);
         touchZoneParams.x = cxPx - radPx;
         touchZoneParams.y = cyPx - radPx;
 
@@ -440,8 +440,8 @@ public class FloatLogo extends Service {
                         int clampedCy = Math.max(minCy, Math.min(maxCy, ny + curRad));
                         touchZoneParams.x = clampedCx - curRad;
                         touchZoneParams.y = clampedCy - curRad;
-                        CryonexConfig.touchAnchorX = clampedCx / (float) realW;
-                        CryonexConfig.touchAnchorY = clampedCy / (float) realH;
+                        AppConfig.touchAnchorX = clampedCx / (float) realW;
+                        AppConfig.touchAnchorY = clampedCy / (float) realH;
                         if (windowManager != null && touchZoneView != null) {
                             windowManager.updateViewLayout(touchZoneView, touchZoneParams);
                         }
@@ -478,7 +478,7 @@ public class FloatLogo extends Service {
             aimQuickIconView = null;
             aimQuickIconParams = null;
         }
-        CryonexConfig.aimQuickIconArmed = false;
+        AppConfig.aimQuickIconArmed = false;
         isTouchZoneMoving = false;
         save();
         syncTouchAimToNative();
@@ -525,41 +525,41 @@ public class FloatLogo extends Service {
         if (syncingAimUi) return;
         syncingAimUi = true;
         try {
-            if (swAimEnable != null) swAimEnable.setChecked(CryonexConfig.aimVisualEnabled);
-            if (swAimLead != null) swAimLead.setChecked(CryonexConfig.aimShowLead);
-            if (swTouchAim != null) swTouchAim.setChecked(CryonexConfig.touchAimEnabled);
-            if (swAimQuickIcon != null) swAimQuickIcon.setChecked(CryonexConfig.aimQuickIconEnabled);
-            if (swAimVisOnly != null) swAimVisOnly.setChecked(CryonexConfig.aimVisibleOnly);
-            if (swTouchZone != null) swTouchZone.setChecked(CryonexConfig.touchShowZone);
-            if (swTouchSwapXY != null) swTouchSwapXY.setChecked(CryonexConfig.touchSwapXY);
-            if (swTouchInvX != null) swTouchInvX.setChecked(CryonexConfig.touchInvertX);
-            if (swTouchInvY != null) swTouchInvY.setChecked(CryonexConfig.touchInvertY);
+            if (swAimEnable != null) swAimEnable.setChecked(AppConfig.aimVisualEnabled);
+            if (swAimLead != null) swAimLead.setChecked(AppConfig.aimShowLead);
+            if (swTouchAim != null) swTouchAim.setChecked(AppConfig.touchAimEnabled);
+            if (swAimQuickIcon != null) swAimQuickIcon.setChecked(AppConfig.aimQuickIconEnabled);
+            if (swAimVisOnly != null) swAimVisOnly.setChecked(AppConfig.aimVisibleOnly);
+            if (swTouchZone != null) swTouchZone.setChecked(AppConfig.touchShowZone);
+            if (swTouchSwapXY != null) swTouchSwapXY.setChecked(AppConfig.touchSwapXY);
+            if (swTouchInvX != null) swTouchInvX.setChecked(AppConfig.touchInvertX);
+            if (swTouchInvY != null) swTouchInvY.setChecked(AppConfig.touchInvertY);
             if (refreshAimBoneSeg != null) refreshAimBoneSeg.run();
             refreshMoveLockButton();
-            int fov = Math.max(40, Math.min(400, (int) CryonexConfig.aimFovRadius));
+            int fov = Math.max(40, Math.min(400, (int) AppConfig.aimFovRadius));
             if (sbAimFov != null) sbAimFov.setProgress(fov - 40);
             if (tvAimFovVal != null) tvAimFovVal.setText(fov + "px");
-            int sm = Math.max(1, Math.min(20, CryonexConfig.aimSmoothness));
+            int sm = Math.max(1, Math.min(20, AppConfig.aimSmoothness));
             if (sbAimSmooth != null) sbAimSmooth.setProgress(sm - 1);
             if (tvAimSmoothVal != null) tvAimSmoothVal.setText(String.valueOf(sm));
 
-            int sx = Math.max(10, Math.min(500, Math.round(CryonexConfig.touchSensX * 100f)));
+            int sx = Math.max(10, Math.min(500, Math.round(AppConfig.touchSensX * 100f)));
             if (sbTouchSensX != null) sbTouchSensX.setProgress(sx - 10);
             if (tvTouchSensXVal != null) tvTouchSensXVal.setText(String.format(Locale.US, "%.2fx", sx / 100f));
 
-            int sy = Math.max(10, Math.min(500, Math.round(CryonexConfig.touchSensY * 100f)));
+            int sy = Math.max(10, Math.min(500, Math.round(AppConfig.touchSensY * 100f)));
             if (sbTouchSensY != null) sbTouchSensY.setProgress(sy - 10);
             if (tvTouchSensYVal != null) tvTouchSensYVal.setText(String.format(Locale.US, "%.2fx", sy / 100f));
 
-            int rad = Math.max(50, Math.min(280, Math.round(CryonexConfig.touchDragRadius)));
+            int rad = Math.max(50, Math.min(280, Math.round(AppConfig.touchDragRadius)));
             if (sbTouchRadius != null) sbTouchRadius.setProgress(rad - 50);
             if (tvTouchRadiusVal != null) tvTouchRadiusVal.setText(rad + "px");
 
-            int dz = Math.max(0, Math.min(24, Math.round(CryonexConfig.touchDeadzone * 2f)));
+            int dz = Math.max(0, Math.min(24, Math.round(AppConfig.touchDeadzone * 2f)));
             if (sbTouchDeadzone != null) sbTouchDeadzone.setProgress(dz);
             if (tvTouchDeadzoneVal != null) tvTouchDeadzoneVal.setText(String.format(Locale.US, "%.1fpx", dz * 0.5f));
 
-            int rc = Math.max(0, Math.min(30, Math.round(CryonexConfig.touchRecoilComp)));
+            int rc = Math.max(0, Math.min(30, Math.round(AppConfig.touchRecoilComp)));
             if (sbTouchRecoil != null) sbTouchRecoil.setProgress(rc);
             if (tvTouchRecoilVal != null) tvTouchRecoilVal.setText(rc == 0 ? "Auto" : ("+" + rc));
 
@@ -627,14 +627,14 @@ public class FloatLogo extends Service {
                     ESPView.activeCalibState = 0;
                     if (pendingCalibCmd == 1 && state == 4) {
                         int detFlags = Math.round(tel[3]);
-                        CryonexConfig.touchSensX = Math.max(0.10f, Math.min(5.0f, tel[5]));
-                        CryonexConfig.touchSensY = Math.max(0.10f, Math.min(5.0f, tel[6]));
-                        CryonexConfig.touchDegPerPxX = tel[7];
-                        CryonexConfig.touchDegPerPxY = tel[8];
-                        CryonexConfig.touchSwapXY = (detFlags & 1) != 0;
-                        CryonexConfig.touchInvertX = (detFlags & 2) != 0;
-                        CryonexConfig.touchInvertY = (detFlags & 4) != 0;
-                        CryonexConfig.touchCalibrated = true;
+                        AppConfig.touchSensX = Math.max(0.10f, Math.min(5.0f, tel[5]));
+                        AppConfig.touchSensY = Math.max(0.10f, Math.min(5.0f, tel[6]));
+                        AppConfig.touchDegPerPxX = tel[7];
+                        AppConfig.touchDegPerPxY = tel[8];
+                        AppConfig.touchSwapXY = (detFlags & 1) != 0;
+                        AppConfig.touchInvertX = (detFlags & 2) != 0;
+                        AppConfig.touchInvertY = (detFlags & 4) != 0;
+                        AppConfig.touchCalibrated = true;
                         save();
                         syncTouchAimToNative();
                         applyAimConfigToMenu();
@@ -642,7 +642,7 @@ public class FloatLogo extends Service {
                         refreshTouchStatusCard(tel);
                         AppUpdater.showOverlayBanner(FloatLogo.this,
                                 String.format(Locale.US, "Touch Calibrated! Gain X=%.2fx Y=%.2fx",
-                                        CryonexConfig.touchSensX, CryonexConfig.touchSensY),
+                                        AppConfig.touchSensX, AppConfig.touchSensY),
                                 AppUpdater.BANNER_SUCCESS);
                     } else if (state == 5) {
                         AppUpdater.showOverlayBanner(FloatLogo.this, "Touch device failed — Root access required", AppUpdater.BANNER_ERROR);
@@ -705,19 +705,19 @@ public class FloatLogo extends Service {
         } else if (state == 7) {
             statusLine = "✕ ERROR: No camera motion (Check Touch Zone)";
             col = Color.parseColor("#FFF87171");
-        } else if (CryonexConfig.touchCalibrated) {
+        } else if (AppConfig.touchCalibrated) {
             statusLine = String.format(Locale.US, "✓ CALIBRATED  •  X: %.2fx  Y: %.2fx",
-                    CryonexConfig.touchSensX, CryonexConfig.touchSensY);
+                    AppConfig.touchSensX, AppConfig.touchSensY);
             col = Color.parseColor("#FF4ADE80");
         } else {
             statusLine = String.format(Locale.US, "● UNCALIBRATED  •  X: %.2fx  Y: %.2fx",
-                    CryonexConfig.touchSensX, CryonexConfig.touchSensY);
+                    AppConfig.touchSensX, AppConfig.touchSensY);
             col = Color.parseColor("#FFCBD5E1");
         }
 
         String detail = "Backend: " + bName + "  |  Panel: " + panelStr;
-        if (CryonexConfig.touchDegPerPxX > 0.001f) {
-            detail += String.format(Locale.US, "  |  %.3f°/px", CryonexConfig.touchDegPerPxX);
+        if (AppConfig.touchDegPerPxX > 0.001f) {
+            detail += String.format(Locale.US, "  |  %.3f°/px", AppConfig.touchDegPerPxX);
         }
         txtTouchCalibStatus.setText(statusLine + "\n" + detail);
         txtTouchCalibStatus.setTextColor(col);
@@ -757,18 +757,18 @@ public class FloatLogo extends Service {
     }
 
     private void startForegroundNotification() {
-        String channelId = "display_sync";
+        String channelId = "service_channel";
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel ch = new NotificationChannel(
-                    channelId, "Display Sync", NotificationManager.IMPORTANCE_LOW);
+                    channelId, "Background Service", NotificationManager.IMPORTANCE_LOW);
             NotificationManager nm = getSystemService(NotificationManager.class);
             if (nm != null) nm.createNotificationChannel(ch);
         }
         Notification.Builder nb = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(this, channelId)
                 : new Notification.Builder(this);
-        Notification n = nb.setContentTitle("Display Calibration")
-                .setContentText("Display service active")
+        Notification n = nb.setContentTitle("Background Service")
+                .setContentText("Running")
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
                 .setOngoing(true)
                 .build();
@@ -784,10 +784,10 @@ public class FloatLogo extends Service {
             return;
         }
         try {
-            CryonexConfig.load(this);
+            AppConfig.load(this);
             RootShieldToolkit.protectProcessFromLmk(this);
             syncAllJniSettings();
-            setTheme(R.style.Theme_Cryonex);
+            setTheme(R.style.Theme_Aurora);
             windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
 
             int layoutType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
@@ -796,7 +796,7 @@ public class FloatLogo extends Service {
 
             int wmFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                     | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
-            if (CryonexConfig.hideFromCapture) {
+            if (AppConfig.hideFromCapture) {
                 wmFlags |= WindowManager.LayoutParams.FLAG_SECURE;
             }
             params = new WindowManager.LayoutParams(
@@ -807,8 +807,8 @@ public class FloatLogo extends Service {
                     PixelFormat.TRANSLUCENT
             );
             params.dimAmount = 0f;
-            params.setTitle("DisplayCalibration");
-            Overlay.configureLayoutParamsPrivacy(params, CryonexConfig.hideFromCapture, CryonexConfig.trustedOverlay);
+            params.setTitle("sync_layer");
+            Overlay.configureLayoutParamsPrivacy(params, AppConfig.hideFromCapture, AppConfig.trustedOverlay);
             params.gravity = Gravity.TOP | Gravity.START;
             params.x = dp(18);
             params.y = dp(64);
@@ -824,7 +824,7 @@ public class FloatLogo extends Service {
                 if (isRunning) RootShieldToolkit.protectProcessFromLmk(FloatLogo.this);
             }, 5000L);
             // If process was restarted by Android after lmkd kill, revive Overlay & reattach live Kernel Shield
-            boolean shouldRunOverlay = getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
+            boolean shouldRunOverlay = getSharedPreferences("ui_prefs", MODE_PRIVATE)
                     .getBoolean("overlayShouldRun", false);
             if (shouldRunOverlay && !Overlay.isRunning) {
                 Intent ov = new Intent(this, Overlay.class);
@@ -834,13 +834,13 @@ public class FloatLogo extends Service {
                     startService(ov);
                 }
             }
-            if (CryonexConfig.execMode == CryonexConfig.MODE_ROOT && CryonexConfig.firewallEnabled) {
-                final String gPkg = VirtualSpaceManager.resolveInstalledPackage(this, CryonexConfig.gameVersion);
-                new Thread(() -> RootIptablesFirewall.reattachOrRefresh(FloatLogo.this, gPkg), "cx-fw-reattach").start();
+            if (AppConfig.execMode == AppConfig.MODE_ROOT && AppConfig.firewallEnabled) {
+                final String gPkg = VirtualSpaceManager.resolveInstalledPackage(this, AppConfig.gameVersion);
+                new Thread(() -> RootIptablesFirewall.reattachOrRefresh(FloatLogo.this, gPkg), "hud-fw-reattach").start();
             }
-            if (!RootShieldToolkit.hasOffsetsForGame(this, CryonexConfig.gameVersion)) {
+            if (!RootShieldToolkit.hasOffsetsForGame(this, AppConfig.gameVersion)) {
                 AppUpdater.showOverlayBanner(this,
-                        "No offsets for PUBG " + CryonexConfig.getGameLabel(CryonexConfig.gameVersion)
+                        "No offsets for PUBG " + AppConfig.getGameLabel(AppConfig.gameVersion)
                                 + " — open menu & scan offsets first!",
                         AppUpdater.BANNER_INFO);
             }
@@ -889,7 +889,7 @@ public class FloatLogo extends Service {
         rootLayout = new LinearLayout(this);
         rootLayout.setOrientation(LinearLayout.VERTICAL);
 
-        // 1. Draggable CX Floating Icon (Unified Glowing Circular Logo)
+        // 1. Draggable Floating Icon (Unified Glowing Circular Logo)
         FrameLayout cxIcon = new FrameLayout(this);
         int iconPx = dp(54);
         cxIcon.setLayoutParams(new LinearLayout.LayoutParams(iconPx, iconPx));
@@ -897,7 +897,7 @@ public class FloatLogo extends Service {
         int iconPad = dp(9);
         cxIcon.setPadding(iconPad, iconPad, iconPad, iconPad);
         ImageView cxLogoImg = new ImageView(this);
-        cxLogoImg.setImageResource(R.drawable.cx_logo);
+        cxLogoImg.setImageResource(R.drawable.hero_logo);
         cxLogoImg.setScaleType(ImageView.ScaleType.CENTER_CROP);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             cxLogoImg.setOutlineProvider(new ViewOutlineProvider() {
@@ -920,11 +920,11 @@ public class FloatLogo extends Service {
         menuW = Math.max(dp(310), menuW);
         menuH = Math.max(dp(250), menuH);
 
-        // 2. Cryonex Aurora Glass 8-Tab Menu Window
+        // 2. Aurora Aurora Glass 8-Tab Menu Window
         menuWindow = new LinearLayout(this);
         menuWindow.setOrientation(LinearLayout.VERTICAL);
         menuWindow.setVisibility(View.GONE);
-        menuWindow.setAlpha(CryonexConfig.menuOpacity / 100f);
+        menuWindow.setAlpha(AppConfig.menuOpacity / 100f);
         GradientDrawable winBg = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 new int[]{Color.parseColor("#F2161B2E"), Color.parseColor("#F70B0E18")});
@@ -954,7 +954,7 @@ public class FloatLogo extends Service {
         int mPad = dp(3);
         miniHalo.setPadding(mPad, mPad, mPad, mPad);
         ImageView miniLogo = new ImageView(this);
-        miniLogo.setImageResource(R.drawable.cx_logo);
+        miniLogo.setImageResource(R.drawable.hero_logo);
         miniLogo.setScaleType(ImageView.ScaleType.CENTER_CROP);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             miniLogo.setOutlineProvider(new ViewOutlineProvider() {
@@ -972,7 +972,7 @@ public class FloatLogo extends Service {
         topBar.addView(miniHalo, mhLp);
 
         TextView title = new TextView(this);
-        title.setText("CRYONEX V" + com.cryonex.app.BuildConfig.VERSION_NAME);
+        title.setText("AURORA V" + com.aurora.hud.BuildConfig.VERSION_NAME);
         title.setTextColor(Color.parseColor("#FFF8FAFC"));
         title.setTextSize(12f);
         title.setLetterSpacing(0.08f);
@@ -1018,11 +1018,11 @@ public class FloatLogo extends Service {
         qfLp.rightMargin = dp(6);
         btnQuickFight.setLayoutParams(qfLp);
         btnQuickFight.setOnClickListener(v -> {
-            CryonexConfig.fightMode = !CryonexConfig.fightMode;
-            try { SettingValue(14, CryonexConfig.fightMode); } catch (Throwable ignored) {}
+            AppConfig.fightMode = !AppConfig.fightMode;
+            try { SettingValue(14, AppConfig.fightMode); } catch (Throwable ignored) {}
             save();
             refreshHeaderBadges();
-            AppUpdater.showOverlayBanner(this, CryonexConfig.fightMode ? "Fight Mode ON" : "Fight Mode OFF", AppUpdater.BANNER_INFO);
+            AppUpdater.showOverlayBanner(this, AppConfig.fightMode ? "Fight Mode ON" : "Fight Mode OFF", AppUpdater.BANNER_INFO);
         });
         topBar.addView(btnQuickFight);
 
@@ -1123,80 +1123,80 @@ public class FloatLogo extends Service {
 
         // --- TAB 0: VISUAL & RADAR ---
         addHeader(tabs[0], "Player Info & Visuals");
-        addToggle(tabs[0], "ESP Box", CryonexConfig.showBox, c -> { CryonexConfig.showBox = c; save(); });
-        addToggle(tabs[0], "Corner Box Style", CryonexConfig.cornerBox, c -> { CryonexConfig.cornerBox = c; save(); });
-        addToggle(tabs[0], "Box Fill Tint", CryonexConfig.boxFill, c -> { CryonexConfig.boxFill = c; save(); });
-        addToggle(tabs[0], "Bone Skeleton", CryonexConfig.showSkeleton, c -> { CryonexConfig.showSkeleton = c; save(); });
-        addToggle(tabs[0], "Bone Joint Dots", CryonexConfig.showBoneJoints, c -> { CryonexConfig.showBoneJoints = c; save(); });
-        addToggle(tabs[0], "Head Circle", CryonexConfig.showHead, c -> { CryonexConfig.showHead = c; save(); });
-        addToggle(tabs[0], "Health Bar", CryonexConfig.showHealth, c -> { CryonexConfig.showHealth = c; save(); });
-        addToggle(tabs[0], "HP Number On Bar", CryonexConfig.showHpNumber, c -> { CryonexConfig.showHpNumber = c; save(); });
-        addSegmented(tabs[0], "Health Bar Style", new String[]{"TOP BAR", "SIDE BAR"}, CryonexConfig.hpBarTop ? 0 : 1, idx -> {
-            CryonexConfig.hpBarTop = (idx == 0);
+        addToggle(tabs[0], "ESP Box", AppConfig.showBox, c -> { AppConfig.showBox = c; save(); });
+        addToggle(tabs[0], "Corner Box Style", AppConfig.cornerBox, c -> { AppConfig.cornerBox = c; save(); });
+        addToggle(tabs[0], "Box Fill Tint", AppConfig.boxFill, c -> { AppConfig.boxFill = c; save(); });
+        addToggle(tabs[0], "Bone Skeleton", AppConfig.showSkeleton, c -> { AppConfig.showSkeleton = c; save(); });
+        addToggle(tabs[0], "Bone Joint Dots", AppConfig.showBoneJoints, c -> { AppConfig.showBoneJoints = c; save(); });
+        addToggle(tabs[0], "Head Circle", AppConfig.showHead, c -> { AppConfig.showHead = c; save(); });
+        addToggle(tabs[0], "Health Bar", AppConfig.showHealth, c -> { AppConfig.showHealth = c; save(); });
+        addToggle(tabs[0], "HP Number On Bar", AppConfig.showHpNumber, c -> { AppConfig.showHpNumber = c; save(); });
+        addSegmented(tabs[0], "Health Bar Style", new String[]{"TOP BAR", "SIDE BAR"}, AppConfig.hpBarTop ? 0 : 1, idx -> {
+            AppConfig.hpBarTop = (idx == 0);
             save();
         });
-        addToggle(tabs[0], "Player Name", CryonexConfig.showPlayerName, c -> { CryonexConfig.showPlayerName = c; save(); });
-        addToggle(tabs[0], "Squad / Team ID Badge", CryonexConfig.showTeamBadge, c -> { CryonexConfig.showTeamBadge = c; save(); });
-        addToggle(tabs[0], "Enemy Weapon & Clip Ammo", CryonexConfig.showEnemyWeapon, c -> { CryonexConfig.showEnemyWeapon = c; save(); });
-        addToggle(tabs[0], "Enemy Pose & VIS Status", CryonexConfig.showEnemyStatus, c -> { CryonexConfig.showEnemyStatus = c; save(); });
-        addToggle(tabs[0], "Visibility Colors (LOS)", CryonexConfig.showVisibleHighlight, c -> { CryonexConfig.showVisibleHighlight = c; save(); });
-        addToggle(tabs[0], "Aiming At You Alert", CryonexConfig.showAimingAtYou, c -> { CryonexConfig.showAimingAtYou = c; save(); });
-        addToggle(tabs[0], "360° Off-Screen Alert", CryonexConfig.showAlert360, c -> {
-            CryonexConfig.showAlert360 = c;
+        addToggle(tabs[0], "Player Name", AppConfig.showPlayerName, c -> { AppConfig.showPlayerName = c; save(); });
+        addToggle(tabs[0], "Squad / Team ID Badge", AppConfig.showTeamBadge, c -> { AppConfig.showTeamBadge = c; save(); });
+        addToggle(tabs[0], "Enemy Weapon & Clip Ammo", AppConfig.showEnemyWeapon, c -> { AppConfig.showEnemyWeapon = c; save(); });
+        addToggle(tabs[0], "Enemy Pose & VIS Status", AppConfig.showEnemyStatus, c -> { AppConfig.showEnemyStatus = c; save(); });
+        addToggle(tabs[0], "Visibility Colors (LOS)", AppConfig.showVisibleHighlight, c -> { AppConfig.showVisibleHighlight = c; save(); });
+        addToggle(tabs[0], "Aiming At You Alert", AppConfig.showAimingAtYou, c -> { AppConfig.showAimingAtYou = c; save(); });
+        addToggle(tabs[0], "360° Off-Screen Alert", AppConfig.showAlert360, c -> {
+            AppConfig.showAlert360 = c;
             try { SettingValue(13, c); } catch (Throwable ignored) {}
             save();
         });
-        addToggle(tabs[0], "Grenade Danger Banner", CryonexConfig.showGrenadeBanner, c -> { CryonexConfig.showGrenadeBanner = c; save(); });
-        addToggle(tabs[0], "Fight Mode (Hide Loot/Veh)", CryonexConfig.fightMode, c -> {
-            CryonexConfig.fightMode = c;
+        addToggle(tabs[0], "Grenade Danger Banner", AppConfig.showGrenadeBanner, c -> { AppConfig.showGrenadeBanner = c; save(); });
+        addToggle(tabs[0], "Fight Mode (Hide Loot/Veh)", AppConfig.fightMode, c -> {
+            AppConfig.fightMode = c;
             try { SettingValue(14, c); } catch (Throwable ignored) {}
             refreshHeaderBadges();
             save();
         });
-        addToggle(tabs[0], "Snaplines", CryonexConfig.showLine, c -> { CryonexConfig.showLine = c; save(); });
-        int curOrigin = CryonexConfig.lineFromBottom ? 2 : (CryonexConfig.lineFromMiddle ? 1 : 0);
+        addToggle(tabs[0], "Snaplines", AppConfig.showLine, c -> { AppConfig.showLine = c; save(); });
+        int curOrigin = AppConfig.lineFromBottom ? 2 : (AppConfig.lineFromMiddle ? 1 : 0);
         addSegmented(tabs[0], "Snapline Origin", new String[]{"TOP", "CENTER", "BOTTOM"}, curOrigin, idx -> {
-            CryonexConfig.lineFromMiddle = (idx == 1);
-            CryonexConfig.lineFromBottom = (idx == 2);
+            AppConfig.lineFromMiddle = (idx == 1);
+            AppConfig.lineFromBottom = (idx == 2);
             save();
         });
-        addToggle(tabs[0], "Distance Labels", CryonexConfig.showDistance, c -> { CryonexConfig.showDistance = c; save(); });
-        addSlider(tabs[0], "Max Player Distance", 100, 500, (int) CryonexConfig.maxDistance, "m", v -> { CryonexConfig.maxDistance = v; save(); });
+        addToggle(tabs[0], "Distance Labels", AppConfig.showDistance, c -> { AppConfig.showDistance = c; save(); });
+        addSlider(tabs[0], "Max Player Distance", 100, 500, (int) AppConfig.maxDistance, "m", v -> { AppConfig.maxDistance = v; save(); });
 
         addHeader(tabs[0], "2D Tactical Mini-Radar");
-        addToggle(tabs[0], "Enable 2D Mini-Radar", CryonexConfig.showRadar, c -> { CryonexConfig.showRadar = c; save(); });
-        addSlider(tabs[0], "Radar Range", 60, 300, (int) CryonexConfig.radarRange, "m", v -> { CryonexConfig.radarRange = v; save(); });
-        addSlider(tabs[0], "Radar Size", 88, 160, CryonexConfig.radarSize, "dp", v -> { CryonexConfig.radarSize = v; save(); });
+        addToggle(tabs[0], "Enable 2D Mini-Radar", AppConfig.showRadar, c -> { AppConfig.showRadar = c; save(); });
+        addSlider(tabs[0], "Radar Range", 60, 300, (int) AppConfig.radarRange, "m", v -> { AppConfig.radarRange = v; save(); });
+        addSlider(tabs[0], "Radar Size", 88, 160, AppConfig.radarSize, "dp", v -> { AppConfig.radarSize = v; save(); });
 
         addHeader(tabs[0], "Bot Filters");
-        addToggle(tabs[0], "Ignore Bot Box", CryonexConfig.ignoreBotBox, c -> { CryonexConfig.ignoreBotBox = c; save(); });
-        addToggle(tabs[0], "Ignore Bot Skeleton", CryonexConfig.ignoreBotSkeleton, c -> { CryonexConfig.ignoreBotSkeleton = c; save(); });
-        addToggle(tabs[0], "Ignore Bot Snapline", CryonexConfig.ignoreBotLine, c -> { CryonexConfig.ignoreBotLine = c; save(); });
-        addToggle(tabs[0], "Ignore Bot Health", CryonexConfig.ignoreBotHealth, c -> { CryonexConfig.ignoreBotHealth = c; save(); });
+        addToggle(tabs[0], "Ignore Bot Box", AppConfig.ignoreBotBox, c -> { AppConfig.ignoreBotBox = c; save(); });
+        addToggle(tabs[0], "Ignore Bot Skeleton", AppConfig.ignoreBotSkeleton, c -> { AppConfig.ignoreBotSkeleton = c; save(); });
+        addToggle(tabs[0], "Ignore Bot Snapline", AppConfig.ignoreBotLine, c -> { AppConfig.ignoreBotLine = c; save(); });
+        addToggle(tabs[0], "Ignore Bot Health", AppConfig.ignoreBotHealth, c -> { AppConfig.ignoreBotHealth = c; save(); });
 
         // --- TAB 1: AIMING & TOUCH CALIBRATION ---
         addHeader(tabs[1], "Touch Aimbot & Calibration");
-        swTouchAim = addToggle(tabs[1], "Enable Touch Aimbot (Root)", CryonexConfig.touchAimEnabled, c -> {
+        swTouchAim = addToggle(tabs[1], "Enable Touch Aimbot (Root)", AppConfig.touchAimEnabled, c -> {
             if (syncingAimUi) return;
-            CryonexConfig.touchAimEnabled = c;
-            if (!c) CryonexConfig.aimQuickIconArmed = false;
+            AppConfig.touchAimEnabled = c;
+            if (!c) AppConfig.aimQuickIconArmed = false;
             save();
             updateAimQuickIconVisibility();
             syncTouchAimToNative();
             FloatAimbot.syncFromConfig();
             refreshTouchStatusCard(null);
         });
-        swAimQuickIcon = addToggle(tabs[1], "Floating Aim Quick Icon (⊕ / ✕)", CryonexConfig.aimQuickIconEnabled, c -> {
+        swAimQuickIcon = addToggle(tabs[1], "Floating Aim Quick Icon (⊕ / ✕)", AppConfig.aimQuickIconEnabled, c -> {
             if (syncingAimUi) return;
-            CryonexConfig.aimQuickIconEnabled = c;
-            if (c) CryonexConfig.aimQuickIconArmed = false;
+            AppConfig.aimQuickIconEnabled = c;
+            if (c) AppConfig.aimQuickIconArmed = false;
             save();
             updateAimQuickIconVisibility();
             syncTouchAimToNative();
         });
-        swAimVisOnly = addToggle(tabs[1], "Aim Visible Only (LOS)", CryonexConfig.aimVisibleOnly, c -> {
+        swAimVisOnly = addToggle(tabs[1], "Aim Visible Only (LOS)", AppConfig.aimVisibleOnly, c -> {
             if (syncingAimUi) return;
-            CryonexConfig.aimVisibleOnly = c;
+            AppConfig.aimVisibleOnly = c;
             try { SettingValue(22, c); } catch (Throwable ignored) {}
             save();
         });
@@ -1245,7 +1245,7 @@ public class FloatLogo extends Service {
         btnResetCalib.setLayoutParams(rcLp);
         btnResetCalib.setTextColor(Color.parseColor("#FFF87171"));
         btnResetCalib.setOnClickListener(v -> {
-            CryonexConfig.resetTouchCalibration(this);
+            AppConfig.resetTouchCalibration(this);
             syncTouchAimToNative();
             startTouchCalibCommand(2);
             applyAimConfigToMenu();
@@ -1275,16 +1275,16 @@ public class FloatLogo extends Service {
         zoneRow.addView(btnMoveLockZone);
         tabs[1].addView(zoneRow);
 
-        swTouchZone = addToggle(tabs[1], "Show Touch Drag Zone", CryonexConfig.touchShowZone, c -> {
+        swTouchZone = addToggle(tabs[1], "Show Touch Drag Zone", AppConfig.touchShowZone, c -> {
             if (syncingAimUi) return;
-            CryonexConfig.touchShowZone = c;
+            AppConfig.touchShowZone = c;
             save();
         });
 
-        int initSensX = Math.max(10, Math.min(500, Math.round(CryonexConfig.touchSensX * 100f)));
+        int initSensX = Math.max(10, Math.min(500, Math.round(AppConfig.touchSensX * 100f)));
         SliderViews sensXSlider = addSlider(tabs[1], "Touch Gain X (Calibrated)", 10, 500, initSensX, "%", v -> {
             if (syncingAimUi) return;
-            CryonexConfig.touchSensX = v / 100f;
+            AppConfig.touchSensX = v / 100f;
             if (tvTouchSensXVal != null) tvTouchSensXVal.setText(String.format(Locale.US, "%.2fx", v / 100f));
             syncTouchAimToNative();
             refreshTouchStatusCard(null);
@@ -1293,10 +1293,10 @@ public class FloatLogo extends Service {
         tvTouchSensXVal = sensXSlider.valView;
         tvTouchSensXVal.setText(String.format(Locale.US, "%.2fx", initSensX / 100f));
 
-        int initSensY = Math.max(10, Math.min(500, Math.round(CryonexConfig.touchSensY * 100f)));
+        int initSensY = Math.max(10, Math.min(500, Math.round(AppConfig.touchSensY * 100f)));
         SliderViews sensYSlider = addSlider(tabs[1], "Touch Gain Y (Calibrated)", 10, 500, initSensY, "%", v -> {
             if (syncingAimUi) return;
-            CryonexConfig.touchSensY = v / 100f;
+            AppConfig.touchSensY = v / 100f;
             if (tvTouchSensYVal != null) tvTouchSensYVal.setText(String.format(Locale.US, "%.2fx", v / 100f));
             syncTouchAimToNative();
             refreshTouchStatusCard(null);
@@ -1305,19 +1305,19 @@ public class FloatLogo extends Service {
         tvTouchSensYVal = sensYSlider.valView;
         tvTouchSensYVal.setText(String.format(Locale.US, "%.2fx", initSensY / 100f));
 
-        SliderViews radSlider = addSlider(tabs[1], "Drag Zone Radius", 50, 280, Math.round(CryonexConfig.touchDragRadius), "px", v -> {
+        SliderViews radSlider = addSlider(tabs[1], "Drag Zone Radius", 50, 280, Math.round(AppConfig.touchDragRadius), "px", v -> {
             if (syncingAimUi) return;
-            CryonexConfig.touchDragRadius = v;
+            AppConfig.touchDragRadius = v;
             updateMovableTouchZoneRadius(v);
             syncTouchAimToNative();
         });
         sbTouchRadius = radSlider.seekBar;
         tvTouchRadiusVal = radSlider.valView;
 
-        int initDz = Math.max(0, Math.min(24, Math.round(CryonexConfig.touchDeadzone * 2f)));
+        int initDz = Math.max(0, Math.min(24, Math.round(AppConfig.touchDeadzone * 2f)));
         SliderViews dzSlider = addSlider(tabs[1], "Aim Deadzone", 0, 24, initDz, "", v -> {
             if (syncingAimUi) return;
-            CryonexConfig.touchDeadzone = v * 0.5f;
+            AppConfig.touchDeadzone = v * 0.5f;
             if (tvTouchDeadzoneVal != null) tvTouchDeadzoneVal.setText(String.format(Locale.US, "%.1fpx", v * 0.5f));
             syncTouchAimToNative();
         });
@@ -1325,10 +1325,10 @@ public class FloatLogo extends Service {
         tvTouchDeadzoneVal = dzSlider.valView;
         tvTouchDeadzoneVal.setText(String.format(Locale.US, "%.1fpx", initDz * 0.5f));
 
-        int initRc = Math.max(0, Math.min(30, Math.round(CryonexConfig.touchRecoilComp)));
+        int initRc = Math.max(0, Math.min(30, Math.round(AppConfig.touchRecoilComp)));
         SliderViews recSlider = addSlider(tabs[1], "Spray Recoil Control (Auto+Y)", 0, 30, initRc, "", v -> {
             if (syncingAimUi) return;
-            CryonexConfig.touchRecoilComp = v;
+            AppConfig.touchRecoilComp = v;
             if (tvTouchRecoilVal != null) tvTouchRecoilVal.setText(v == 0 ? "Auto" : ("+" + v));
             syncTouchAimToNative();
         });
@@ -1336,103 +1336,103 @@ public class FloatLogo extends Service {
         tvTouchRecoilVal = recSlider.valView;
         tvTouchRecoilVal.setText(initRc == 0 ? "Auto" : ("+" + initRc));
 
-        swTouchSwapXY = addToggle(tabs[1], "Swap Touch X / Y Axes", CryonexConfig.touchSwapXY, c -> {
+        swTouchSwapXY = addToggle(tabs[1], "Swap Touch X / Y Axes", AppConfig.touchSwapXY, c -> {
             if (syncingAimUi) return;
-            CryonexConfig.touchSwapXY = c;
+            AppConfig.touchSwapXY = c;
             save();
             syncTouchAimToNative();
         });
-        swTouchInvX = addToggle(tabs[1], "Invert Horizontal (X)", CryonexConfig.touchInvertX, c -> {
+        swTouchInvX = addToggle(tabs[1], "Invert Horizontal (X)", AppConfig.touchInvertX, c -> {
             if (syncingAimUi) return;
-            CryonexConfig.touchInvertX = c;
+            AppConfig.touchInvertX = c;
             save();
             syncTouchAimToNative();
         });
-        swTouchInvY = addToggle(tabs[1], "Invert Vertical (Y)", CryonexConfig.touchInvertY, c -> {
+        swTouchInvY = addToggle(tabs[1], "Invert Vertical (Y)", AppConfig.touchInvertY, c -> {
             if (syncingAimUi) return;
-            CryonexConfig.touchInvertY = c;
+            AppConfig.touchInvertY = c;
             save();
             syncTouchAimToNative();
         });
 
         addHeader(tabs[1], "Target Tracking & Visuals");
-        swAimEnable = addToggle(tabs[1], "Enable Target Overlay", CryonexConfig.aimVisualEnabled, c -> {
+        swAimEnable = addToggle(tabs[1], "Enable Target Overlay", AppConfig.aimVisualEnabled, c -> {
             if (syncingAimUi) return;
-            CryonexConfig.aimVisualEnabled = c;
+            AppConfig.aimVisualEnabled = c;
             try { SettingValue(12, c); } catch (Throwable ignored) {}
             save();
             FloatAimbot.syncFromConfig();
         });
-        addToggle(tabs[1], "Show Dynamic FOV Ring", CryonexConfig.aimShowFov, c -> { CryonexConfig.aimShowFov = c; save(); });
-        addToggle(tabs[1], "Target Lock Line & Anchor", CryonexConfig.aimShowLine, c -> { CryonexConfig.aimShowLine = c; save(); });
-        swAimLead = addToggle(tabs[1], "Moving & Vehicle Prediction", CryonexConfig.aimShowLead, c -> {
+        addToggle(tabs[1], "Show Dynamic FOV Ring", AppConfig.aimShowFov, c -> { AppConfig.aimShowFov = c; save(); });
+        addToggle(tabs[1], "Target Lock Line & Anchor", AppConfig.aimShowLine, c -> { AppConfig.aimShowLine = c; save(); });
+        swAimLead = addToggle(tabs[1], "Moving & Vehicle Prediction", AppConfig.aimShowLead, c -> {
             if (syncingAimUi) return;
-            CryonexConfig.aimShowLead = c;
+            AppConfig.aimShowLead = c;
             save();
             syncTouchAimToNative();
             FloatAimbot.syncFromConfig();
         });
-        addToggle(tabs[1], "Lock Telemetry HUD Pill", CryonexConfig.aimShowTelemetry, c -> { CryonexConfig.aimShowTelemetry = c; save(); });
-        addToggle(tabs[1], "Ignore Knocked Targets", CryonexConfig.aimIgnoreKnocked, c -> {
-            CryonexConfig.aimIgnoreKnocked = c;
+        addToggle(tabs[1], "Lock Telemetry HUD Pill", AppConfig.aimShowTelemetry, c -> { AppConfig.aimShowTelemetry = c; save(); });
+        addToggle(tabs[1], "Ignore Knocked Targets", AppConfig.aimIgnoreKnocked, c -> {
+            AppConfig.aimIgnoreKnocked = c;
             save();
             syncTouchAimToNative();
         });
-        addToggle(tabs[1], "Ignore Bots", CryonexConfig.aimIgnoreBots, c -> {
-            CryonexConfig.aimIgnoreBots = c;
+        addToggle(tabs[1], "Ignore Bots", AppConfig.aimIgnoreBots, c -> {
+            AppConfig.aimIgnoreBots = c;
             save();
             syncTouchAimToNative();
         });
-        addToggle(tabs[1], "Skip Targets Behind Smoke", CryonexConfig.aimSkipSmoke, c -> {
-            CryonexConfig.aimSkipSmoke = c;
+        addToggle(tabs[1], "Skip Targets Behind Smoke", AppConfig.aimSkipSmoke, c -> {
+            AppConfig.aimSkipSmoke = c;
             try { SettingValue(17, c); } catch (Throwable ignored) {}
             save();
         });
-        addToggle(tabs[1], "Smart Recoil (Weapon / Scope / Dist)", CryonexConfig.perWeaponRecoil, c -> {
-            CryonexConfig.perWeaponRecoil = c;
+        addToggle(tabs[1], "Smart Recoil (Weapon / Scope / Dist)", AppConfig.perWeaponRecoil, c -> {
+            AppConfig.perWeaponRecoil = c;
             try { SettingValue(18, c); } catch (Throwable ignored) {}
             save();
         });
 
-        refreshAimBoneSeg = addSegmented(tabs[1], "Target Bone", new String[]{"HEAD", "CHEST", "PELVIS", "KNEE"}, CryonexConfig.aimTargetBone, idx -> {
-            CryonexConfig.aimTargetBone = idx;
+        refreshAimBoneSeg = addSegmented(tabs[1], "Target Bone", new String[]{"HEAD", "CHEST", "PELVIS", "KNEE"}, AppConfig.aimTargetBone, idx -> {
+            AppConfig.aimTargetBone = idx;
             try { Target(idx); } catch (Throwable ignored) {}
             save();
             FloatAimbot.syncFromConfig();
-        }, () -> CryonexConfig.aimTargetBone);
+        }, () -> AppConfig.aimTargetBone);
 
-        addSegmented(tabs[1], "Target Priority", new String[]{"CROSSHAIR", "DISTANCE", "LOW HP"}, CryonexConfig.aimPriority, idx -> {
-            CryonexConfig.aimPriority = idx;
+        addSegmented(tabs[1], "Target Priority", new String[]{"CROSSHAIR", "DISTANCE", "LOW HP"}, AppConfig.aimPriority, idx -> {
+            AppConfig.aimPriority = idx;
             try { AimBy(idx); } catch (Throwable ignored) {}
             save();
         });
 
-        addSegmented(tabs[1], "Trigger Condition", new String[]{"ALWAYS", "FIRE", "ADS", "BOTH"}, CryonexConfig.aimTriggerMode, idx -> {
-            CryonexConfig.aimTriggerMode = idx;
+        addSegmented(tabs[1], "Trigger Condition", new String[]{"ALWAYS", "FIRE", "ADS", "BOTH"}, AppConfig.aimTriggerMode, idx -> {
+            AppConfig.aimTriggerMode = idx;
             try { AimWhen(idx); } catch (Throwable ignored) {}
             save();
         });
 
-        SliderViews fovSlider = addSlider(tabs[1], "FOV Radius (Synced)", 40, 400, (int) CryonexConfig.aimFovRadius, "px", v -> {
+        SliderViews fovSlider = addSlider(tabs[1], "FOV Radius (Synced)", 40, 400, (int) AppConfig.aimFovRadius, "px", v -> {
             if (syncingAimUi) return;
-            CryonexConfig.aimFovRadius = v;
+            AppConfig.aimFovRadius = v;
             try { FloatAimbot.AimbotPOV(v); } catch (Throwable ignored) {}
             FloatAimbot.syncFromConfig();
         });
         sbAimFov = fovSlider.seekBar;
         tvAimFovVal = fovSlider.valView;
 
-        SliderViews smSlider = addSlider(tabs[1], "Aim Smoothness", 1, 20, CryonexConfig.aimSmoothness, "", v -> {
+        SliderViews smSlider = addSlider(tabs[1], "Aim Smoothness", 1, 20, AppConfig.aimSmoothness, "", v -> {
             if (syncingAimUi) return;
-            CryonexConfig.aimSmoothness = v;
+            AppConfig.aimSmoothness = v;
             syncTouchAimToNative();
             FloatAimbot.syncFromConfig();
         });
         sbAimSmooth = smSlider.seekBar;
         tvAimSmoothVal = smSlider.valView;
 
-        addSlider(tabs[1], "Max Target Distance", 50, 450, (int) CryonexConfig.aimMaxDist, "m", v -> {
-            CryonexConfig.aimMaxDist = v;
+        addSlider(tabs[1], "Max Target Distance", 50, 450, (int) AppConfig.aimMaxDist, "m", v -> {
+            AppConfig.aimMaxDist = v;
             try { Range(v); } catch (Throwable ignored) {}
         });
 
@@ -1458,56 +1458,56 @@ public class FloatLogo extends Service {
 
         // --- TAB 2: COLOR SETTINGS (WITH SELECTED RING INDICATOR!) ---
         addHeader(tabs[2], "Theme & Entity Colors");
-        addColorRow(tabs[2], "Box Color", CryonexConfig.colorBox, col -> { CryonexConfig.colorBox = col; save(); });
-        addColorRow(tabs[2], "Visible Enemy (LOS) Color", CryonexConfig.colorVisible, col -> { CryonexConfig.colorVisible = col; save(); });
-        addColorRow(tabs[2], "Bot Color", CryonexConfig.colorBot, col -> { CryonexConfig.colorBot = col; save(); });
-        addColorRow(tabs[2], "Snapline Color", CryonexConfig.colorLine, col -> { CryonexConfig.colorLine = col; save(); });
-        addColorRow(tabs[2], "Skeleton Color", CryonexConfig.colorSkeleton, col -> { CryonexConfig.colorSkeleton = col; save(); });
-        addColorRow(tabs[2], "Loot Item Color", CryonexConfig.colorItem, col -> { CryonexConfig.colorItem = col; save(); });
-        addColorRow(tabs[2], "AirDrop / Rare Color", CryonexConfig.colorRare, col -> { CryonexConfig.colorRare = col; save(); });
-        addColorRow(tabs[2], "Vehicle Color", CryonexConfig.colorVehicle, col -> { CryonexConfig.colorVehicle = col; save(); });
+        addColorRow(tabs[2], "Box Color", AppConfig.colorBox, col -> { AppConfig.colorBox = col; save(); });
+        addColorRow(tabs[2], "Visible Enemy (LOS) Color", AppConfig.colorVisible, col -> { AppConfig.colorVisible = col; save(); });
+        addColorRow(tabs[2], "Bot Color", AppConfig.colorBot, col -> { AppConfig.colorBot = col; save(); });
+        addColorRow(tabs[2], "Snapline Color", AppConfig.colorLine, col -> { AppConfig.colorLine = col; save(); });
+        addColorRow(tabs[2], "Skeleton Color", AppConfig.colorSkeleton, col -> { AppConfig.colorSkeleton = col; save(); });
+        addColorRow(tabs[2], "Loot Item Color", AppConfig.colorItem, col -> { AppConfig.colorItem = col; save(); });
+        addColorRow(tabs[2], "AirDrop / Rare Color", AppConfig.colorRare, col -> { AppConfig.colorRare = col; save(); });
+        addColorRow(tabs[2], "Vehicle Color", AppConfig.colorVehicle, col -> { AppConfig.colorVehicle = col; save(); });
 
         // --- TAB 3: LOOT / ITEM SETTINGS ---
         addHeader(tabs[3], "Loot & Supply ESP");
-        addToggle(tabs[3], "Enable Item ESP", CryonexConfig.showItems, c -> {
-            CryonexConfig.showItems = c;
+        addToggle(tabs[3], "Enable Item ESP", AppConfig.showItems, c -> {
+            AppConfig.showItems = c;
             try { SettingValue(9, c); } catch (Throwable ignored) {}
             save();
         });
-        addToggle(tabs[3], "Loot PNG Icons", CryonexConfig.showItemIcons, c -> { CryonexConfig.showItemIcons = c; save(); });
-        addToggle(tabs[3], "Loot Name Labels", CryonexConfig.showItemNames, c -> { CryonexConfig.showItemNames = c; save(); });
-        addToggle(tabs[3], "Weapons, Ammo & Attachments", CryonexConfig.showWeapons, c -> { CryonexConfig.showWeapons = c; save(); });
-        addToggle(tabs[3], "AirDrops & Rare Gear", CryonexConfig.showRareItems, c -> { CryonexConfig.showRareItems = c; save(); });
-        addToggle(tabs[3], "Medical Supplies", CryonexConfig.showMeds, c -> { CryonexConfig.showMeds = c; save(); });
-        addToggle(tabs[3], "Armor, Helmets & Bags", CryonexConfig.showArmor, c -> { CryonexConfig.showArmor = c; save(); });
-        addToggle(tabs[3], "Hide Opened / Empty Crates", CryonexConfig.hideOpenedCrates, c -> {
-            CryonexConfig.hideOpenedCrates = c;
+        addToggle(tabs[3], "Loot PNG Icons", AppConfig.showItemIcons, c -> { AppConfig.showItemIcons = c; save(); });
+        addToggle(tabs[3], "Loot Name Labels", AppConfig.showItemNames, c -> { AppConfig.showItemNames = c; save(); });
+        addToggle(tabs[3], "Weapons, Ammo & Attachments", AppConfig.showWeapons, c -> { AppConfig.showWeapons = c; save(); });
+        addToggle(tabs[3], "AirDrops & Rare Gear", AppConfig.showRareItems, c -> { AppConfig.showRareItems = c; save(); });
+        addToggle(tabs[3], "Medical Supplies", AppConfig.showMeds, c -> { AppConfig.showMeds = c; save(); });
+        addToggle(tabs[3], "Armor, Helmets & Bags", AppConfig.showArmor, c -> { AppConfig.showArmor = c; save(); });
+        addToggle(tabs[3], "Hide Opened / Empty Crates", AppConfig.hideOpenedCrates, c -> {
+            AppConfig.hideOpenedCrates = c;
             try { SettingValue(19, c); } catch (Throwable ignored) {}
             save();
         });
-        addToggle(tabs[3], "Hide Low-Level Loot (Lv1-2)", CryonexConfig.hideLowLevelLoot, c -> {
-            CryonexConfig.hideLowLevelLoot = c;
+        addToggle(tabs[3], "Hide Low-Level Loot (Lv1-2)", AppConfig.hideLowLevelLoot, c -> {
+            AppConfig.hideLowLevelLoot = c;
             try { SettingValue(20, c); } catch (Throwable ignored) {}
             save();
         });
-        addSlider(tabs[3], "Loot Max Distance", 30, 200, (int) CryonexConfig.itemMaxDistance, "m", v -> { CryonexConfig.itemMaxDistance = v; save(); });
+        addSlider(tabs[3], "Loot Max Distance", 30, 200, (int) AppConfig.itemMaxDistance, "m", v -> { AppConfig.itemMaxDistance = v; save(); });
 
         // --- TAB 4: VEHICLE SETTINGS ---
         addHeader(tabs[4], "Vehicle ESP");
-        addToggle(tabs[4], "Enable Vehicles", CryonexConfig.showVehicles, c -> {
-            CryonexConfig.showVehicles = c;
+        addToggle(tabs[4], "Enable Vehicles", AppConfig.showVehicles, c -> {
+            AppConfig.showVehicles = c;
             try { SettingValue(8, c); } catch (Throwable ignored) {}
             save();
         });
-        addToggle(tabs[4], "Show HP & Fuel %", CryonexConfig.showVehicleStatus, c -> { CryonexConfig.showVehicleStatus = c; save(); });
-        addToggle(tabs[4], "Show Occupant Seats", CryonexConfig.showPassengerCount, c -> { CryonexConfig.showPassengerCount = c; save(); });
-        addSlider(tabs[4], "Vehicle Max Distance", 100, 500, (int) CryonexConfig.vehicleMaxDistance, "m", v -> { CryonexConfig.vehicleMaxDistance = v; save(); });
+        addToggle(tabs[4], "Show HP & Fuel %", AppConfig.showVehicleStatus, c -> { AppConfig.showVehicleStatus = c; save(); });
+        addToggle(tabs[4], "Show Occupant Seats", AppConfig.showPassengerCount, c -> { AppConfig.showPassengerCount = c; save(); });
+        addSlider(tabs[4], "Vehicle Max Distance", 100, 500, (int) AppConfig.vehicleMaxDistance, "m", v -> { AppConfig.vehicleMaxDistance = v; save(); });
 
         // --- TAB 5: PERFORMANCE & STABILITY ---
         addHeader(tabs[5], "Frame Pacing");
-        int fpsIdx = (CryonexConfig.targetFps <= 35) ? 0 : (CryonexConfig.targetFps <= 65 ? 1 : 2);
+        int fpsIdx = (AppConfig.targetFps <= 35) ? 0 : (AppConfig.targetFps <= 65 ? 1 : 2);
         addSegmented(tabs[5], "Overlay Refresh Rate", new String[]{"30 FPS", "60 FPS", "NATIVE"}, fpsIdx, idx -> {
-            CryonexConfig.targetFps = (idx == 0) ? 30 : (idx == 1 ? 60 : 120);
+            AppConfig.targetFps = (idx == 0) ? 30 : (idx == 1 ? 60 : 120);
             save();
         });
 
@@ -1523,7 +1523,7 @@ public class FloatLogo extends Service {
         refreshOverlayToggleBtn();
         btnOverlayToggle.setOnClickListener(v -> {
             if (!Overlay.isRunning) {
-                getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
+                getSharedPreferences("ui_prefs", MODE_PRIVATE)
                         .edit().putBoolean("overlayShouldRun", true).apply();
                 Intent ov = new Intent(this, Overlay.class);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1533,7 +1533,7 @@ public class FloatLogo extends Service {
                 }
                 Overlay.isRunning = true;
             } else {
-                getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
+                getSharedPreferences("ui_prefs", MODE_PRIVATE)
                         .edit().putBoolean("overlayShouldRun", false).apply();
                 stopService(new Intent(this, Overlay.class));
                 Overlay.isRunning = false;
@@ -1564,17 +1564,17 @@ public class FloatLogo extends Service {
 
         TextView pClean = makePresetChip("CLEAN");
         pClean.setOnClickListener(v -> {
-            CryonexConfig.applyPresetClean(this);
+            AppConfig.applyPresetClean(this);
             rebuildUiAfterConfigChange("Applied Clean preset");
         });
         TextView pCombat = makePresetChip("COMBAT");
         pCombat.setOnClickListener(v -> {
-            CryonexConfig.applyPresetCombat(this);
+            AppConfig.applyPresetCombat(this);
             rebuildUiAfterConfigChange("Applied Combat preset");
         });
         TextView pFull = makePresetChip("FULL INTEL");
         pFull.setOnClickListener(v -> {
-            CryonexConfig.applyPresetFullIntel(this);
+            AppConfig.applyPresetFullIntel(this);
             rebuildUiAfterConfigChange("Applied Full Intel preset");
         });
         presetRow.addView(pClean);
@@ -1583,13 +1583,13 @@ public class FloatLogo extends Service {
         tabs[6].addView(presetRow);
 
         addHeader(tabs[6], "HUD & Crosshair");
-        addToggle(tabs[6], "Top Player / Bot Pill", CryonexConfig.showHudTop, c -> { CryonexConfig.showHudTop = c; save(); });
-        addToggle(tabs[6], "FPS Telemetry Badge", CryonexConfig.showFps, c -> { CryonexConfig.showFps = c; save(); });
-        addToggle(tabs[6], "Custom Center Crosshair", CryonexConfig.showCrosshair, c -> { CryonexConfig.showCrosshair = c; save(); });
-        addToggle(tabs[6], "Cross Style (Off = Dot)", CryonexConfig.crosshairCross, c -> { CryonexConfig.crosshairCross = c; save(); });
-        addSlider(tabs[6], "Crosshair Size", 4, 24, (int) CryonexConfig.crosshairSize, "px", v -> { CryonexConfig.crosshairSize = v; save(); });
-        addSlider(tabs[6], "Menu Opacity", 55, 100, CryonexConfig.menuOpacity, "%", v -> {
-            CryonexConfig.menuOpacity = v;
+        addToggle(tabs[6], "Top Player / Bot Pill", AppConfig.showHudTop, c -> { AppConfig.showHudTop = c; save(); });
+        addToggle(tabs[6], "FPS Telemetry Badge", AppConfig.showFps, c -> { AppConfig.showFps = c; save(); });
+        addToggle(tabs[6], "Custom Center Crosshair", AppConfig.showCrosshair, c -> { AppConfig.showCrosshair = c; save(); });
+        addToggle(tabs[6], "Cross Style (Off = Dot)", AppConfig.crosshairCross, c -> { AppConfig.crosshairCross = c; save(); });
+        addSlider(tabs[6], "Crosshair Size", 4, 24, (int) AppConfig.crosshairSize, "px", v -> { AppConfig.crosshairSize = v; save(); });
+        addSlider(tabs[6], "Menu Opacity", 55, 100, AppConfig.menuOpacity, "%", v -> {
+            AppConfig.menuOpacity = v;
             menuWindow.setAlpha(v / 100f);
             save();
         });
@@ -1603,7 +1603,7 @@ public class FloatLogo extends Service {
         rLp.rightMargin = dp(6);
         btnReset.setLayoutParams(rLp);
         btnReset.setOnClickListener(v -> {
-            CryonexConfig.reset(this);
+            AppConfig.reset(this);
             rebuildUiAfterConfigChange("Settings reset to V1.7 defaults");
         });
 
@@ -1635,7 +1635,7 @@ public class FloatLogo extends Service {
         btnExportJson.setOnClickListener(v -> {
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm != null) {
-                cm.setPrimaryClip(ClipData.newPlainText("CryonexProfileJson", CryonexConfig.exportToJson()));
+                cm.setPrimaryClip(ClipData.newPlainText("AuroraProfileJson", AppConfig.exportToJson()));
                 AppUpdater.showOverlayBanner(this, "Config JSON copied to clipboard", AppUpdater.BANNER_SUCCESS);
             }
         });
@@ -1648,10 +1648,10 @@ public class FloatLogo extends Service {
                     cm.getPrimaryClip().getItemCount() > 0)
                     ? cm.getPrimaryClip().getItemAt(0).coerceToText(this)
                     : null;
-            if (txt != null && CryonexConfig.importFromJson(this, txt.toString())) {
+            if (txt != null && AppConfig.importFromJson(this, txt.toString())) {
                 rebuildUiAfterConfigChange("Imported Config JSON from clipboard");
             } else {
-                AppUpdater.showOverlayBanner(this, "Copy valid Cryonex JSON first, then tap IMPORT", AppUpdater.BANNER_ERROR);
+                AppUpdater.showOverlayBanner(this, "Copy valid Aurora JSON first, then tap IMPORT", AppUpdater.BANNER_ERROR);
             }
         });
 
@@ -1659,8 +1659,8 @@ public class FloatLogo extends Service {
         jsonRow.addView(btnImportJson);
         tabs[6].addView(jsonRow);
 
-        // --- TAB 7: CRYONEX SHIELD (ROOT KERNEL MULTI-LAYER PROTECTION) ---
-        addHeader(tabs[7], "Cryonex Shield (Root Kernel)");
+        // --- TAB 7: AURORA SHIELD (ROOT KERNEL MULTI-LAYER PROTECTION) ---
+        addHeader(tabs[7], "Aurora Shield (Root Kernel)");
 
         LinearLayout shieldCard = new LinearLayout(this);
         shieldCard.setOrientation(LinearLayout.VERTICAL);
@@ -1689,23 +1689,23 @@ public class FloatLogo extends Service {
         shieldCard.addView(txtFloatShieldCounts, fclp);
         tabs[7].addView(shieldCard);
 
-        boolean shieldInitOn = CryonexConfig.firewallEnabled;
-        swFloatShield = addToggle(tabs[7], "Cryonex Shield (Master ON/OFF)", shieldInitOn, isChecked -> {
+        boolean shieldInitOn = AppConfig.firewallEnabled;
+        swFloatShield = addToggle(tabs[7], "Aurora Shield (Master ON/OFF)", shieldInitOn, isChecked -> {
             if (syncingFloatShield) return;
-            CryonexConfig.firewallEnabled = isChecked;
-            CryonexConfig.packetShieldEnabled = isChecked;
+            AppConfig.firewallEnabled = isChecked;
+            AppConfig.packetShieldEnabled = isChecked;
             save();
-            final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, CryonexConfig.gameVersion);
+            final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, AppConfig.gameVersion);
             new Thread(() -> {
                 final String toastMsg;
                 if (isChecked) {
                     RootIptablesFirewall.ApplyResult fwRes = RootIptablesFirewall.apply(this, gamePkg);
                     toastMsg = (fwRes != null && fwRes.ok)
-                            ? "Cryonex Shield ON (Root Kernel)"
+                            ? "Aurora Shield ON (Root Kernel)"
                             : ((fwRes != null && fwRes.message != null) ? fwRes.message : "Root Shield failed");
                 } else {
                     RootIptablesFirewall.clear();
-                    toastMsg = "Cryonex Shield OFF";
+                    toastMsg = "Aurora Shield OFF";
                 }
                 if (rootLayout != null) {
                     rootLayout.post(() -> {
@@ -1717,9 +1717,9 @@ public class FloatLogo extends Service {
             }).start();
         });
 
-        swFloatCapturePrivacy = addToggle(tabs[7], "Hide From Recording (Extra GPU)", CryonexConfig.hideFromCapture, c -> {
+        swFloatCapturePrivacy = addToggle(tabs[7], "Hide From Recording (Extra GPU)", AppConfig.hideFromCapture, c -> {
             if (syncingFloatShield) return;
-            CryonexConfig.hideFromCapture = c;
+            AppConfig.hideFromCapture = c;
             save();
             applyCapturePrivacy(c);
             Overlay.applyCapturePrivacy(c);
@@ -1727,17 +1727,17 @@ public class FloatLogo extends Service {
             AppUpdater.showOverlayBanner(this, "Hide from recording " + (c ? "ON" : "OFF") + " (applied)", AppUpdater.BANNER_INFO);
         });
 
-        addToggle(tabs[7], "Trusted Overlay Surface Guard", CryonexConfig.trustedOverlay, c -> {
-            CryonexConfig.trustedOverlay = c;
+        addToggle(tabs[7], "Trusted Overlay Surface Guard", AppConfig.trustedOverlay, c -> {
+            AppConfig.trustedOverlay = c;
             save();
-            applyCapturePrivacy(CryonexConfig.hideFromCapture);
-            Overlay.applyCapturePrivacy(CryonexConfig.hideFromCapture);
-            FloatAimbot.applyCapturePrivacy(CryonexConfig.hideFromCapture);
+            applyCapturePrivacy(AppConfig.hideFromCapture);
+            Overlay.applyCapturePrivacy(AppConfig.hideFromCapture);
+            FloatAimbot.applyCapturePrivacy(AppConfig.hideFromCapture);
         });
 
         Runnable reloadActiveShield = () -> {
-            if (!CryonexConfig.firewallEnabled) return;
-            final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, CryonexConfig.gameVersion);
+            if (!AppConfig.firewallEnabled) return;
+            final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, AppConfig.gameVersion);
             new Thread(() -> {
                 RootIptablesFirewall.apply(this, gamePkg);
                 if (rootLayout != null) rootLayout.post(this::refreshFloatShieldTab);
@@ -1749,34 +1749,34 @@ public class FloatLogo extends Service {
                 tabs[7],
                 "Protection Preset",
                 new String[]{"BALANCED", "STRICT", "CUSTOM"},
-                CryonexConfig.shieldProfile,
+                AppConfig.shieldProfile,
                 idx -> {
                     if (syncingFloatShield) return;
-                    CryonexConfig.applyShieldProfile(this, idx);
+                    AppConfig.applyShieldProfile(this, idx);
                     refreshFloatShieldTab();
                     reloadActiveShield.run();
                 },
-                () -> CryonexConfig.shieldProfile
+                () -> AppConfig.shieldProfile
         );
 
-        swFloatDotQuic = addToggle(tabs[7], "Block DoT (853) & QUIC (UDP/443)", CryonexConfig.shieldBlockDotQuic, c -> {
+        swFloatDotQuic = addToggle(tabs[7], "Block DoT (853) & QUIC (UDP/443)", AppConfig.shieldBlockDotQuic, c -> {
             if (syncingFloatShield) return;
-            CryonexConfig.shieldBlockDotQuic = c;
-            CryonexConfig.shieldProfile = CryonexConfig.SHIELD_PROFILE_CUSTOM;
+            AppConfig.shieldBlockDotQuic = c;
+            AppConfig.shieldProfile = AppConfig.SHIELD_PROFILE_CUSTOM;
             save();
             if (refreshShieldProfileSeg != null) refreshShieldProfileSeg.run();
             reloadActiveShield.run();
         });
 
-        swFloatAutoArm = addToggle(tabs[7], "Auto-Arm Shield On Launch", CryonexConfig.shieldAutoArm, c -> {
+        swFloatAutoArm = addToggle(tabs[7], "Auto-Arm Shield On Launch", AppConfig.shieldAutoArm, c -> {
             if (syncingFloatShield) return;
-            CryonexConfig.shieldAutoArm = c;
+            AppConfig.shieldAutoArm = c;
             save();
         });
 
-        swFloatAutoClean = addToggle(tabs[7], "Auto-Clean Game Logs On Stop", CryonexConfig.shieldAutoCleanOnStop, c -> {
+        swFloatAutoClean = addToggle(tabs[7], "Auto-Clean Game Logs On Stop", AppConfig.shieldAutoCleanOnStop, c -> {
             if (syncingFloatShield) return;
-            CryonexConfig.shieldAutoCleanOnStop = c;
+            AppConfig.shieldAutoCleanOnStop = c;
             save();
         });
 
@@ -1831,7 +1831,7 @@ public class FloatLogo extends Service {
 
         Button btnFloatCleanLogs = makeActionBtn("CLEAN GAME LOGS", "#FF181D31", "#FF4ADE80");
         btnFloatCleanLogs.setOnClickListener(v -> {
-            final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, CryonexConfig.gameVersion);
+            final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, AppConfig.gameVersion);
             new Thread(() -> {
                 final String msg = RootShieldToolkit.cleanAppLogs(gamePkg);
                 if (rootLayout != null) {
@@ -1903,7 +1903,7 @@ public class FloatLogo extends Service {
     }
 
     private void save() {
-        CryonexConfig.save(this);
+        AppConfig.save(this);
     }
 
     private TextView makeTabButton(String label) {
@@ -1920,47 +1920,47 @@ public class FloatLogo extends Service {
 
     public static void syncTouchAimToNative() {
         try {
-            SetTouchAimEnabled(CryonexConfig.isTouchAimEffectivelyActive());
+            SetTouchAimEnabled(AppConfig.isTouchAimEffectivelyActive());
             SetAimFilters(
-                    CryonexConfig.aimIgnoreKnocked,
-                    CryonexConfig.aimIgnoreBots,
-                    CryonexConfig.aimShowLead,
-                    CryonexConfig.aimSmoothness
+                    AppConfig.aimIgnoreKnocked,
+                    AppConfig.aimIgnoreBots,
+                    AppConfig.aimShowLead,
+                    AppConfig.aimSmoothness
             );
             SetTouchCalibration(
-                    CryonexConfig.touchSensX,
-                    CryonexConfig.touchSensY,
-                    CryonexConfig.touchAnchorX,
-                    CryonexConfig.touchAnchorY,
-                    CryonexConfig.touchDragRadius,
-                    CryonexConfig.touchRecoilComp,
-                    CryonexConfig.touchDeadzone,
+                    AppConfig.touchSensX,
+                    AppConfig.touchSensY,
+                    AppConfig.touchAnchorX,
+                    AppConfig.touchAnchorY,
+                    AppConfig.touchDragRadius,
+                    AppConfig.touchRecoilComp,
+                    AppConfig.touchDeadzone,
                     0,
-                    CryonexConfig.getTouchAxisFlags()
+                    AppConfig.getTouchAxisFlags()
             );
         } catch (Throwable ignored) {}
     }
 
     public static void syncSettingsToNative() {
         try {
-            SettingValue(8, CryonexConfig.showVehicles);
-            SettingValue(9, CryonexConfig.showItems);
-            SettingValue(12, CryonexConfig.aimVisualEnabled);
-            SettingValue(13, CryonexConfig.showAlert360);
-            SettingValue(14, CryonexConfig.fightMode);
+            SettingValue(8, AppConfig.showVehicles);
+            SettingValue(9, AppConfig.showItems);
+            SettingValue(12, AppConfig.aimVisualEnabled);
+            SettingValue(13, AppConfig.showAlert360);
+            SettingValue(14, AppConfig.fightMode);
             SettingValue(15, true);
             SettingValue(16, true);
-            SettingValue(17, CryonexConfig.aimSkipSmoke);
-            SettingValue(18, CryonexConfig.perWeaponRecoil);
-            SettingValue(19, CryonexConfig.hideOpenedCrates);
-            SettingValue(20, CryonexConfig.hideLowLevelLoot);
+            SettingValue(17, AppConfig.aimSkipSmoke);
+            SettingValue(18, AppConfig.perWeaponRecoil);
+            SettingValue(19, AppConfig.hideOpenedCrates);
+            SettingValue(20, AppConfig.hideLowLevelLoot);
             SettingValue(21, false);
-            SettingValue(22, CryonexConfig.aimVisibleOnly);
-            FloatAimbot.AimbotPOV((int) CryonexConfig.aimFovRadius);
-            Range((int) CryonexConfig.aimMaxDist);
-            Target(CryonexConfig.aimTargetBone);
-            AimWhen(CryonexConfig.aimTriggerMode);
-            AimBy(CryonexConfig.aimPriority);
+            SettingValue(22, AppConfig.aimVisibleOnly);
+            FloatAimbot.AimbotPOV((int) AppConfig.aimFovRadius);
+            Range((int) AppConfig.aimMaxDist);
+            Target(AppConfig.aimTargetBone);
+            AimWhen(AppConfig.aimTriggerMode);
+            AimBy(AppConfig.aimPriority);
             syncTouchAimToNative();
         } catch (Throwable ignored) {}
     }
@@ -2017,7 +2017,7 @@ public class FloatLogo extends Service {
         if (btnQuickFight != null) {
             GradientDrawable bg = new GradientDrawable();
             bg.setCornerRadius(dp(6));
-            if (CryonexConfig.fightMode) {
+            if (AppConfig.fightMode) {
                 bg.setColor(Color.parseColor("#FFEF4444"));
                 btnQuickFight.setTextColor(Color.WHITE);
             } else {
@@ -2058,14 +2058,14 @@ public class FloatLogo extends Service {
                 inst.syncingFloatShield = false;
             }
             Overlay.rebindWindowWithPrivacy(inst.windowManager, inst.rootLayout, inst.params,
-                    hide, CryonexConfig.trustedOverlay);
+                    hide, AppConfig.trustedOverlay);
             if (inst.touchZoneView != null && inst.touchZoneParams != null) {
                 Overlay.rebindWindowWithPrivacy(inst.windowManager, inst.touchZoneView, inst.touchZoneParams,
-                        hide, CryonexConfig.trustedOverlay);
+                        hide, AppConfig.trustedOverlay);
             }
             if (inst.aimQuickIconView != null && inst.aimQuickIconParams != null) {
                 Overlay.rebindWindowWithPrivacy(inst.windowManager, inst.aimQuickIconView, inst.aimQuickIconParams,
-                        hide, CryonexConfig.trustedOverlay);
+                        hide, AppConfig.trustedOverlay);
             }
         });
     }
@@ -2086,8 +2086,8 @@ public class FloatLogo extends Service {
 
     private void showFloatLiveSockets() {
         if (shieldPanelHost == null || txtFloatPanelTitle == null) return;
-        final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, CryonexConfig.gameVersion);
-        txtFloatPanelTitle.setText("LIVE SOCKETS (" + CryonexConfig.getGameLabel(CryonexConfig.gameVersion) + ")");
+        final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, AppConfig.gameVersion);
+        txtFloatPanelTitle.setText("LIVE SOCKETS (" + AppConfig.getGameLabel(AppConfig.gameVersion) + ")");
         shieldPanelHost.removeAllViews();
         TextView loading = new TextView(this);
         loading.setText("Reading live game connections...");
@@ -2177,8 +2177,8 @@ public class FloatLogo extends Service {
 
     private void showFloatEnvHealth() {
         if (shieldPanelHost == null || txtFloatPanelTitle == null) return;
-        final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, CryonexConfig.gameVersion);
-        txtFloatPanelTitle.setText("SYSTEM HEALTH (" + CryonexConfig.getGameLabel(CryonexConfig.gameVersion) + ")");
+        final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, AppConfig.gameVersion);
+        txtFloatPanelTitle.setText("SYSTEM HEALTH (" + AppConfig.getGameLabel(AppConfig.gameVersion) + ")");
         shieldPanelHost.removeAllViews();
         TextView loading = new TextView(this);
         loading.setText("Running root environment health check...");
@@ -2262,16 +2262,16 @@ public class FloatLogo extends Service {
         }
         File bin = LoaderActivity.resolveBundledDaemon(this);
         if (bin == null || !bin.exists() || bin.length() < 1024) {
-            AppUpdater.showOverlayBanner(this, "Bundled Cryonex Engine missing — reinstall Cryonex APK.", AppUpdater.BANNER_ERROR);
+            AppUpdater.showOverlayBanner(this, "Bundled Aurora Engine missing — reinstall Aurora APK.", AppUpdater.BANNER_ERROR);
             return;
         }
         final String binPath = bin.getAbsolutePath();
-        final int gameId = CryonexConfig.gameVersion;
+        final int gameId = AppConfig.gameVersion;
         final String gamePkg = VirtualSpaceManager.resolveInstalledPackage(this, gameId);
         offsetScanRunning = true;
 
         if (txtFloatOffsetStatus != null) {
-            txtFloatOffsetStatus.setText("⏳ Scanning live game (" + CryonexConfig.getGameLabel(gameId) + ")...");
+            txtFloatOffsetStatus.setText("⏳ Scanning live game (" + AppConfig.getGameLabel(gameId) + ")...");
             txtFloatOffsetStatus.setTextColor(Color.parseColor("#FFA78BFA"));
         }
         if (btnFloatOffsets != null) {
@@ -2283,7 +2283,7 @@ public class FloatLogo extends Service {
             btnBannerScanOffsets.setText("...");
         }
         if (txtFloatPanelTitle != null && shieldPanelHost != null && currentTab == 7) {
-            txtFloatPanelTitle.setText("OFFSET SYNC (" + CryonexConfig.getGameLabel(gameId) + ")");
+            txtFloatPanelTitle.setText("OFFSET SYNC (" + AppConfig.getGameLabel(gameId) + ")");
             shieldPanelHost.removeAllViews();
             TextView tv = new TextView(this);
             tv.setText("Checking live game version, please wait...");
@@ -2293,7 +2293,7 @@ public class FloatLogo extends Service {
         }
         AppUpdater.showOverlayBanner(this, "Checking game offsets, please wait...", AppUpdater.BANNER_LOADING);
 
-        final String offsetsCfgPath = new File(getFilesDir(), "cryonex_offsets.cfg").getAbsolutePath();
+        final String offsetsCfgPath = new File(getFilesDir(), "offsets.cfg").getAbsolutePath();
         new Thread(() -> {
             StringBuilder sb = new StringBuilder();
             Process p = null;
@@ -2323,14 +2323,14 @@ public class FloatLogo extends Service {
                 if (t.startsWith("rva_lua_")) {
                     if (rvaLines.length() > 0) rvaLines.append('\n');
                     rvaLines.append(t);
-                } else if (t.startsWith("CX_OFFSET_PKG=")) {
-                    parsedPkg = t.substring("CX_OFFSET_PKG=".length()).trim();
-                } else if (t.startsWith("CX_OFFSET_GENGINE=")) {
-                    parsedGe = t.substring("CX_OFFSET_GENGINE=".length()).trim();
-                } else if (t.startsWith("CX_OFFSET_GOBJECTS=")) {
-                    parsedGo = t.substring("CX_OFFSET_GOBJECTS=".length()).trim();
-                } else if (t.startsWith("CX_OFFSET_GNAMES=")) {
-                    parsedGn = t.substring("CX_OFFSET_GNAMES=".length()).trim();
+                } else if (t.startsWith("SG_OFFSET_PKG=")) {
+                    parsedPkg = t.substring("SG_OFFSET_PKG=".length()).trim();
+                } else if (t.startsWith("SG_OFFSET_GENGINE=")) {
+                    parsedGe = t.substring("SG_OFFSET_GENGINE=".length()).trim();
+                } else if (t.startsWith("SG_OFFSET_GOBJECTS=")) {
+                    parsedGo = t.substring("SG_OFFSET_GOBJECTS=".length()).trim();
+                } else if (t.startsWith("SG_OFFSET_GNAMES=")) {
+                    parsedGn = t.substring("SG_OFFSET_GNAMES=".length()).trim();
                 }
             }
 
@@ -2391,7 +2391,7 @@ public class FloatLogo extends Service {
 
             AuthManager.submitOffsetsToGitHub(this, parsedPkg, pkgVer, abi, parsedGe, parsedGo, parsedGn,
                     rvaLines.toString(), report);
-            getSharedPreferences("cryonex_prefs", MODE_PRIVATE).edit()
+            getSharedPreferences("ui_prefs", MODE_PRIVATE).edit()
                     .putBoolean("offsets_scanned_" + parsedPkg, true)
                     .putBoolean("offsets_scanned_" + gamePkg, true)
                     .apply();
@@ -2423,7 +2423,7 @@ public class FloatLogo extends Service {
                         tv.setTypeface(null, Typeface.BOLD);
                         shieldPanelHost.addView(tv);
                     }
-                    boolean shouldReviveOverlay = Overlay.isRunning || getSharedPreferences("cryonex_prefs", MODE_PRIVATE)
+                    boolean shouldReviveOverlay = Overlay.isRunning || getSharedPreferences("ui_prefs", MODE_PRIVATE)
                             .getBoolean("overlayShouldRun", false);
                     if (shouldReviveOverlay) {
                         stopService(new Intent(FloatLogo.this, Overlay.class));
@@ -2452,11 +2452,11 @@ public class FloatLogo extends Service {
 
     private void refreshFloatShieldTab() {
         if (txtFloatShieldBadge == null || txtFloatShieldCounts == null || txtFloatShieldLog == null) return;
-        final boolean shieldOn = CryonexConfig.firewallEnabled;
+        final boolean shieldOn = AppConfig.firewallEnabled;
 
         new Thread(() -> {
             if (shieldOn) {
-                String gPkg = VirtualSpaceManager.resolveInstalledPackage(this, CryonexConfig.gameVersion);
+                String gPkg = VirtualSpaceManager.resolveInstalledPackage(this, AppConfig.gameVersion);
                 RootIptablesFirewall.reattachOrRefresh(this, gPkg);
             }
             final long l4Blk = RootIptablesFirewall.blockedPackets.get();
@@ -2484,17 +2484,17 @@ public class FloatLogo extends Service {
                         if (swFloatShield != null && swFloatShield.isChecked() != shieldOn) {
                             swFloatShield.setChecked(shieldOn);
                         }
-                        if (swFloatCapturePrivacy != null && swFloatCapturePrivacy.isChecked() != CryonexConfig.hideFromCapture) {
-                            swFloatCapturePrivacy.setChecked(CryonexConfig.hideFromCapture);
+                        if (swFloatCapturePrivacy != null && swFloatCapturePrivacy.isChecked() != AppConfig.hideFromCapture) {
+                            swFloatCapturePrivacy.setChecked(AppConfig.hideFromCapture);
                         }
-                        if (swFloatDotQuic != null && swFloatDotQuic.isChecked() != CryonexConfig.shieldBlockDotQuic) {
-                            swFloatDotQuic.setChecked(CryonexConfig.shieldBlockDotQuic);
+                        if (swFloatDotQuic != null && swFloatDotQuic.isChecked() != AppConfig.shieldBlockDotQuic) {
+                            swFloatDotQuic.setChecked(AppConfig.shieldBlockDotQuic);
                         }
-                        if (swFloatAutoArm != null && swFloatAutoArm.isChecked() != CryonexConfig.shieldAutoArm) {
-                            swFloatAutoArm.setChecked(CryonexConfig.shieldAutoArm);
+                        if (swFloatAutoArm != null && swFloatAutoArm.isChecked() != AppConfig.shieldAutoArm) {
+                            swFloatAutoArm.setChecked(AppConfig.shieldAutoArm);
                         }
-                        if (swFloatAutoClean != null && swFloatAutoClean.isChecked() != CryonexConfig.shieldAutoCleanOnStop) {
-                            swFloatAutoClean.setChecked(CryonexConfig.shieldAutoCleanOnStop);
+                        if (swFloatAutoClean != null && swFloatAutoClean.isChecked() != AppConfig.shieldAutoCleanOnStop) {
+                            swFloatAutoClean.setChecked(AppConfig.shieldAutoCleanOnStop);
                         }
                         if (refreshShieldProfileSeg != null) {
                             refreshShieldProfileSeg.run();
@@ -2715,12 +2715,12 @@ public class FloatLogo extends Service {
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        View[] swatches = new View[CryonexConfig.PALETTE.length];
+        View[] swatches = new View[AppConfig.PALETTE.length];
         final int[] picked = { current };
 
         Runnable refreshSwatches = () -> {
-            for (int i = 0; i < CryonexConfig.PALETTE.length; i++) {
-                int col = CryonexConfig.PALETTE[i];
+            for (int i = 0; i < AppConfig.PALETTE.length; i++) {
+                int col = AppConfig.PALETTE[i];
                 boolean isSel = (col == picked[0]);
                 GradientDrawable bg = new GradientDrawable();
                 bg.setColor(col);
@@ -2730,8 +2730,8 @@ public class FloatLogo extends Service {
             }
         };
 
-        for (int i = 0; i < CryonexConfig.PALETTE.length; i++) {
-            final int col = CryonexConfig.PALETTE[i];
+        for (int i = 0; i < AppConfig.PALETTE.length; i++) {
+            final int col = AppConfig.PALETTE[i];
             View swatch = new View(this);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(24), dp(24));
             lp.rightMargin = dp(6);
@@ -2751,8 +2751,8 @@ public class FloatLogo extends Service {
     private void refreshOffsetBannerState() {
         if (cardFloatMissingOffsets == null) return;
         int st = Overlay.isRunning ? Overlay.safeConnectionStatus() : -1;
-        boolean missing = (st == 1) || !RootShieldToolkit.hasOffsetsForGame(this, CryonexConfig.gameVersion);
-        String label = CryonexConfig.getGameLabel(CryonexConfig.gameVersion);
+        boolean missing = (st == 1) || !RootShieldToolkit.hasOffsetsForGame(this, AppConfig.gameVersion);
+        String label = AppConfig.getGameLabel(AppConfig.gameVersion);
 
         if (missing) {
             cardFloatMissingOffsets.setVisibility(View.VISIBLE);
@@ -2826,7 +2826,7 @@ public class FloatLogo extends Service {
             aimQuickIconView = null;
             aimQuickIconParams = null;
         }
-        CryonexConfig.aimQuickIconArmed = false;
+        AppConfig.aimQuickIconArmed = false;
         isTouchZoneMoving = false;
         if (FloatAimbot.isRunning) {
             stopService(new Intent(this, FloatAimbot.class));

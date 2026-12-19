@@ -1,4 +1,4 @@
-// CryonexApp/daemon/EnumerationSet.h — The ACE enumeration surface as data, plus the live footprint audit.
+// AuroraApp/daemon/EnumerationSet.h — The ACE enumeration surface as data, plus the live footprint audit.
 //
 // Source of every path/symbol/token below: ACE/decompiled_c/libanogs/00_memory_and_symbols.txt
 // (215 external imports, .rodata token dump) and ACE/howbanning.txt (layers 1-10). Nothing here is
@@ -25,14 +25,14 @@
 namespace EnumerationSet {
 
 // ---------------------------------------------------------------------------------------------
-// 1. What ACE reads, and which Cryonex component owns keeping it clean.
+// 1. What ACE reads, and which Aurora component owns keeping it clean.
 //    `owner` is the part of the suite responsible. Anything owned by OWN_NONE is a FAIL below.
 // ---------------------------------------------------------------------------------------------
 enum Owner : uint8_t {
-    OWN_DAEMON   = 0,  // sock64/sock process footprint (this binary)
-    OWN_APP      = 1,  // com.cryonex.app Java surface (overlay windows, package visibility)
-    OWN_FIREWALL = 2,  // RootIptablesFirewall / CryonexFirewallService (L3-L7 egress)
-    OWN_PAK      = 3,  // cryonex_core.lua / 1.lua (in-engine telemetry silencers)
+    OWN_DAEMON   = 0,  // hudrun_old/sock process footprint (this binary)
+    OWN_APP      = 1,  // com.aurora.hud Java surface (overlay windows, package visibility)
+    OWN_FIREWALL = 2,  // RootIptablesFirewall / AuroraFirewallService (L3-L7 egress)
+    OWN_PAK      = 3,  // aurora_core.lua / 1.lua (in-engine telemetry silencers)
     OWN_NONE     = 4,  // unowned -> the audit fails until something claims it
 };
 
@@ -74,7 +74,7 @@ inline constexpr Probe kProcReads[] = {
     {"/proc/net/udp6",             OWN_FIREWALL, "IPv6 mirror"},
     {"/data/app/%s-%d/base.apk",   OWN_APP,      "APK signature + repack verification"},
     {"/data/data/%s/lib",          OWN_APP,      "native library directory ownership"},
-    {"/data/local/tmp",            OWN_APP,      "leftover tooling sweep (frida-server, sock64, dumps)"},
+    {"/data/local/tmp",            OWN_APP,      "leftover tooling sweep (frida-server, hudrun_old, dumps)"},
 };
 
 // Imports libanogs.so calls directly (EXTERNAL import table). libanort.so issues the same ones
@@ -91,13 +91,13 @@ inline constexpr const char* kCensusSyscalls[] = {
 inline constexpr const char* kForbiddenMapTokens[] = {
     "frida", "gadget", "gum-js", "gum_js", "xposed", "lsposed", "substrate", "riru", "zygisk",
     "magisk", "kernelsu", "susfs", "gameguardian", "substrate", "libgg", "cheat", "hack",
-    "inject", "/data/local/tmp", "sock64", "libsock", "svc_", "cryonex", "aimbot", "esp_",
+    "inject", "/data/local/tmp", "hudrun_old", "hudsvc", "run_", "aurora", "aimbot", "esp_",
 };
 
 // comm values that ACE's background task/process scan treats as a positive.
 inline constexpr const char* kKnownToolComms[] = {
     "kworker/", "frida-server", "gdbserver", "gdb", "gameguardian", "magisk", "magiskd",
-    "magisk32", "magisk64", "ksud", "su", "sh", "adb", "busybox", "toybox", "sock64",
+    "magisk32", "magisk64", "ksud", "su", "sh", "adb", "busybox", "toybox", "hudrun_old",
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -341,8 +341,8 @@ inline void AuditIdentity(Report& r) {
         exe[en] = '\0';
         if (strncmp(exe, "/memfd:", 7) == 0) {
             r.Add("exe", SEV_PASS, "%s — no filesystem origin", exe);
-        } else if (strstr(exe, "/data/local/tmp") || strstr(exe, "/files/svc_") ||
-                   strstr(exe, "sock64") || strstr(exe, "libsock")) {
+        } else if (strstr(exe, "/data/local/tmp") || strstr(exe, "/files/run_") ||
+                   strstr(exe, "hudrun_old") || strstr(exe, "hudsvc")) {
             r.Add("exe", SEV_FAIL, "%s — cheat-daemon path (layer 6)", exe);
         } else {
             r.Add("exe", SEV_WARN, "%s — a real disk path is visible", exe);
@@ -573,8 +573,8 @@ inline void AuditFds(Report& r) {
         if (ln <= 0) continue;
         link[ln] = '\0';
         ++total;
-        if (strstr(link, "/data/local/tmp") || strstr(link, "svc_") || strstr(link, "sock64") ||
-            strstr(link, "cryonex") || strstr(link, "frida")) {
+        if (strstr(link, "/data/local/tmp") || strstr(link, "run_") || strstr(link, "hudrun_old") ||
+            strstr(link, "aurora") || strstr(link, "frida")) {
             ++bad;
             if (first[0] == '\0') snprintf(first, sizeof(first), "%s", link);
         }
@@ -624,7 +624,7 @@ inline constexpr Layer kLayers[] = {
     {7,  "APK / asset / signature integrity",             OWN_APP,      "stock APK installed from Play Store, zero repack, zero resign"},
     {8,  "Play Integrity attestation",                    OWN_APP,      "untouched client, genuine installer — nothing to spoof"},
     {9,  "engine & CoreUObject integrity",                OWN_DAEMON,   "reads only; GObjects/GNames never written"},
-    {10, "on-device ML + player-report correlation",      OWN_FIREWALL, "report/telemetry egress is the channel, blocked at L3-L7 by CRYONEX_FW"},
+    {10, "on-device ML + player-report correlation",      OWN_FIREWALL, "report/telemetry egress is the channel, blocked at L3-L7 by NET_FW"},
 };
 
 inline void AuditLayers(Report& r) {
@@ -654,7 +654,7 @@ inline void Audit(Report& r) {
 }
 
 inline void Print(const Report& r, FILE* out) {
-    fprintf(out, "CRYONEX GHOST — enumeration-set audit\n");
+    fprintf(out, "AURORA GHOST — enumeration-set audit\n");
     fprintf(out, "read surface: %d probes, %d ACE layers\n\n",
             static_cast<int>(sizeof(kProcReads) / sizeof(kProcReads[0])),
             static_cast<int>(sizeof(kLayers) / sizeof(kLayers[0])));

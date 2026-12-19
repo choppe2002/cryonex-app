@@ -19,7 +19,7 @@ public final class ItemIconCache {
     private static final Set<String> MISSING = ConcurrentHashMap.newKeySet();
     private static final Set<String> LOADING = ConcurrentHashMap.newKeySet();
     private static final ExecutorService DECODER = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "cx-icon-dec");
+        Thread t = new Thread(r, "hud-icon-dec");
         t.setPriority(Thread.MIN_PRIORITY);
         t.setDaemon(true);
         return t;
