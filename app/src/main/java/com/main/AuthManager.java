@@ -74,12 +74,12 @@ public final class AuthManager {
 
         public boolean isGameUnlocked(int gameId) {
             switch (gameId) {
-                case AppConfig.GAME_GLOBAL: return gameGlobal;
-                case AppConfig.GAME_FLASH:  return gameFlash;
-                case AppConfig.GAME_KR:     return gameKr;
-                case AppConfig.GAME_BGMI:   return gameBgmi;
-                case AppConfig.GAME_VN:     return gameVn;
-                case AppConfig.GAME_TW:     return gameTw;
+                case com.main.AppConfig.GAME_GLOBAL: return gameGlobal;
+                case com.main.AppConfig.GAME_FLASH:  return gameFlash;
+                case com.main.AppConfig.GAME_KR:     return gameKr;
+                case com.main.AppConfig.GAME_BGMI:   return gameBgmi;
+                case com.main.AppConfig.GAME_VN:     return gameVn;
+                case com.main.AppConfig.GAME_TW:     return gameTw;
                 default: return false;
             }
         }
