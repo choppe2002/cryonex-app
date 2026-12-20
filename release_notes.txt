@@ -1,3 +1,4 @@
+- Fixed Guest Reset "App data directory was not found" on multi-user devices: discovers the real app data directory across the current user and secondary/work-profile/clone users, then uses that user id for force-stop, launch refresh, cache cleanup, SSAID backup/restore and LSPosed scoping
 - Fixed Guest Reset to follow the proven script flow: snapshots and restores lib/arm64, rotates timezone to Asia/Hong_Kong and restores it, REJECTs cloud.vmp.onezapp.com via iptables while resetting, wipes all SDK/session caches, deletes settings_ssaid.xml for boot-time SSAID regeneration when the instant Xposed path is unavailable, runs the 3-launch session refresh cycle, then offers reboot
 - Guest Restore now also restores the arm64 library snapshot and settings_ssaid.xml backup
 - Guest Reset/Restore works across Global, FLASH, KR, BGMI, VN and TW packages with preserved OBB, Paks and Config
