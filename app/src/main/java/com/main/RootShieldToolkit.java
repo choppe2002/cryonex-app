@@ -98,10 +98,23 @@ public final class RootShieldToolkit {
         script.append("PKG='").append(pkg).append("'; ");
         script.append("APP_USER=").append(currentAppUserId()).append("; ");
         script.append("DATA_DIR=''; ");
-        script.append("for CAND in \"/data/user/$APP_USER/$PKG\" \"/data/user/0/$PKG\" \"/data/data/$PKG\" /data/user/[0-9]*/\"$PKG\"; do ");
+        // PackageManager knows the real CE data dir even when app-data isolation or
+        // adoptable storage hides it from a plain path probe.
+        script.append("PM_DIR=$(dumpsys package \"$PKG\" 2>/dev/null | sed -n 's/^[[:space:]]*dataDir=//p' | head -n 1); ");
+        script.append("[ -n \"$PM_DIR\" ] && [ -d \"$PM_DIR\" ] && DATA_DIR=\"$PM_DIR\"; ");
+        script.append("if [ -z \"$DATA_DIR\" ]; then ");
+        script.append("for CAND in \"/data/user/$APP_USER/$PKG\" \"/data/user/0/$PKG\" \"/data/data/$PKG\" /data/user/[0-9]*/\"$PKG\" /mnt/expand/*/user/[0-9]*/\"$PKG\" /data_mirror/data_ce/*/[0-9]*/\"$PKG\"; do ");
         script.append("[ -d \"$CAND\" ] && { DATA_DIR=\"$CAND\"; break; }; done; ");
-        script.append("case \"$DATA_DIR\" in /data/user/*/*) TARGET_USER=${DATA_DIR#/data/user/}; TARGET_USER=${TARGET_USER%%/*} ;; *) TARGET_USER=0 ;; esac; ");
+        script.append("fi; ");
+        script.append("DATA_VOL=''; TARGET_USER=0; ");
+        script.append("case \"$DATA_DIR\" in ");
+        script.append("/mnt/expand/*/user/*/*) DATA_VOL=${DATA_DIR#/mnt/expand/}; DATA_VOL=${DATA_VOL%%/*}; TARGET_USER=${DATA_DIR#/mnt/expand/*/user/}; TARGET_USER=${TARGET_USER%%/*} ;; ");
+        script.append("/data/user/*/*) TARGET_USER=${DATA_DIR#/data/user/}; TARGET_USER=${TARGET_USER%%/*} ;; ");
+        script.append("/data_mirror/data_ce/*/*/*) TARGET_USER=${DATA_DIR#/data_mirror/data_ce/*/}; TARGET_USER=${TARGET_USER%%/*} ;; ");
+        script.append("esac; ");
         script.append("case \"$TARGET_USER\" in ''|*[!0-9]*) TARGET_USER=0 ;; esac; ");
+        script.append("if [ -n \"$DATA_VOL\" ]; then MEDIA_ROOT=\"/mnt/expand/$DATA_VOL/media/$TARGET_USER\"; DE_DIR=\"/mnt/expand/$DATA_VOL/user_de/$TARGET_USER/$PKG\"; else MEDIA_ROOT=\"/data/media/$TARGET_USER\"; DE_DIR=\"/data/user_de/$TARGET_USER/$PKG\"; fi; ");
+        script.append("EXT_BASE=\"$MEDIA_ROOT/Android/data/$PKG\"; ");
     }
 
     public interface GuestResetProgressListener {
@@ -112,11 +125,62 @@ public final class RootShieldToolkit {
         return runSu(script, null);
     }
 
+    /**
+     * Magisk/KernelSU root shells inherit the calling app's mount namespace by default.
+     * On Android 11+ app-data isolation that namespace hides other packages' /data dirs,
+     * so the guest-reset script cannot see the game's data even as root. Probe for the
+     * global-namespace flag once and reuse it; fall back to a plain su shell.
+     */
+    private static volatile String sSuMountFlag;
+
+    private static String resolveSuMountFlag() {
+        String cached = sSuMountFlag;
+        if (cached != null) return cached;
+        synchronized (RootShieldToolkit.class) {
+            if (sSuMountFlag != null) return sSuMountFlag;
+            for (String flag : new String[]{"-M", "--mount-master", ""}) {
+                if (probeSu(flag)) {
+                    sSuMountFlag = flag;
+                    return flag;
+                }
+            }
+            sSuMountFlag = "";
+            return "";
+        }
+    }
+
+    private static boolean probeSu(String flag) {
+        Process p = null;
+        try {
+            String[] cmd = flag.isEmpty()
+                    ? new String[]{"su", "-c", "echo HUD_SU_PROBE"}
+                    : new String[]{"su", flag, "-c", "echo HUD_SU_PROBE"};
+            p = Runtime.getRuntime().exec(cmd);
+            StringBuilder out = new StringBuilder();
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                String line;
+                while ((line = br.readLine()) != null) out.append(line);
+            }
+            p.waitFor();
+            return out.toString().contains("HUD_SU_PROBE");
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (p != null) {
+                try { p.destroy(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
     private static String runSu(String script, GuestResetProgressListener listener) {
         Process p = null;
         StringBuilder out = new StringBuilder();
         try {
-            p = Runtime.getRuntime().exec(new String[]{"su", "-c", script});
+            String mountFlag = resolveSuMountFlag();
+            String[] cmd = mountFlag.isEmpty()
+                    ? new String[]{"su", "-c", script}
+                    : new String[]{"su", mountFlag, "-c", script};
+            p = Runtime.getRuntime().exec(cmd);
             try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
                 String line;
                 while ((line = br.readLine()) != null) {
@@ -756,6 +820,16 @@ public final class RootShieldToolkit {
         appendPackageDataDirDiscovery(script, safe);
         script.append("if [ -d /data/adb ]; then BAK_DIR=\"/data/adb/.gbak_$PKG\"; ")
               .append("else BAK_DIR=\"/data/local/tmp/aurora_guest_bak_$PKG\"; fi; ");
+        // Some installers do not create the CE data dir until the game runs once.
+        script.append("if [ -z \"$DATA_DIR\" ] || [ ! -d \"$DATA_DIR\" ]; then ");
+        script.append("echo 'SG_STEP|9|Starting game once to initialize data...'; ");
+        script.append("for U in $(ls /data/user 2>/dev/null); do ");
+        script.append("if pm list packages --user \"$U\" 2>/dev/null | grep -qx \"package:$PKG\"; then TARGET_USER=\"$U\"; break; fi; ");
+        script.append("done; ");
+        script.append("am start --user \"$TARGET_USER\" -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p \"$PKG\" >/dev/null 2>&1 || true; ");
+        script.append("sleep 3; ");
+        appendPackageDataDirDiscovery(script, safe);
+        script.append("fi; ");
         script.append("if [ -z \"$DATA_DIR\" ] || [ ! -d \"$DATA_DIR\" ]; then echo SG_GUEST_ERR_NODIR; exit 0; fi; ");
         script.append("am force-stop --user \"$TARGET_USER\" \"$PKG\" >/dev/null 2>&1 || true; ");
         script.append("pkill -f \"^$PKG\" >/dev/null 2>&1 || true; ");
@@ -803,7 +877,7 @@ public final class RootShieldToolkit {
         script.append("for f in \"$DATA_DIR/shared_prefs/\"*.xml; do [ -f \"$f\" ] && cp -f \"$f\" \"$BAK_DIR/shared_prefs/\" 2>/dev/null || true; done; ");
         script.append("for f in \"$DATA_DIR/databases/\"*; do [ -f \"$f\" ] && cp -f \"$f\" \"$BAK_DIR/databases/\" 2>/dev/null || true; done; ");
         script.append("if [ -s \"$DATA_DIR/files/login-identifier.txt\" ]; then cp -f \"$DATA_DIR/files/login-identifier.txt\" \"$BAK_DIR/login-identifier.txt\" 2>/dev/null || true; ");
-        script.append("elif [ -s \"/data/media/$TARGET_USER/Android/data/$PKG/files/login-identifier.txt\" ]; then cp -f \"/data/media/$TARGET_USER/Android/data/$PKG/files/login-identifier.txt\" \"$BAK_DIR/login-identifier.txt\" 2>/dev/null || true; ");
+        script.append("elif [ -s \"$EXT_BASE/files/login-identifier.txt\" ]; then cp -f \"$EXT_BASE/files/login-identifier.txt\" \"$BAK_DIR/login-identifier.txt\" 2>/dev/null || true; ");
         script.append("elif [ -s \"/storage/emulated/$TARGET_USER/Android/data/$PKG/files/login-identifier.txt\" ]; then cp -f \"/storage/emulated/$TARGET_USER/Android/data/$PKG/files/login-identifier.txt\" \"$BAK_DIR/login-identifier.txt\" 2>/dev/null || true; fi; ");
         script.append("chmod 700 \"$BAK_DIR\" \"$BAK_DIR/shared_prefs\" \"$BAK_DIR/databases\" 2>/dev/null || true; ");
         script.append("for f in \"$BAK_DIR/device_id.xml\" \"$BAK_DIR/login-identifier.txt\" \"$BAK_DIR/shared_prefs/\"* \"$BAK_DIR/databases/\"*; do [ -f \"$f\" ] && chmod 600 \"$f\" 2>/dev/null || true; done; ");
@@ -815,7 +889,7 @@ public final class RootShieldToolkit {
         script.append("echo 'SG_STEP|24|Backing up game libraries...'; ");
         script.append("mkdir -p \"$BAK_DIR\" 2>/dev/null || true; chmod 700 \"$BAK_DIR\" 2>/dev/null || true; ");
         script.append("ORIG_TZ=$(getprop persist.sys.timezone 2>/dev/null); ");
-        script.append("LIB_DIR=$(find /data/app -type d -path \"*/$PKG-*/lib/arm64\" 2>/dev/null | head -n 1); ");
+        script.append("LIB_DIR=$(find /data/app /mnt/expand/*/app -type d -path \"*/$PKG-*/lib/arm64\" 2>/dev/null | head -n 1); ");
         script.append("LIB_BAK=0; ");
         script.append("if [ -n \"$LIB_DIR\" ] && [ -d \"$LIB_DIR\" ]; then ");
         script.append("  rm -f \"$BAK_DIR/arm64.tar\" 2>/dev/null || true; ");
@@ -845,7 +919,7 @@ public final class RootShieldToolkit {
         // Clear all SDK SharedPreferences, SQLite DBs, no_backup, caches, CrashSight/WebView, internal files/ (incl. dotfiles),
         // and external TGPA/, Intermediate/, SaveGames/*, MMKV/*, LightData/*, Gamelet/*, Pandora/*, file_cnf/* while preserving Paks/, Config/, and obb/
         script.append("echo 'SG_STEP|32|Clearing SDK & session caches...'; ");
-        script.append("rm -rf \"$DATA_DIR/shared_prefs\" \"/data/user_de/$TARGET_USER/$PKG/shared_prefs\" 2>/dev/null || true; ");
+        script.append("rm -rf \"$DATA_DIR/shared_prefs\" \"$DE_DIR/shared_prefs\" 2>/dev/null || true; ");
         script.append("mkdir -p \"$DATA_DIR/shared_prefs\" 2>/dev/null || true; ");
         script.append("rm -rf \"$DATA_DIR/databases\" \"$DATA_DIR/no_backup\" 2>/dev/null || true; ");
         script.append("rm -rf \"$DATA_DIR/cache/\"* \"$DATA_DIR/code_cache/\"* ")
@@ -855,7 +929,7 @@ public final class RootShieldToolkit {
               .append("2>/dev/null || true; ");
         script.append("rm -rf \"$DATA_DIR/files\" 2>/dev/null || true; ");
 
-        script.append("for EXT_DIR in \"/data/media/$TARGET_USER/Android/data/$PKG\" \"/storage/emulated/$TARGET_USER/Android/data/$PKG\"; do ")
+        script.append("for EXT_DIR in \"$EXT_BASE\" \"/storage/emulated/$TARGET_USER/Android/data/$PKG\"; do ")
               .append("[ -d \"$EXT_DIR\" ] || continue; ")
               .append("rm -rf ")
               .append("\"$EXT_DIR/files/login-identifier.txt\" ")
@@ -886,7 +960,7 @@ public final class RootShieldToolkit {
               .append("\"$EXT_DIR/cache/\"* ")
               .append("2>/dev/null || true; ")
               .append("done; ");
-        script.append("rm -rf \"/data/media/$TARGET_USER/.backups/$PKG\" \"/storage/emulated/$TARGET_USER/.backups/$PKG\" 2>/dev/null || true; ");
+        script.append("rm -rf \"$MEDIA_ROOT/.backups/$PKG\" \"/storage/emulated/$TARGET_USER/.backups/$PKG\" 2>/dev/null || true; ");
 
         // SSAID rotation: Vector/LSPosed .hud_ssaid (instant, zero reboot) -> delete settings_ssaid.xml
         // so Android regenerates it on boot. pm uninstall + reinstall is intentionally omitted because
@@ -1026,7 +1100,7 @@ public final class RootShieldToolkit {
         script.append("[ -n \"$UID_GID\" ] || UID_GID=$(ls -nd \"$DATA_DIR\" 2>/dev/null | awk '{print $3\":\"$4}'); ");
         script.append("mkdir -p \"$DATA_DIR/shared_prefs\" \"$DATA_DIR/databases\" 2>/dev/null || true; ");
         script.append("if [ -n \"$BAK_DIR\" ] && [ -s \"$BAK_DIR/arm64.tar\" ]; then ");
-        script.append("LIB_DIR=$(find /data/app -type d -path \"*/$PKG-*/lib/arm64\" 2>/dev/null | head -n 1); ");
+        script.append("LIB_DIR=$(find /data/app /mnt/expand/*/app -type d -path \"*/$PKG-*/lib/arm64\" 2>/dev/null | head -n 1); ");
         script.append("if [ -n \"$LIB_DIR\" ]; then L_PARENT=$(dirname \"$LIB_DIR\"); rm -rf \"$LIB_DIR\" 2>/dev/null || true; tar -xpf \"$BAK_DIR/arm64.tar\" -C \"$L_PARENT\" >/dev/null 2>&1 || true; restorecon -R \"$LIB_DIR\" >/dev/null 2>&1 || true; fi; ");
         script.append("fi; ");
 
@@ -1041,7 +1115,7 @@ public final class RootShieldToolkit {
         script.append("if [ -s \"$BAK_DIR/login-identifier.txt\" ]; then ");
         script.append("mkdir -p \"$DATA_DIR/files\" 2>/dev/null || true; ");
         script.append("cp -f \"$BAK_DIR/login-identifier.txt\" \"$DATA_DIR/files/login-identifier.txt\" 2>/dev/null || true; ");
-        script.append("for EXT_DIR in \"/data/media/$TARGET_USER/Android/data/$PKG\" \"/storage/emulated/$TARGET_USER/Android/data/$PKG\"; do ");
+        script.append("for EXT_DIR in \"$EXT_BASE\" \"/storage/emulated/$TARGET_USER/Android/data/$PKG\"; do ");
         script.append("[ -d \"$EXT_DIR\" ] || continue; mkdir -p \"$EXT_DIR/files\" 2>/dev/null || true; ");
         script.append("cp -f \"$BAK_DIR/login-identifier.txt\" \"$EXT_DIR/files/login-identifier.txt\" 2>/dev/null || true; done; ");
         script.append("fi; ");
@@ -1059,7 +1133,7 @@ public final class RootShieldToolkit {
         script.append("if [ -s \"$LEGACY_LID\" ]; then ");
         script.append("mkdir -p \"$DATA_DIR/files\" 2>/dev/null || true; ");
         script.append("cp -f \"$LEGACY_LID\" \"$DATA_DIR/files/login-identifier.txt\" 2>/dev/null || true; ");
-        script.append("for EXT_DIR in \"/data/media/$TARGET_USER/Android/data/$PKG\" \"/storage/emulated/$TARGET_USER/Android/data/$PKG\"; do ");
+        script.append("for EXT_DIR in \"$EXT_BASE\" \"/storage/emulated/$TARGET_USER/Android/data/$PKG\"; do ");
         script.append("[ -d \"$EXT_DIR\" ] || continue; mkdir -p \"$EXT_DIR/files\" 2>/dev/null || true; ");
         script.append("cp -f \"$LEGACY_LID\" \"$EXT_DIR/files/login-identifier.txt\" 2>/dev/null || true; done; ");
         script.append("fi; ");

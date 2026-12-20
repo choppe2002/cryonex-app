@@ -10,8 +10,8 @@ android {
         applicationId "com.aurora.hud"
         minSdk 23
         targetSdk 29
-        versionCode 84
-        versionName "2.0.9"
+        versionCode 85
+        versionName "2.0.10"
         buildConfigField "String", "RELEASE_TAG", "\"v2.0\""
         // Feature gates: release keeps optional detection-surface features compiled out.
         buildConfigField "boolean", "ENABLE_WEB_RADAR", "false"
